@@ -34,21 +34,20 @@ button.primary{background:var(--acc);color:#111;border-color:var(--acc)}
 button.ghost{background:transparent}
 button:disabled{opacity:.5;cursor:not-allowed}
 .row{display:flex;gap:8px;flex-wrap:wrap}
-/* ===== 紧凑网格：解决「武器佩戴几个字占一整行」=====
-   老写法用 .row + flex-wrap，长 label 会把子项撑满整行。
-   这里改成真正的 grid：字段等宽、label 不再参与撑宽。 */
-.mgrid{display:grid;gap:6px;align-items:end}
-.mgrid-3{grid-template-columns:repeat(3,minmax(0,1fr))}
-.mgrid-4{grid-template-columns:repeat(4,minmax(0,1fr))}
-.mgrid-5{grid-template-columns:repeat(5,minmax(0,1fr))}
-.mgrid .mfield{min-width:0}
-.mgrid .mfield-wide{grid-column:span 1}
-.mgrid .mfield-wide2{grid-column:span 1}
-.mgrid .mfield>label{display:block;color:var(--muted);font-size:12px;margin:0 0 4px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.mgrid .mfield>input,.mgrid .mfield>select{width:100%;box-sizing:border-box}
-.mgrid .mfield-btn{display:flex;gap:6px}
-.mgrid .mfield-btn>button{flex:1;white-space:nowrap}
-.lbl-dim{color:#6b7280;font-weight:400;font-size:11px}
+/* 长名称用可伸缩字段，数字、星级和操作按钮只占所需宽度。 */
+.fields{display:flex;align-items:flex-end;flex-wrap:wrap;gap:8px}
+.field{flex:0 1 112px;min-width:0;max-width:100%}
+.field.short{flex-basis:76px}
+.field.wide{flex:1 1 226px}
+.disc-basics .field.wide{flex-basis:160px}
+.weapon-add .field.wide{max-width:540px}
+.field label{margin:0 0 4px}
+.field-action{flex:0 1 auto;max-width:100%}
+.field-action>button,.action-row>button{width:auto;max-width:100%}
+.action-row{display:flex;align-items:center;flex-wrap:wrap;gap:8px}
+.paired-selects{display:flex;gap:6px}
+.paired-selects>select{min-width:0}
+.lbl-dim{color:var(--muted);font-weight:400;font-size:11px}
 /* ===== 紧凑行（2026-11-13）：下拉占满、按钮只吃自己那点宽度 =====
    以前按钮塞在 .mgrid 的格子里（flex:1），三个按钮均分一整列，很占地方。 */
 .wrow{display:flex;gap:6px;align-items:center;flex-wrap:wrap}
@@ -56,26 +55,34 @@ button:disabled{opacity:.5;cursor:not-allowed}
 .wrow>button{flex:0 0 auto;width:auto;padding:5px 11px;white-space:nowrap}
 .wrow>button:disabled{opacity:.42}
 .ctl-line{display:flex;gap:6px;align-items:flex-end;flex-wrap:wrap}
-.ctl-line .fld{flex:0 0 82px;min-width:0}
+.ctl-line .fld{flex:0 1 82px;min-width:0}
+.ctl-line .fld.fixed{flex-basis:128px}
 .ctl-line .fld.grow{flex:1 1 180px}
 .ctl-line .fld-act{flex:0 0 auto}
 .ctl-line .fld>label{display:block;color:var(--muted);font-size:11px;margin:0 0 3px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .ctl-line .fld>input,.ctl-line .fld>select{width:100%}
 .ctl-line .fld-act>button{padding:5px 12px}
 /* 存档操作按钮墙：10 个按钮 3 列自动排，比原来的 4 行窄按钮省一半高度 */
-.btn-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(126px,1fr));gap:6px}
+.btn-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,126px),1fr));gap:6px}
 .btn-grid>button{width:100%;padding:6px 8px;font-size:12.5px}
-@media (max-width:1100px){
-  .mgrid-4{grid-template-columns:repeat(2,minmax(0,1fr))}
-  .mgrid-5{grid-template-columns:repeat(3,minmax(0,1fr))}
-}
+.sidebar-group{margin-top:12px;padding-top:10px;border-top:1px solid var(--line)}
+.sidebar-group h3{margin:0 0 6px;color:var(--muted);font-size:12px}
 /* ===== 分区：让「音擎 / 盘子」这些功能区一眼分开 ===== */
-.sec{margin:12px 0 0;border:1px solid var(--line);border-radius:12px;padding:10px 12px;background:#12141a}
-.sec-head{display:flex;align-items:baseline;gap:10px;margin-bottom:6px;padding-bottom:6px;border-bottom:1px solid var(--line)}
+.sec{margin:14px 0 0;border:1px solid #303745;border-radius:12px;padding:12px;background:#12141a;min-width:0}
+.sec-head{display:flex;align-items:baseline;flex-wrap:wrap;gap:4px 10px;margin-bottom:10px;padding-bottom:8px;border-bottom:1px solid var(--line)}
 .sec-head h3{margin:0;font-size:14px;color:var(--acc)}
-.sec-sub{font-size:11px;color:#6b7280}
-.subsec{margin-top:10px;padding-top:8px;border-top:1px dashed var(--line)}
-.subsec-title{font-size:12px;color:var(--muted);margin-bottom:6px;font-weight:600}
+.sec-sub{font-size:12px;color:var(--muted)}
+.subsec{margin-top:12px;padding-top:10px;border-top:1px solid var(--line)}
+.subsec-title{font-size:13px;color:var(--text);margin:0 0 6px;font-weight:600}
+.status-strip{padding:7px 9px;border-radius:7px;background:var(--bg);color:var(--muted);overflow-wrap:anywhere}
+.disc-workspace{display:grid;grid-template-columns:minmax(0,1fr);gap:12px;margin-top:12px;align-items:start}
+.disc-form,.disc-overview{min-width:0;background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:12px}
+.disc-overview{background:var(--bg)}
+.disc-actions{margin-top:10px}
+@media(min-width:980px){
+  .disc-workspace{grid-template-columns:minmax(0,2fr) minmax(280px,1fr)}
+}
+@media(max-width:400px){.sec,.disc-form,.disc-overview{padding:9px}}
 .row>*{flex:1;min-width:90px}
 .row>div.narrow{flex:0 0 auto;min-width:auto}
 .hint{color:var(--muted);font-size:12px;margin-top:6px}
@@ -107,14 +114,20 @@ button:disabled{opacity:.5;cursor:not-allowed}
 .select-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(140px,1fr));gap:8px}
 .select-grid label{margin-top:0}
 .slots{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:8px}
-.slot{background:var(--panel2);border:1px solid var(--line);border-radius:10px;padding:10px;cursor:pointer;min-height:88px}
+@media(max-width:520px){.slots{grid-template-columns:repeat(2,minmax(0,1fr))}}
+.slot{min-width:0;background:var(--panel2);border:1px solid var(--line);border-radius:10px;padding:10px;cursor:pointer;min-height:88px}
 .slot:hover{border-color:var(--acc2);transform:translateY(-2px)}
 .slot.on{border-color:var(--acc);box-shadow:0 0 0 1px var(--acc)}
 .slot.empty{border-style:dashed;color:var(--muted)}
 .slot .t{font-weight:600;font-size:13px;margin-bottom:4px}
 .slot .m{font-size:12px;color:var(--muted);white-space:pre-line}
 .subs{display:grid;gap:6px;margin-top:8px}
-.sub{display:grid;grid-template-columns:1fr 72px 64px 78px;gap:6px}
+.sub{display:grid;grid-template-columns:minmax(0,1fr) repeat(3,minmax(0,74px));gap:6px}
+.sub>select,.sub>input{min-width:0}
+@media(max-width:450px){
+  .sub{grid-template-columns:repeat(3,minmax(0,1fr));padding:6px;border:1px solid var(--line);border-radius:8px}
+  .sub>select{grid-column:1/-1}
+}
 /* 「无限制模式」开关（开了以后主/副词条下拉全放开，见 setUnlimited） */
 button.unlimited-on{border-color:var(--acc2);color:var(--acc2);background:#141c2e;font-weight:700}
 .live-pv{
@@ -181,9 +194,8 @@ button:active:not(:disabled){transform:translateY(1px)}
 .slot-subs .rolls{color:var(--acc);font-weight:600}
 .slot .itemid{margin-top:6px;opacity:.65}
 
-/* 装备总览（套装 + 总属性，紧凑两列） */
-.ov{display:grid;grid-template-columns:1fr;gap:12px}
-@media(min-width:980px){.ov{grid-template-columns:minmax(240px,1fr) 2fr;gap:16px}}
+/* 装备总览放在编辑器右侧，窄窗口下移到表单后。 */
+.ov{display:grid;grid-template-columns:minmax(0,1fr);gap:12px}
 .ov-sub{font-size:12px;color:var(--acc);font-weight:600;margin-bottom:6px;letter-spacing:.5px}
 .set-row{display:flex;gap:8px;align-items:center;padding:5px 9px;border:1px solid var(--line);border-radius:8px;margin-bottom:5px;font-size:12px;background:var(--panel2)}
 .set-row .set-name{flex:1;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
@@ -261,40 +273,44 @@ button:active:not(:disabled){transform:translateY(1px)}
 .subrow .sdist{font-size:11px;color:var(--muted);font-family:ui-monospace,Consolas,monospace}
 .subrow .sdist.full{color:var(--acc)}
 .subrow .sdist.cut{color:var(--err)}
+@media(min-width:650px){
+  #gSubs{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:0 12px}
+  #gSubs input{width:62px;flex:none}
+}
 .gen-pv{margin-top:8px;padding:8px 10px;border:1px dashed #2a303c;border-radius:8px;background:#0f1116;font-size:11.5px;line-height:1.7;color:var(--muted);white-space:pre-wrap;font-family:ui-monospace,Consolas,monospace}
 .modal .acts{display:flex;gap:8px;justify-content:flex-end;margin-top:14px}
 
 /* ===== 改当前盘子（原型换装）弹窗 ===== */
 .rf-table{margin-top:4px;display:flex;flex-direction:column;gap:4px}
-.rf-row{display:grid;grid-template-columns:56px 1fr 190px;gap:8px;align-items:center;
+.rf-row{display:grid;grid-template-columns:56px minmax(0,1fr) minmax(180px,32%);gap:8px;align-items:center;
   padding:5px 8px;border:1px solid var(--line);border-radius:8px;background:var(--panel2);font-size:12px}
 .rf-pos{color:var(--acc);font-weight:600;white-space:nowrap}
 .rf-cur{display:flex;align-items:center;gap:6px;min-width:0;flex-wrap:wrap}
 .rf-cur-name{font-weight:600;white-space:nowrap}
 .rf-cur-main{color:var(--text);opacity:.85;white-space:nowrap}
 .rf-cur-subs{color:var(--muted);font-size:11px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:100%}
-.rf-new select{width:100%}
+.rf-new,.rf-new select{min-width:0}
 /* 词条区（重配主词条 / 重排副词条）：不勾开关时整块隐藏，默认行为 = 老版本「只换套装」 */
 .rf-opt{margin-top:4px;padding:6px 8px;border:1px solid var(--line);border-radius:8px;background:rgba(255,255,255,.02)}
 .rf-opt.hide{display:none}
 .rf-opt .hint{margin-top:2px}
 .rf-sublist{max-height:170px;overflow:auto;margin-top:2px;padding-right:4px}
-.rf-switch{display:flex;align-items:center;gap:6px;font-size:12px;color:var(--text);white-space:nowrap}
+.rf-switch{display:flex;align-items:center;gap:6px;font-size:12px;color:var(--text);min-width:0}
 .rf-switch input{width:auto}
-@media(max-width:680px){.rf-row{grid-template-columns:44px 1fr}.rf-new{grid-column:1/-1}}
+@media(max-width:620px){.rf-row{grid-template-columns:44px minmax(0,1fr)}.rf-new{grid-column:1/-1}}
 
 /* ===== 危局期数弹窗 ===== */
-.hd-row{display:grid;grid-template-columns:150px 1fr 240px;gap:8px;align-items:center;
+.hd-row{display:grid;grid-template-columns:minmax(0,2fr) minmax(0,3fr);gap:10px;align-items:center;
   padding:5px 8px;border:1px solid var(--line);border-radius:8px;background:var(--panel2);
   font-size:12px;margin-bottom:4px}
-.hd-name{font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.hd-name{font-weight:600;overflow-wrap:anywhere}
 .hd-tag{font-size:10px;color:var(--warn);border:1px solid var(--warn);border-radius:99px;
   padding:0 5px;margin-left:4px;font-weight:400}
-.hd-cur{color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.hd-sel select{width:100%}
+.hd-cur{color:var(--muted);overflow-wrap:anywhere}
+.hd-sel,.hd-sel select{min-width:0}
 .hd-ok{color:var(--ok)}
 .hd-err{color:var(--err)}
-@media(max-width:700px){.hd-row{grid-template-columns:1fr}.hd-sel{grid-column:1/-1}}
+@media(max-width:600px){.hd-row{grid-template-columns:minmax(0,1fr)}}
 
 /* ===== 路径设置弹窗 ===== */
 .pbar{display:grid;grid-template-columns:96px 1fr 86px;gap:8px;align-items:center;
@@ -333,13 +349,9 @@ button:active:not(:disabled){transform:translateY(1px)}
 .dropzone.drag-over{border-color:var(--err);color:var(--err);background:#1a1113}
 
 .ov-sub small{color:var(--muted);font-weight:500;margin-left:6px}
-/* 装备总览卡片收紧一点，省得往下划半天 */
-.card.ov-compact{padding:11px 12px}
-.card.ov-compact h2{margin-bottom:7px}
-
 /* 总属性条形图：右侧多一列「N词」= 该属性的副词条累计词条数 */
 .bars{display:grid;grid-template-columns:1fr;gap:4px}
-@media(min-width:620px){.bars{grid-template-columns:1fr 1fr;gap:4px 14px}}
+@media(min-width:620px) and (max-width:979px){.bars{grid-template-columns:repeat(2,minmax(0,1fr));gap:4px 14px}}
 .bar{display:grid;grid-template-columns:76px 1fr 58px 34px;gap:6px;align-items:center;font-size:12px}
 .bar .bn{color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .bar .bt{height:9px;background:#20242c;border-radius:99px;overflow:hidden}
@@ -349,7 +361,7 @@ button:active:not(:disabled){transform:translateY(1px)}
 .bar .bc{text-align:right;font-size:11px;color:var(--acc);font-weight:600;white-space:nowrap}
 .bar .bc.none{color:#3d4351;font-weight:400}
 @media(max-width:520px){.bar{grid-template-columns:64px 1fr 50px 30px;gap:4px}}
-@media(max-width:520px){.bar{grid-template-columns:74px 1fr 54px}}
+
 
 /* 操作反馈 toast */
 .toast{position:fixed;left:50%;bottom:26px;transform:translateX(-50%) translateY(16px);background:var(--acc);color:#111;padding:9px 18px;border-radius:99px;font-weight:600;font-size:13px;box-shadow:0 10px 30px rgba(0,0,0,.45);opacity:0;pointer-events:none;transition:opacity .25s ease, transform .25s ease;z-index:80}
@@ -377,29 +389,36 @@ button:active:not(:disabled){transform:translateY(1px)}
 <div class="wrap" data-page-node-id="sEjGD1ES86ReT1bCRRjCQq">
   <section class="card" data-page-node-id="zPfQK4GzjGukYAcFFbXM1X">
     <h2 data-page-node-id="34pp8pgVVUJBjMCs52eTEk">存档文件</h2>
-    <label data-page-node-id="swQJMwFo8AImfXIQ03F6cA">目标 UID（决定下载文件名）</label>
+    <label for="saveUid" data-page-node-id="swQJMwFo8AImfXIQ03F6cA">目标 UID（决定下载文件名）</label>
     <input id="saveUid" type="number" value="666" data-page-node-id="IFyrugB4zYqRs40z06lnOy"/>
-    <!-- 按钮墙（2026-11-13）：4 行窄按钮 → 一个自适应网格，省掉近一半高度 -->
-    <div class="btn-grid" style="margin-top:10px">
+    <div class="btn-grid" style="margin-top:8px">
       <button class="primary" id="btnImport" data-page-node-id="JpVCsgZUswdN9S9BXcyM3V">导入 bin…</button>
-      <button id="btnExport" data-page-node-id="5oxpYMuc0y7Y1BBWd57k41">导出 bin（下载）</button>
       <button class="ghost" id="btnLoadLocal" data-page-node-id="liiC6T2l5iiRB8gClFj4iS">读本机存档</button>
-      <button class="ghost" id="btnRegenData" title="客户端升级后从 remielle 资源重建角色/套装/武器表" data-page-node-id="ibI30emmMAxbPcFmG2MgNu">重生成资源表</button>
-      <button class="ghost" id="btnLoadDefault" title="载入项目内置的默认档（USD_666 种子）">载入默认档</button>
-      <button class="ghost" id="btnClearLocal" title="清空浏览器里的本地存档缓存">清空本地缓存</button>
+      <button id="btnExport" data-page-node-id="5oxpYMuc0y7Y1BBWd57k41">导出 bin（下载）</button>
       <button id="btnDeploy" title="把当前工作集写回本机 USD_<uid>.bin（需配置存档目录）">部署到本机存档</button>
-      <button class="ghost" id="btnHadal" title="改危局/试炼/式舆各入口指向的副本期数（rmctl mod-hadal-entrance），需要服务端在跑">危局期数</button>
-      <button class="ghost" id="btnBattle" title="看最近几场战斗各角色的伤害/失衡/异常/治疗/护盾占比（从服务端日志解析，不需要客户端在跑）">战斗战绩</button>
-      <button class="ghost" id="btnBattleCard" title="本地解析战斗日志，出 C 图（角色伤害占比）/ D 图（伤害来源）/ E 图（失衡窗口）；不联网、不上传">战绩卡</button>
     </div>
-    <div class="hint" id="localSaveEcho">本地存档：空</div>
-    <input type="file" id="fileBin" accept=".bin,application/octet-stream,*/*" style="display:none" data-page-node-id="FmVNP9eMgqyJ5THxElBsHY"/>
-    <div class="hint" data-page-node-id="r9WYyE92bQR3CRDAz8ygQr">
-      导入 = 选文件；导出 = 浏览器下载（不会写进任何游戏目录）。<br data-page-node-id="TyjeGgPiU0M78uABIL7OJV"/>
-      下载后自己复制到私服的 <code data-page-node-id="4BgWFUaB6zuPLeieHujnUa">Persistent/LocalStorage/</code> 即可。
+    <div class="sidebar-group">
+      <h3>其他工具</h3>
+      <div class="btn-grid">
+        <button class="ghost" id="btnLoadDefault" title="载入项目内置的默认档（USD_666 种子）">载入默认档</button>
+        <button class="ghost" id="btnRegenData" title="客户端升级后从 remielle 资源重建角色/套装/武器表" data-page-node-id="ibI30emmMAxbPcFmG2MgNu">重生成资源表</button>
+        <button class="ghost" id="btnClearLocal" title="清空浏览器里的本地存档缓存">清空本地缓存</button>
+        <button class="ghost" id="btnHadal" title="改危局/试炼/式舆各入口指向的副本期数（rmctl mod-hadal-entrance），需要服务端在跑">危局期数</button>
+        <button class="ghost" id="btnBattle" title="看最近几场战斗各角色的伤害/失衡/异常/治疗/护盾占比（从服务端日志解析，不需要客户端在跑）">战斗战绩</button>
+        <button class="ghost" id="btnBattleCard" title="本地解析战斗日志，出 C 图（角色伤害占比）/ D 图（伤害来源）/ E 图（失衡窗口）；不联网、不上传">战绩卡</button>
+      </div>
     </div>
-    <div class="hint" id="gearStat" data-page-node-id="Ajm6wBEOMFxTM2sjnUDpdJ"></div>
-    <div class="log" id="log" data-page-node-id="WKPYN5MH5V4tm31cCa4gol">先「导入 bin」或「读本机存档」，再点左侧角色逐件改。</div>
+    <div class="sidebar-group">
+      <h3>存档状态</h3>
+      <div class="hint" id="localSaveEcho">本地存档：空</div>
+      <input type="file" id="fileBin" accept=".bin,application/octet-stream,*/*" style="display:none" data-page-node-id="FmVNP9eMgqyJ5THxElBsHY"/>
+      <div class="hint" data-page-node-id="r9WYyE92bQR3CRDAz8ygQr">
+        导入 = 选文件；导出 = 浏览器下载（不会写进任何游戏目录）。<br data-page-node-id="TyjeGgPiU0M78uABIL7OJV"/>
+        下载后自己复制到私服的 <code data-page-node-id="4BgWFUaB6zuPLeieHujnUa">Persistent/LocalStorage/</code> 即可。
+      </div>
+      <div class="hint" id="gearStat" data-page-node-id="Ajm6wBEOMFxTM2sjnUDpdJ"></div>
+      <div class="log" id="log" data-page-node-id="WKPYN5MH5V4tm31cCa4gol">先「导入 bin」或「读本机存档」，再选角色配装。</div>
+    </div>
   </section>
 
   <section class="card" data-page-node-id="XNBn1iHt1J0S9lCb6868xM">
@@ -414,7 +433,7 @@ button:active:not(:disabled){transform:translateY(1px)}
 
   <section class="card" style="grid-column:1/-1" data-page-node-id="hdkOnFzncvxgTzL8EgflbP">
     <h2 id="editTitle" data-page-node-id="Ln3nBqj9eLKzJLTFSwbeTF">未选择角色</h2>
-    <div id="editBody" class="hint" data-page-node-id="uRsSsdCLy3ieQoFDE9aCY3">从左侧选一个角色，单独改他的 6 个盘子位置。</div>
+    <div id="editBody" data-page-node-id="uRsSsdCLy3ieQoFDE9aCY3">从左侧选一个角色，单独改他的 6 个盘子位置。</div>
   </section>
 </div>
 
@@ -1168,15 +1187,15 @@ function fillFormFromDisc(d) {
     const st0 = statOf(cur.key) || opts[0];
     const baseVal = cur.base != null ? cur.base : subBaseOf(st0);
     return `<div class="sub">
-      <select class="eSubKey" data-i="${i}">
+      <select class="eSubKey" data-i="${i}" aria-label="副词条 ${i+1}">
         ${opts.map(o => {
           const one = fmtNum(o, subBaseOf(o));
           return `<option value="${o.key}" ${o.key===cur.key?"selected":""}>${subOptionLabel(o)} · 标准 ${one}</option>`;
         }).join("")}
       </select>
-      <input class="eSubBase" data-i="${i}" type="number" min="0" step="1" value="${baseVal}" title="初始 base（超级盘可改，0 次强化时生效）"/>
-      <input class="eSubRolls" data-i="${i}" type="number" min="0" max="5" value="${rolls}" title="强化次数 +0~+5"/>
-      <input class="eSubWant" data-i="${i}" type="number" min="0" step="0.01" value="" placeholder="目标" title="填你想要的显示值（例：12 = 12%；穿透值这类绝对值就填原数）→ 自动反推初始 base = 目标 ÷（强化次数+1）。留空 = base 手填"/>
+      <input class="eSubBase" data-i="${i}" aria-label="副词条 ${i+1} 初始值" type="number" min="0" step="1" value="${baseVal}" title="初始 base（超级盘可改，0 次强化时生效）"/>
+      <input class="eSubRolls" data-i="${i}" aria-label="副词条 ${i+1} 强化次数" type="number" min="0" max="5" value="${rolls}" title="强化次数 +0~+5"/>
+      <input class="eSubWant" data-i="${i}" aria-label="副词条 ${i+1} 目标值" type="number" min="0" step="0.01" value="" placeholder="目标" title="填你想要的显示值（例：12 = 12%；穿透值这类绝对值就填原数）→ 自动反推初始 base = 目标 ÷（强化次数+1）。留空 = base 手填"/>
     </div>`;
   }).join("");
 }
@@ -1836,7 +1855,7 @@ function renderEditor() {
     return `<div class="slot ${on?"on":""}" data-i="${i}" style="--hue:${hue}">
       <div class="slot-top">
         <span class="slot-badge">${i+1}</span>
-        <span class="slot-pos">${posLabel}${d.level!=null?` · Lv${d.level}`:""}</span>
+        <span class="slot-pos" title="${posLabel}">${d.level!=null?`Lv${d.level}`:""}</span>
         <span class="star star-${star}">${"★".repeat(star)}</span>
       </div>
       <div class="slot-suit">${d.suitId?`<img class="mini-ico" src="assets/discs/${d.suitId}.png?v=2" alt="" onerror="this.remove()">`:""}${d.suitName || ("套装"+(d.suitId||""))}</div>
@@ -1847,80 +1866,169 @@ function renderEditor() {
   }).join("");
 
   $("editBody").innerHTML = `
-    <div class="mgrid mgrid-4">
-      <div class="mfield">
-        <label>等级 <span class="lbl-dim">1–60</span></label>
-        <input id="eLevelAgent" type="number" min="1" max="60" value="${a.level||60}"/>
+    <section class="sec" aria-labelledby="agent-fields-title">
+      <div class="sec-head"><h3 id="agent-fields-title">角色属性</h3></div>
+      <div class="fields">
+        <div class="field">
+          <label for="eLevelAgent">等级 <span class="lbl-dim">1–60</span></label>
+          <input id="eLevelAgent" type="number" min="1" max="60" value="${a.level||60}"/>
+        </div>
+        <div class="field">
+          <label for="eTalents">命座/影画 <span class="lbl-dim">0–6</span></label>
+          <select id="eTalents">${[0,1,2,3,4,5,6].map(n=>`<option value="${n}" ${n===(a.talents!=null?a.talents:6)?"selected":""}>${n}</option>`).join("")}</select>
+        </div>
+        <div class="field">
+          <label for="eAwaken">潜能激发 <span class="lbl-dim">0–6</span></label>
+          <select id="eAwaken">${[0,1,2,3,4,5,6].map(n=>`<option value="${n}" ${n===(a.awaken!=null?a.awaken:6)?"selected":""}>${n}</option>`).join("")}</select>
+        </div>
+        <div class="field-action">
+          <button id="eSaveMeta">应用角色属性</button>
+        </div>
       </div>
-      <div class="mfield">
-        <label>命座/影画 <span class="lbl-dim">talents 0–6</span></label>
-        <select id="eTalents">${[0,1,2,3,4,5,6].map(n=>`<option value="${n}" ${n===(a.talents!=null?a.talents:6)?"selected":""}>${n}</option>`).join("")}</select>
+    </section>
+
+    <section class="sec" aria-labelledby="disc-title">
+      <div class="sec-head"><h3 id="disc-title">驱动盘</h3><span class="sec-sub">选择盘位查看或编辑</span></div>
+      <div class="slots">${slotHtml}</div>
+      <div class="dropzone" id="dropUnwear">把盘位卡片拖到这里 = 卸下并退回仓库</div>
+      <div class="subsec">
+        <h4 class="subsec-title">批量配盘</h4>
+        <div class="action-row">
+          <button type="button" class="ghost" id="eFillEmpty" title="按当前套装/等级/星级/副词条，补齐所有空位（主词条取该位置第一项）">补齐空位（同套装）</button>
+          <button type="button" class="primary" id="eGenLoadout" title="选 4 件套 + 2 件套 + 4/5/6 号位主词条 + 副词条与总词条数，自动分配到 6 个盘子">一键生成 6 件盘</button>
+          <button type="button" class="ghost" id="eRetrofit" title="以这个角色现在戴的盘为模板：① 换套装 ② 可选重配主词条 / 重排副词条（1/4/5/6 号位一次改完）。uid 与等级/星级沿用 → 背包数量不变">改当前盘子（套装/词条）</button>
+          <button type="button" class="ghost" id="eClearAll" style="color:var(--err)" title="清空 6 个盘位，盘子退回仓库">清空全部 6 位</button>
+        </div>
       </div>
-      <div class="mfield">
-        <label>潜能激发 <span class="lbl-dim">awaken 0–6</span></label>
-        <select id="eAwaken">${[0,1,2,3,4,5,6].map(n=>`<option value="${n}" ${n===(a.awaken!=null?a.awaken:6)?"selected":""}>${n}</option>`).join("")}</select>
+      <div class="disc-workspace">
+        <div class="disc-form">
+          <h4 class="subsec-title">编辑位置 ${G.slot+1}</h4>
+          <label for="eBagDisc">从仓库穿戴</label>
+          <div class="wrow">
+            <select id="eBagDisc"></select>
+            <button id="eBagWear">穿戴到位置${G.slot+1}</button>
+          </div>
+          <div class="hint">列表含空闲盘与别人已戴的盘；选已戴的会拆下来给你当前角色。</div>
+          <div class="subsec"><h4 class="subsec-title">手动配置</h4></div>
+          <div class="fields disc-basics">
+            <div class="field short"><label for="eSlot">盘位</label><select id="eSlot">${[1,2,3,4,5,6].map(n=>`<option value="${n}" ${n===G.slot+1?"selected":""}>${n}</option>`).join("")}</select></div>
+            <div class="field wide"><label for="eSuit">套装</label><select id="eSuit"></select></div>
+            <div class="field"><label for="eSuitCustom">或输入套装 ID</label><input id="eSuitCustom" type="number" placeholder="新套装 id" title="填了就优先用这里；item = id+40+位置"/></div>
+            <div class="field ${isNewSave() ? "" : "short"}"><label for="eLevel">等级</label>${isNewSave()
+              ? `<input value="15（新端固定）" disabled title="新端 Storage.Equipment 里没有 level 字段，pack.zig 打包时写死 15。改这里没有意义。"/>`
+              : `<select id="eLevel">${[0,5,10,15].map(n=>`<option value="${n}" ${n===15?"selected":""}>${n}</option>`).join("")}</select>`}</div>
+            <div class="field ${isNewSave() ? "" : "short"}"><label for="eStar">星级</label>${isNewSave()
+              ? `<input value="5（新端固定）" disabled title="新端不存驱动盘星级，pack.zig 写死 5；稀有度由 itemId 第 2 位决定。"/>`
+              : `<select id="eStar">${[3,4,5].map(n=>`<option value="${n}" ${n===5?"selected":""}>${n}★</option>`).join("")}</select>`}</div>
+          </div>
+          <div class="hint" id="eSuitFx" style="margin:6px 0 0;line-height:1.5"></div>
+          <div class="row" style="align-items:center;gap:10px;margin:10px 0 0">
+            <div class="narrow" style="flex:0 0 auto">
+              <button type="button" class="ghost ${G.unlimited?"unlimited-on":""}" id="eUnlimited" title="开了以后主词条不限位置（6 号位也能选穿透率）、副词条能选游戏里刷不出来的词条（异常掌控/穿透率/元素伤/能量/冲击力）；再点一次关回去。快捷键 U">${G.unlimited ? "⚗ 无限制模式：开（随意搭配）" : "⚗ 无限制模式：关"}</button>
+            </div>
+            <div class="hint" style="margin:0;flex:1;min-width:140px">${G.unlimited
+              ? "已放开：主词条全位置可选、副词条可加「主词条专属」词条，同盘允许与主词条同词条。写盘格式不变（itemId 仍按套装+位置）。"
+              : "默认按游戏规矩选：主词条限该位置、副词条限游戏里真有的。要做刷不出来的盘（例：6 号位穿透率 + 副词条 12% 掌控）就点左边按钮。"}</div>
+          </div>
+          <label for="eMain">主词条</label>
+          <select id="eMain"></select>
+          <div class="fields" style="margin-top:6px">
+            <div class="field">
+              <label for="eMainBase">初始值（base）</label>
+              <input id="eMainBase" type="number" min="0" step="1" title="主词条战斗值 = base×(1+等级加成)：S级 15 级 ×4.0。所以异常掌控 base 750 = 30%、穿透率 base 600 = 24%、暴击率 base 600 = 24%"/>
+            </div>
+            <div class="field">
+              <label for="eMainWant">目标（显示值）</label>
+              <input id="eMainWant" type="number" min="0" step="0.01" placeholder="如 30" title="填你想要的显示值（30 = 30%），自动反推 base（等级加成算在内）。留空 = base 手填"/>
+            </div>
+            <div class="field-action"><button type="button" class="ghost" id="eMainStd" title="base 回到该词条的标准值">标准值</button></div>
+          </div>
+          <div class="hint" style="margin-top:2px">主词条显示 = base ×（1+等级加成），S 级 15 级 = ×4.0。想改「掌控 30%」这种固定值：直接改 base，或在目标里填想要的显示值（填 12 → base 自动变 300）。</div>
+          <label>副词条 · 初始值 base（超级盘可改） / 强化 +0–+5 / 目标：填显示值自动反推 base</label>
+          <div class="subs" id="eSubs"></div>
+          <div class="row" style="margin-top:8px">
+            <div class="narrow"><button type="button" class="ghost" id="eFillHp">未改副词条→生命</button></div>
+            <div class="narrow"><button type="button" class="ghost" id="eFillDef">未改副词条→防御</button></div>
+          </div>
+          <div class="subsec">
+            <h4 class="subsec-title">当前盘位预览</h4>
+            <div class="live-pv" id="livePreview"></div>
+          </div>
+          <div class="row disc-actions">
+            <div class="narrow"><button class="primary" id="eApply">应用到该位置</button></div>
+            <div class="narrow"><button class="ghost" id="eClear">清空该位置</button></div>
+          </div>
+          <div class="hint">改任意下拉会自动记住；切换位置/角色会先保存再切换。点「导出 bin」下载。</div>
+          <div class="hint" style="color:var(--warn)">⚠ 改盘前先让角色<b>下线</b>（退到登录界面 / 关客户端），改完再登录才生效：
+            gamesv 只在<b>登录时</b>读 USD_&lt;uid&gt;.bin，而角色<b>下线/被踢的那一刻会把内存档写回文件</b>，
+            在线时改的文件会被盖回去（见 README「改存档：角色下线 → 改 → 重启 gamesv → 再登录」）。</div>
+        </div>
+        <aside class="disc-overview" aria-labelledby="disc-overview-title">
+          <div class="sec-head"><h3 id="disc-overview-title">装备总览</h3></div>
+          <div class="ov">${buildOverview(a)}</div>
+        </aside>
       </div>
-      <div class="mfield mfield-btn">
-        <button id="eSaveMeta" class="primary">应用</button>
-      </div>
-    </div>
+    </section>
 
     <div class="sec">
       <div class="sec-head">
         <h3>音擎（武器）</h3>
         <span class="sec-sub">选中任意一把即可改精炼 / 等级 / 星级（戴着的那把也能直接改）</span>
       </div>
-      <div class="hint" id="eWeaponCur" style="margin-top:0"></div>
+      <div class="status-strip" id="eWeaponCur"></div>
 
       <div class="wrow" style="margin-top:8px">
-        <select id="eWeaponSel"></select>
+        <select aria-label="选择背包音擎" id="eWeaponSel"></select>
         <button class="primary" id="eWeaponEquip">佩戴</button>
         <button class="ghost" id="eWeaponOff">卸下</button>
         <button class="ghost" id="eWeaponDel" title="从背包里彻底删掉这把音擎。表外 id（服务端读档会 panic 的那种）靠它清。">删除</button>
       </div>
 
       <div class="ctl-line" style="margin-top:8px">
-        <div class="fld"><label>等级</label>${isNewSave()
+        <div class="fld ${isNewSave() ? "fixed" : ""}"><label for="eWeaponLv">等级</label>${isNewSave()
           ? `<input value="60（新端固定）" disabled title="新端音擎只存 id + 精炼，pack.zig 写死 60 级。改这里没有意义。"/>`
           : `<input id="eWeaponLv" type="number" min="1" max="60" step="1" title="音擎等级 1–60"/>`}</div>
-        <div class="fld"><label>精炼</label><select id="eWeaponRefine" title="精炼 0–5（改的是上面选中的那把；戴着它的角色会一起生效）"></select></div>
-        <div class="fld"><label>星级</label>${isNewSave()
+        <div class="fld"><label for="eWeaponRefine">精炼</label><select id="eWeaponRefine" title="精炼 0–5（改的是上面选中的那把；戴着它的角色会一起生效）"></select></div>
+        <div class="fld ${isNewSave() ? "fixed" : ""}"><label for="eWeaponStar">星级</label>${isNewSave()
           ? `<input value="5（新端固定）" disabled title="新端音擎不存星级，pack.zig 写死 5。"/>`
           : `<select id="eWeaponStar" title="星级 1–5"></select>`}</div>
         <div class="fld fld-act"><label>&nbsp;</label><button class="primary" id="eWeaponApply" title="把${isNewSave() ? "精炼" : "等级/精炼/星级"}写到上面选中的音擎上（背包与佩戴是同一把，不会新建副本）">应用修改</button></div>
-        <div class="hint" id="eWeaponEditHint" style="margin:0;flex:1 1 160px;min-width:120px"></div>
       </div>
+      <div class="hint" id="eWeaponEditHint"></div>
 
       <div class="subsec">
-        <div class="subsec-title">添加新音擎到背包</div>
-        <div class="mgrid mgrid-5">
-          <div class="mfield mfield-wide2">
-            <label>已有音擎 <span class="lbl-dim">可重复添加（不同精炼）</span></label>
+        <h4 class="subsec-title">添加音擎</h4>
+        <div class="fields weapon-add">
+          <div class="field wide">
+            <label for="eWeaponAddSel">从资源表选择</label>
             <select id="eWeaponAddSel"></select>
           </div>
-          <div class="mfield">
-            <label>或手输 item_id</label>
+          <div class="field">
+            <label for="eWeaponAddId">或手输 item_id</label>
             <input id="eWeaponAddId" type="number" placeholder="例如 14164"/>
           </div>
-          <div class="mfield">
-            <label>精炼</label>
+          <div class="field short">
+            <label for="eWeaponAddRefine">精炼</label>
             <select id="eWeaponAddRefine">${[1,2,3,4,5].map(n=>`<option value="${n}" ${n===5?"selected":""}>${n}</option>`).join("")}</select>
           </div>
-          <div class="mfield">
-            <label>星级</label>
+          <div class="field short">
+            <label for="eWeaponAddStar">星级</label>
             <select id="eWeaponAddStar">${[2,3,4,5].map(n=>`<option value="${n}" ${n===5?"selected":""}>${n}★</option>`).join("")}</select>
           </div>
-          <div class="mfield mfield-btn">
+          <div class="field-action">
             <button id="eWeaponAdd">加入背包</button>
           </div>
         </div>
       </div>
 
-      <div class="wrow" style="margin-top:8px;align-items:center">
-        <span class="hint" id="eWeaponMissing" style="margin:0;flex:1 1 220px;min-width:0"></span>
-        <button class="ghost" id="eWeaponDropBad" title="删掉所有「本机资源表里没有」的音擎 id —— 这类 id 可能是手输猜的，服务端读档会 panic: invalid enum value。点之前会列出清单让你确认。">清理表外</button>
-        <button class="ghost" id="eWeaponDropDup" title="同一个 id + 同一精炼的多余副本只留一把（优先保留有人戴着的、uid 小的）。会先列清单确认。">去重副本</button>
-        <button class="ghost" id="eWeaponDropDangling" title="角色 weaponUid 指向背包里已经不存在的音擎 → 把这些绑定清成「未佩戴」（不删任何东西）。">清理空绑定</button>
+      <div class="subsec">
+        <h4 class="subsec-title">背包清理</h4>
+        <div class="hint" id="eWeaponMissing" style="margin:0 0 6px"></div>
+        <div class="action-row">
+          <button class="ghost" id="eWeaponDropBad" title="删掉所有「本机资源表里没有」的音擎 id —— 这类 id 可能是手输猜的，服务端读档会 panic: invalid enum value。点之前会列出清单让你确认。">清理表外</button>
+          <button class="ghost" id="eWeaponDropDup" title="同一个 id + 同一精炼的多余副本只留一把（优先保留有人戴着的、uid 小的）。会先列清单确认。">去重副本</button>
+          <button class="ghost" id="eWeaponDropDangling" title="角色 weaponUid 指向背包里已经不存在的音擎 → 把这些绑定清成「未佩戴」（不删任何东西）。">清理空绑定</button>
+        </div>
       </div>
     </div>
 
@@ -1935,7 +2043,7 @@ function renderEditor() {
         存档结构里也没有邦布字段，所以这里没有可改的东西。<br>
         要改邦布请连旧端（remielle-legacy）。
       </div>` : `
-      <div class="hint" id="eBuddyStat" style="margin-top:0"></div>
+      <div class="status-strip" id="eBuddyStat"></div>
       <div class="ctl-line" style="margin-top:6px">
         <div class="fld grow">
           <label>选择邦布 <span class="lbl-dim">共 ${(G.data.buddies||[]).length} 个</span></label>
@@ -1948,9 +2056,10 @@ function renderEditor() {
         <div class="fld fld-act"><label>&nbsp;</label><button id="eBuddyApply">应用</button></div>
         <div class="fld fld-act"><label>&nbsp;</label><button type="button" class="ghost" id="eBuddyAll5" title="把当前存档里全部邦布的 star 改成 5">全部升 5 星</button></div>
       </div>
-      <div class="ctl-line" style="margin-top:8px">
+      <div class="subsec"><h4 class="subsec-title">添加邦布</h4></div>
+      <div class="ctl-line">
         <div class="fld grow">
-          <label>添加没有的邦布 <span class="lbl-dim">模板里有、你存档里还没有的</span></label>
+          <label for="eBuddyAddSel">从未拥有的邦布中选择</label>
           <select id="eBuddyAddSel"></select>
         </div>
         <div class="fld">
@@ -1959,9 +2068,10 @@ function renderEditor() {
         </div>
         <div class="fld fld-act"><label>&nbsp;</label><button type="button" id="eBuddyAdd">添加</button></div>
       </div>
-      <div class="ctl-line" style="margin-top:8px">
+      <div class="subsec"><h4 class="subsec-title">队伍出战邦布</h4></div>
+      <div class="ctl-line">
         <div class="fld grow">
-          <label>队伍出战邦布 <span class="lbl-dim">QuickTeam · 只列有角色的队伍</span></label>
+          <label for="eTeamBuddySel">选择队伍（只列有角色的队伍）</label>
           <select id="eTeamBuddySel"></select>
         </div>
         <div class="fld grow">
@@ -1974,79 +2084,6 @@ function renderEditor() {
       <div class="hint">现有邦布的 star 普遍是 1（即使等级/命座已满）。改完记得「部署到本机存档」，重新登录才生效。</div>`}
     </div>
 
-    <div class="slots">${slotHtml}</div>
-    <div class="dropzone" id="dropUnwear">把盘位卡片拖到这里 = 卸下并退回仓库</div>
-    <div class="card ov ov-compact" style="margin:12px 0 0;background:#12141a">
-      <h2>装备总览</h2>
-      ${buildOverview(a)}
-    </div>
-    <div class="card" style="margin-top:12px;background:#12141a">
-      <h2>编辑位置 ${G.slot+1}</h2>
-      <label>从仓库穿戴（空闲 / 别人戴着）</label>
-      <div class="row">
-        <div style="flex:2">
-          <select id="eBagDisc"></select>
-        </div>
-        <div class="narrow" style="align-self:end">
-          <button id="eBagWear">穿戴到位置${G.slot+1}</button>
-        </div>
-      </div>
-      <div class="hint">列表含空闲盘与别人已戴的盘；选已戴的会拆下来给你当前角色。</div>
-      <label>或手动改当前格</label>
-      <div class="row">
-        <div><label>位置 Slot</label><select id="eSlot">${[1,2,3,4,5,6].map(n=>`<option value="${n}" ${n===G.slot+1?"selected":""}>${n}</option>`).join("")}</select></div>
-        <div><label>套装</label><select id="eSuit"></select></div>
-        <div><label>或输入套装 id</label><input id="eSuitCustom" type="number" placeholder="新套装 id" title="填了就优先用这里；item = id+40+位置"/></div>
-        <div><label>等级</label>${isNewSave()
-          ? `<input value="15（新端固定）" disabled title="新端 Storage.Equipment 里没有 level 字段，pack.zig 打包时写死 15。改这里没有意义。"/>`
-          : `<select id="eLevel">${[0,5,10,15].map(n=>`<option value="${n}" ${n===15?"selected":""}>${n}</option>`).join("")}</select>`}</div>
-        <div><label>星级</label>${isNewSave()
-          ? `<input value="5（新端固定）" disabled title="新端不存驱动盘星级，pack.zig 写死 5；稀有度由 itemId 第 2 位决定。"/>`
-          : `<select id="eStar">${[3,4,5].map(n=>`<option value="${n}" ${n===5?"selected":""}>${n}★</option>`).join("")}</select>`}</div>
-      </div>
-      <div class="hint" id="eSuitFx" style="margin:6px 0 0;line-height:1.5"></div>
-      <div class="row" style="align-items:center;gap:10px;margin:10px 0 0">
-        <div class="narrow" style="flex:0 0 auto">
-          <button type="button" class="ghost ${G.unlimited?"unlimited-on":""}" id="eUnlimited" title="开了以后主词条不限位置（6 号位也能选穿透率）、副词条能选游戏里刷不出来的词条（异常掌控/穿透率/元素伤/能量/冲击力）；再点一次关回去。快捷键 U">${G.unlimited ? "⚗ 无限制模式：开（随意搭配）" : "⚗ 无限制模式：关"}</button>
-        </div>
-        <div class="hint" style="margin:0;flex:1;min-width:140px">${G.unlimited
-          ? "已放开：主词条全位置可选、副词条可加「主词条专属」词条，同盘允许与主词条同词条。写盘格式不变（itemId 仍按套装+位置）。"
-          : "默认按游戏规矩选：主词条限该位置、副词条限游戏里真有的。要做刷不出来的盘（例：6 号位穿透率 + 副词条 12% 掌控）就点左边按钮。"}</div>
-      </div>
-      <label>主词条</label>
-      <select id="eMain"></select>
-      <div class="row" style="margin-top:6px;align-items:flex-end">
-        <div style="flex:2;min-width:150px">
-          <label style="margin-top:0">主词条初始值 base（超级盘可改）</label>
-          <input id="eMainBase" type="number" min="0" step="1" title="主词条战斗值 = base×(1+等级加成)：S级 15 级 ×4.0。所以异常掌控 base 750 = 30%、穿透率 base 600 = 24%、暴击率 base 600 = 24%"/>
-        </div>
-        <div style="min-width:110px">
-          <label style="margin-top:0">目标（显示值）</label>
-          <input id="eMainWant" type="number" min="0" step="0.01" placeholder="如 30" title="填你想要的显示值（30 = 30%），自动反推 base（等级加成算在内）。留空 = base 手填"/>
-        </div>
-        <div class="narrow"><button type="button" class="ghost" id="eMainStd" title="base 回到该词条的标准值">标准值</button></div>
-      </div>
-      <div class="hint" style="margin-top:2px">主词条显示 = base ×（1+等级加成），S 级 15 级 = ×4.0。想改「掌控 30%」这种固定值：直接改 base，或在目标里填想要的显示值（填 12 → base 自动变 300）。</div>
-      <label>副词条 · 初始值 base（超级盘可改） / 强化 +0–+5 / 目标：填显示值自动反推 base</label>
-      <div class="subs" id="eSubs"></div>
-      <div class="row" style="margin-top:8px">
-        <div class="narrow"><button type="button" class="ghost" id="eFillHp">未改副词条→生命</button></div>
-        <div class="narrow"><button type="button" class="ghost" id="eFillDef">未改副词条→防御</button></div>
-        <div class="narrow"><button type="button" class="ghost" id="eFillEmpty" title="按当前套装/等级/星级/副词条，补齐所有空位（主词条取该位置第一项）">补齐空位（同套装）</button></div>
-        <div class="narrow"><button type="button" class="primary" id="eGenLoadout" title="选 4 件套 + 2 件套 + 4/5/6 号位主词条 + 副词条与总词条数，自动分配到 6 个盘子">一键生成 6 件盘</button></div>
-        <div class="narrow"><button type="button" class="ghost" id="eRetrofit" title="以这个角色现在戴的盘为模板：① 换套装 ② 可选重配主词条 / 重排副词条（1/4/5/6 号位一次改完）。uid 与等级/星级沿用 → 背包数量不变">改当前盘子（套装/词条）</button></div>
-        <div class="narrow"><button type="button" class="ghost" id="eClearAll" style="color:var(--err)" title="清空 6 个盘位，盘子退回仓库">清空全部 6 位</button></div>
-      </div>
-      <div class="live-pv" id="livePreview" style="margin-top:10px"></div>
-      <div class="row" style="margin-top:12px">
-        <div class="narrow"><button class="primary" id="eApply">应用到该位置</button></div>
-        <div class="narrow"><button class="ghost" id="eClear">清空该位置</button></div>
-      </div>
-      <div class="hint">改任意下拉会自动记住；切换位置/角色会先保存再切换。点「导出 bin」下载。</div>
-      <div class="hint" style="color:var(--warn)">⚠ 改盘前先让角色<b>下线</b>（退到登录界面 / 关客户端），改完再登录才生效：
-        gamesv 只在<b>登录时</b>读 USD_&lt;uid&gt;.bin，而角色<b>下线/被踢的那一刻会把内存档写回文件</b>，
-        在线时改的文件会被盖回去（见 README「改存档：角色下线 → 改 → 重启 gamesv → 再登录」）。</div>
-    </div>
     <div class="log" id="editLog"></div>
   `;
 
@@ -2837,12 +2874,15 @@ function openGenModal() {
     <div class="modal">
       <h3>一键生成驱动盘 · ${cn} · ${ag.id}</h3>
       <h4>套装（4 件 + 2 件）</h4>
-      <div class="row">
-        <div><label>4 件套</label><select id="gSuit4">${suitOpts(def4)}</select></div>
-        <div><label>2 件套</label><select id="gSuit2">${suitOpts(def2)}</select></div>
-        <div><label>2 件套放哪两位置</label>
-          <select id="gB1">${[1,2,3,4,5,6].map(n=>`<option value="${n}" ${n===5?"selected":""}>${n}</option>`).join("")}</select>
-          <select id="gB2">${[1,2,3,4,5,6].map(n=>`<option value="${n}" ${n===6?"selected":""}>${n}</option>`).join("")}</select>
+      <div class="fields">
+        <div class="field wide"><label for="gSuit4">4 件套</label><select id="gSuit4">${suitOpts(def4)}</select></div>
+        <div class="field wide"><label for="gSuit2">2 件套</label><select id="gSuit2">${suitOpts(def2)}</select></div>
+        <div class="field">
+          <label for="gB1">2 件套盘位</label>
+          <div class="paired-selects">
+            <select id="gB1" aria-label="2 件套第一个盘位">${[1,2,3,4,5,6].map(n=>`<option value="${n}" ${n===5?"selected":""}>${n}</option>`).join("")}</select>
+            <select id="gB2" aria-label="2 件套第二个盘位">${[1,2,3,4,5,6].map(n=>`<option value="${n}" ${n===6?"selected":""}>${n}</option>`).join("")}</select>
+          </div>
         </div>
       </div>
       <h4>主词条（1/2/3 号位固定：生命 / 攻击 / 防御）${G.unlimited ? " · 无限制模式：1/2/3 也可自选" : ""}</h4>
@@ -2869,10 +2909,10 @@ function openGenModal() {
           <input type="checkbox" id="gPad" checked style="width:auto"> 每盘不足 4 条时用杂词条（生命/防御/攻击）补齐
         </label>
       </div>
-      <div class="row">
-        <div><label>等级</label><select id="gLevel">${[0,5,10,15].map(n=>`<option value="${n}" ${n===15?"selected":""}>${n}</option>`).join("")}</select></div>
-        <div><label>星级</label><select id="gStar">${[3,4,5].map(n=>`<option value="${n}" ${n===5?"selected":""}>${n}★</option>`).join("")}</select></div>
-        <div><button class="ghost" id="gReset" style="align-self:end">全部清零</button></div>
+      <div class="fields">
+        <div class="field short"><label for="gLevel">等级</label><select id="gLevel">${[0,5,10,15].map(n=>`<option value="${n}" ${n===15?"selected":""}>${n}</option>`).join("")}</select></div>
+        <div class="field short"><label for="gStar">星级</label><select id="gStar">${[3,4,5].map(n=>`<option value="${n}" ${n===5?"selected":""}>${n}★</option>`).join("")}</select></div>
+        <div class="field-action"><button class="ghost" id="gReset">全部清零</button></div>
       </div>
       <div class="hint" style="margin-top:4px">同一词条会均摊到 6 个盘子（每盘该词条只占 1 条，靠强化 +0～+5 叠词数）。容量上限：每盘 4 条 × 单条 6 词。</div>
       ${G.unlimited ? `<div class="hint" style="color:var(--acc2);margin-top:2px">⚗ 无限制模式开着：1–6 号位主词条都能任选（6 号位穿透率也行），副词条可加「主词条专属」词条，同盘允许副词条与主词条同词条。</div>` : ""}
@@ -4715,10 +4755,11 @@ async function openHadalModal() {
       if (fillerOpts.length) sel += `<optgroup label="其它 · 无名占位（${fillerOpts.length}）">${fillerOpts.map(optHtml).join("")}</optgroup>`;
       if (!opts.length) sel = `<option value="">此入口无可选项</option>`;
       return `<div class="hd-row" data-index="${e.index}" data-default="${e.default}">
-        <div class="hd-name">${esc(entryLabel(e.name))}
-          <span class="bt-dim" style="font-weight:400"> · ${esc(e.name)}</span></div>
-        <div class="hd-cur">${diskTxt}</div>
-        <div class="hd-sel"><select class="hd-suit" ${opts.length ? "" : "disabled"}>${sel}</select></div>
+        <div>
+          <div class="hd-name" title="${esc(e.name)}">${esc(entryLabel(e.name))}</div>
+          <div class="hd-cur">${diskTxt}</div>
+        </div>
+        <div class="hd-sel"><select class="hd-suit" aria-label="${esc(entryLabel(e.name))} · 目标期数" ${opts.length ? "" : "disabled"}>${sel}</select></div>
       </div>`;
     }).join("")}
   `).join("");
