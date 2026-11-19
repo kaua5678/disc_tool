@@ -78,6 +78,21 @@ def load_cfg() -> dict:
     return {}
 
 
+def _boot_note(t0: float, stage: str) -> None:
+    """把「从双击到这一刻」的耗时追加到 _boot.log。
+
+    pythonw 没有控制台，用户报「要等十几秒才开」时不能只靠猜 —— 这里留下时间戳，
+    下次直接看 _boot.log 就知道是 服务端启动 / 等 health / 开窗口 / 页面首屏 哪一段慢。
+    （页面侧还会往工具日志里打一行「页面就绪 N ms」，两段相加就是用户实际等待。）
+    """
+    try:
+        line = f"{time.strftime('%Y-%m-%d %H:%M:%S')}  {time.time() - t0:6.2f}s  {stage}\n"
+        with open(ROOT / "_boot.log", "a", encoding="utf-8") as f:
+            f.write(line)
+    except Exception:  # noqa: BLE001  计时永远不能影响启动
+        pass
+
+
 def decide_launch_game(cfg: dict, cli_game: bool = False, cli_no_game: bool = False,
                        cli_no_client: bool = False) -> bool:
     """这次启动到底要不要顺带开游戏。
@@ -327,6 +342,9 @@ def main() -> int:
     ap.add_argument("--no-lock", action="store_true", help="跳过单实例检查（调试用）")
     args = ap.parse_args()
 
+    t_boot = time.time()
+    _boot_note(t_boot, "app.py 进入 main（pythonw 起来了）")
+
     cfg = load_cfg()
     port = args.port or int(cfg.get("port") or 8765)
     # 「随启动游戏」以 config.json 为准（老用户第一次升级仍是开，见 decide_launch_game）
@@ -363,6 +381,7 @@ def main() -> int:
         backend = start_backend(port)
         actual = int(load_cfg().get("port") or port)
         url = f"http://127.0.0.1:{actual}/"
+        _boot_note(t_boot, f"配盘服务端可用（{url}）")
     else:
         url = args.url
 
@@ -425,6 +444,7 @@ def main() -> int:
 
     print(f"[*] {APP_NAME}: {url}  ({bname} app 模式)")
     ok = open_app_window(browser, url, args.size, ROOT / ".app_profile")
+    _boot_note(t_boot, f"已拉起 {bname} app 窗口（之后就是页面首屏时间）")
 
     # 关键：本进程要**一直活着**，否则 lock 释放 + backend 被回收。
     # 窗口本身是独立进程，这里只当"守护"：定期检查窗口还在不在。

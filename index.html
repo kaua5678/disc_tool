@@ -3821,6 +3821,13 @@ apiReady.then(refreshHealth).catch(() => {});
 
 refreshHealth();
 refreshGameUI(false);
+// 首屏计时：和 app.py 写在 _boot.log 的那几段相加 = 用户双击到能用的总时间。
+// （用户报「要等十几秒」时，先看这一行和 _boot.log，别再靠猜 —— 2026-11-19 实测
+//   后端 0.5s、Edge app 窗口 0.7s，所以慢只可能在首屏渲染或系统层面。）
+try {
+  const ms = Math.round(performance.now());
+  log("页面就绪 " + ms + " ms（含资源表/存档/编辑器首屏；双击到能用 = 这段 + 服务端启动那段）");
+} catch (_) {}
 $("health").onclick = () => openPathsModal();
 updateHistUi(); // 载入时先同步一次撤销/重做按钮状态
 setInterval(refreshHealth, 20000);
