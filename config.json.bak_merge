@@ -1,0 +1,9 @@
+{
+  "rmctl": "F:\\3.2\\remielle\\zig-out\\bin\\rmctl.exe",
+  "server_err": "F:\\zzz_upgrade\\server.err",
+  "port": 8765,
+  "update_repo": "kaua5678/disc_tool",
+  "remielle": "F:\\3.2\\remielle",
+  "game_root": "F:\\3.2",
+  "save_dir": "F:\\3.2\\remielle\\Persistent\\LocalStorage"
+}

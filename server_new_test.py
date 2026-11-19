@@ -1,0 +1,243 @@
+# -*- coding: utf-8 -*-
+"""新端（remielle2）全链路回归：真 HTTP → 服务器 → 写盘 → 读回。
+
+为什么要有它：`player_storage_test.py` 只测二进制读写；这一层测的是
+「server.py 真的能按新端格式读写」——包括路径注入（`SAVE_FORMAT`）、
+端版本识别、`/api/gear`、`/api/bin/build`、`/api/save/meta`、`/api/health`。
+
+跑法：python server_new_test.py
+（会在 %TEMP% 造一个假的新端目录 + 沙箱存档，不碰真实存档）
+"""
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+import urllib.error
+import urllib.request
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent
+PORT = 8815
+results = []
+
+
+def ok(name, cond, extra=""):
+    results.append((bool(cond), name, extra))
+    print(("PASS  " if cond else "FAIL  ") + name + (f" · {extra}" if extra else ""))
+
+
+def http(path, body=None, timeout=20):
+    url = f"http://127.0.0.1:{PORT}{path}"
+    data = None
+    headers = {}
+    if body is not None:
+        data = json.dumps(body).encode("utf-8")
+        headers["Content-Type"] = "application/json"
+    req = urllib.request.Request(url, data=data, headers=headers,
+                                 method="POST" if body is not None else "GET")
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            return r.status, json.loads(r.read().decode("utf-8"))
+    except urllib.error.HTTPError as e:
+        try:
+            return e.code, json.loads(e.read().decode("utf-8"))
+        except Exception:  # noqa: BLE001
+            return e.code, {}
+
+
+def make_new_install(tmp: Path) -> Path:
+    """假的新端目录：assets/TemplateTb + defaults/remielle.zon + remielle-storage/players/<uid>.bin"""
+    import player_storage as ps
+
+    rem = tmp / "remielle"
+    (rem / "assets" / "TemplateTb").mkdir(parents=True)
+    (rem / "assets" / "TemplateTb" / "AvatarBaseTemplateTb.bin").write_bytes(b"\x00" * 16)
+    (rem / "defaults").mkdir(parents=True)
+    (rem / "defaults" / "remielle.zon").write_text(".{}", encoding="utf-8")
+    (rem / "src" / "Player").mkdir(parents=True)
+    (rem / "src" / "Player" / "Storage.zig").write_text("// stub", encoding="utf-8")
+
+    players = tmp / "remielle-storage" / "players"
+    players.mkdir(parents=True)
+    # 造一份真实结构的新端存档：2 角色 / 2 音擎 / 3 盘
+    data = {
+        "avatars": [
+            {"id": 1011, "bits": ps.pack_bits(rank=6, level=60, mindscape=6),
+             "weaponUid": 1, "dressed": [1, 2, 0, 0, 0, 0]},
+            {"id": 1651, "bits": ps.pack_bits(rank=1, level=1),
+             "weaponUid": 0, "dressed": [0, 0, 0, 0, 0, 0]},
+        ],
+        "weapons": [
+            {"uid": 1, "id": 14165, "refine": 5},
+            {"uid": 2, "id": 12001, "refine": 1},
+        ],
+        "equipment": [
+            {"uid": 1, "itemId": 31041, "main": {"key": 11103, "base": 550, "add": 1},
+             "subs": [{"key": 20103, "base": 240, "add": 2}]},
+            {"uid": 2, "itemId": 31442, "main": {"key": 12103, "base": 79, "add": 1}, "subs": []},
+            {"uid": 3, "itemId": 34306, "main": {"key": 13102, "base": 1200, "add": 1}, "subs": []},
+        ],
+        "counters": {"weapon": 2, "equipment": 3},
+        "mainCity": 2,
+        "role": {"avatar": 2011, "control": 2011, "guise": 1581},
+        "time": {"day": 5, "period": 0},
+    }
+    (players / "1.bin").write_bytes(ps.build_storage(data))
+    return tmp
+
+
+def main() -> int:  # noqa: C901
+    tmp = Path(tempfile.mkdtemp(prefix="server_new_test_"))
+    proc = None
+    try:
+        make_new_install(tmp)
+        players = tmp / "remielle-storage" / "players"
+        orig = (players / "1.bin").read_bytes()
+
+        env = dict(os.environ)
+        env["SAVE_DIR"] = str(players)
+        env["REMEILLE"] = str(tmp / "remielle")
+        env["DISC_TOOL_PORT"] = str(PORT)
+        env["DISC_TOOL_NO_BROWSER"] = "1"
+        env["PYTHONIOENCODING"] = "utf-8"
+
+        proc = subprocess.Popen([sys.executable, str(ROOT / "server.py")],
+                                cwd=str(ROOT), env=env,
+                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                text=True, encoding="utf-8", errors="replace")
+        # 等端口
+        deadline = time.time() + 30
+        up = False
+        while time.time() < deadline:
+            try:
+                st, _ = http("/api/health", timeout=3)
+                if st == 200:
+                    up = True
+                    break
+            except Exception:  # noqa: BLE001
+                time.sleep(0.4)
+        if not up:
+            out = ""
+            try:
+                proc.kill()
+                out = proc.stdout.read()[-2000:] if proc.stdout else ""
+            except Exception:  # noqa: BLE001
+                pass
+            print("服务端没起来：\n" + out)
+            return 1
+
+        # ---- 1. health：认出新端 ----
+        st, h = http("/api/health")
+        ok("GET /api/health 200", st == 200)
+        ok("health 报 edition=remielle2", (h.get("edition") or h.get("saveFormat")) in ("remielle2",),
+           str({k: h.get(k) for k in ("edition", "saveFormat", "saveDir")}))
+        ok("health 的 saveDir 指向 players",
+           Path(h.get("saveDir") or "").name.lower() == "players", h.get("saveDir"))
+
+        # ---- 2. 读档 ----
+        st, g = http("/api/gear?uid=1")
+        ok("GET /api/gear 200", st == 200, str(g.get("error"))[:100] if isinstance(g, dict) else "")
+        ok("读档 format=remielle2", g.get("format") == "remielle2", str(g.get("format")))
+        ok("读档 2 角色 / 2 音擎", (len(g.get("agents") or []), len(g.get("weapons") or [])) == (2, 2),
+           f"{len(g.get('agents') or [])}/{len(g.get('weapons') or [])}")
+        ok("读档背包 1 件", g.get("bagCount") == 1, str(g.get("bagCount")))
+        a1011 = next((x for x in (g.get("agents") or []) if x["id"] == 1011), None)
+        ok("角色 1011 60 级 / 命座 6", a1011 and a1011["level"] == 60 and a1011["talents"] == 6)
+        ok("角色 1011 的 1 号位有盘", bool(a1011 and a1011["discs"][0]))
+        ok("新端 buddies 是空数组（不假装有）", g.get("buddies") == [], str(g.get("buddies")))
+
+        # ---- 3. 原样导出 → 字节级一致（不丢字段）----
+        payload = {
+            "playerUid": 1,
+            "agents": g["agents"],
+            "weapons": g["weapons"],
+            "bagDiscs": g["bagDiscs"],
+            "origRaw": g["origRaw"],
+        }
+        st, r = http("/api/bin/build", {**payload, "write": False})
+        ok("POST /api/bin/build 200", st == 200, str(r.get("error"))[:100])
+        ok("build 自检通过", (r.get("check") or {}).get("ok") is True, str(r.get("check"))[:150])
+        import base64
+        built = base64.b64decode(r.get("base64") or "")
+        ok("原样导出与磁盘字节级一致", built == orig, f"{len(built)} vs {len(orig)}")
+
+        # ---- 4. 改一个主词条 → 只有那一处变 ----
+        g2 = json.loads(json.dumps(g))
+        a2 = next(x for x in g2["agents"] if x["id"] == 1011)
+        a2["discs"][0]["main"]["base"] = 777
+        st, r2 = http("/api/bin/build", {**payload, "agents": g2["agents"], "write": True})
+        ok("改主词条后写盘成功", r2.get("written") is True, str(r2)[:150])
+        import player_storage as ps
+        stp = ps.parse_storage((players / "1.bin").read_bytes())
+        ok("写盘后主词条 base=777",
+           next(e for e in stp["equipment"] if e["uid"] == 1)["main"]["base"] == 777)
+        ok("写盘后其他盘零漂移（uid=3 仍是 1200）",
+           next(e for e in stp["equipment"] if e["uid"] == 3)["main"]["base"] == 1200)
+        ok("写盘后角色数不变（没丢 1651）",
+           {a["id"] for a in stp["avatars"]} == {1011, 1651})
+        ok("写盘留了 .bak2 备份", (players / "1.bin.bak2").is_file())
+
+        # ---- 5. save/meta ----
+        st, m = http("/api/save/meta?uid=1")
+        ok("GET /api/save/meta 指向 <uid>.bin", st == 200 and m.get("exists") is True
+           and Path(m.get("path") or "").name == "1.bin", str(m.get("path")))
+
+        # ---- 6. 盘位错放必须被拒 ----
+        g3 = json.loads(json.dumps(g))
+        a3 = next(x for x in g3["agents"] if x["id"] == 1651)
+        a3["discs"][1] = {"itemId": 31041, "uid": 99, "main": {"key": 11103, "base": 550, "add": 1},
+                          "subs": [], "suitId": 31000, "slot": 1}
+        st, r3 = http("/api/bin/build", {**payload, "agents": g3["agents"], "write": True})
+        ok("1 号盘塞 2 号位 → 400/500 且不写盘",
+           (not r3.get("ok")) or r3.get("written") is False, str(r3.get("error"))[:120])
+
+        # ---- 7. 邦布接口：明说新端不支持 ----
+        st, b = http("/api/buddy/info?uid=1")
+        ok("GET /api/buddy/info 标 unsupported=True", b.get("unsupported") is True, str(b)[:120])
+        ok("并且带 reason（不是静默空）", bool(b.get("reason")))
+
+        # ---- 8. 上传：认格式 ----
+        st, u = http("/api/bin/upload", {"playerUid": 1, "base64": g["origRaw"],
+                                         "fileName": "1.bin"})
+        ok("上传新端存档 → 认得 format=remielle2", u.get("format") == "remielle2", str(u)[:150])
+
+        # ---- 9. 旧端存档喂给新端模式 → 明确报错（不试图硬转）----
+        st, u2 = http("/api/bin/upload", {"playerUid": 1, "base64": "CAYSBAgBEAE=",
+                                          "fileName": "USD_1.bin"})
+        ok("旧端 protobuf 喂新端模式 → 拒绝并说明", u2.get("ok") is False
+           and ("旧端" in (u2.get("error") or "")), (u2.get("error") or "")[:100])
+
+        # ---- 10. 清空/导出 JSON ----
+        st, ex = http("/api/bin/export-json?uid=1")
+        ok("导出 JSON 带 saveFormat=remielle2", ex.get("saveFormat") == "remielle2", str(ex)[:100])
+
+    finally:
+        if proc is not None:
+            try:
+                proc.terminate()
+                proc.wait(timeout=10)
+            except Exception:  # noqa: BLE001
+                try:
+                    proc.kill()
+                except Exception:  # noqa: BLE001
+                    pass
+        # 恢复 config.json 的 port（server 启动会写回实际端口）
+        shutil.rmtree(tmp, ignore_errors=True)
+
+    fails = [x for x in results if not x[0]]
+    print()
+    print(f"{len(results) - len(fails)}/{len(results)} 通过")
+    if fails:
+        for _, n, e in fails:
+            print("  FAIL:", n, e)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

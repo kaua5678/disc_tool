@@ -1,0 +1,239 @@
+# -*- coding: utf-8 -*-
+"""update_chain_test.py —— 更新链回归（2026-11-02「还原也没用」的真因之一）。
+
+## 这个文件守的是什么
+
+朋友那台机器报「还原也没用」，截图里界面是 11.18（有「⑤ 清理」），
+但日志还是 11.15 的行为（「✗ git pull 有本地改动 → 先点还原再更新」，
+pull 一失败就整个中断）。也就是说**磁盘上跑的不是同一版代码**。
+
+根因：增量包只装「相对上一版改过的文件」，而 updater 只下载最新那一个 zip，
+不做链式补装 —— 停在 11.16 的人直跳 11.18，就拿到
+「11.18 的 index.html + 11.15 的 remielle_patch.py」。
+
+锁两件事：
+  1. 打出来的增量包**每次都带全部核心文件**（除大图 / docs 外的全部代码）；
+  2. version.json 有 core 清单，客户端装完能自检（verifier 真能发现旧文件）。
+
+★ 全程不碰真实的 _release/state.json 和 version.json（用纯函数 + 临时目录）。
+
+用法：python update_chain_test.py
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import shutil
+import sys
+import tempfile
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+try:
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+except (AttributeError, OSError):
+    pass
+
+import pack_update as pu
+import updater
+
+results: list[tuple[str, bool, str]] = []
+
+
+def ok(name: str, cond: bool, extra: str = "") -> None:
+    results.append((name, bool(cond), extra))
+
+
+CORE_MUST = ["index.html", "server.py", "remielle_patch.py", "updater.py", "cleanup.py"]
+
+
+def main() -> int:
+    files = pu.collect(with_assets=False)
+    cur = {rel: pu.sha256(p) for rel, p in files.items()}
+
+    # ---- 1) 核心文件清单口径 ----
+    core = {rel for rel in files if not rel.startswith(pu.CORE_EXCLUDE_PREFIXES)}
+    ok("核心文件包含 index.html / server.py / remielle_patch.py / updater.py / cleanup.py",
+       all(x in core for x in CORE_MUST),
+       "缺：" + "、".join(x for x in CORE_MUST if x not in core) or "无")
+    ok("核心文件不含大图（assets/discs）和 devlog",
+       not any(r.startswith(("assets/discs/", "docs/")) for r in core))
+    ok("核心文件包含 analytics（战绩卡要它）",
+       any(r.startswith("analytics/") for r in core))
+    ok("核心文件包含 assets 里的小资源（data 表 / 效果文案等）",
+       any(r.startswith("assets/") for r in core))
+
+    # ---- 2) ★ 核心：没有任何文件改动时，增量包仍然必须带全部核心 ----
+    #   这正是「跨版本直跳」的形态：用户停在旧版，中间的改动作不在最新包里。
+    same = dict(cur)
+    changed, removed = pu.plan_changes(files, cur, same, first_release=False)
+    ok("★ 零改动时增量包仍然包含全部核心文件（跨版本直跳不会混合版本）",
+       set(changed) == core, f"changed={len(changed)} core={len(core)}")
+    ok("★ 零改动时包里包含 remielle_patch.py / index.html / server.py",
+       all(x in changed for x in ("remielle_patch.py", "index.html", "server.py")))
+    ok("零改动时不误报删除", removed == [], str(removed))
+
+    # ---- 3) 有改动时：核心 + 改动的大图都要进包 ----
+    #   模拟「上一版没有 discs/31000.png 的新哈希」→ 它该被带上。
+    prev_old = dict(cur)
+    target = "assets/discs/31000.png"
+    if target in prev_old:
+        prev_old[target] = "0" * 64
+    changed2, _ = pu.plan_changes(files, cur, prev_old, first_release=False)
+    ok("改动过的大图也会进包（不是只发核心）",
+       target not in files or target in changed2)
+
+    # ---- 4) 真打一个包到临时目录，验证「装出来的目录一定是同一版」----
+    tmp = Path(tempfile.mkdtemp(prefix="upd_chain_"))
+    try:
+        import zipfile
+        zp = tmp / "update_test.zip"
+        with zipfile.ZipFile(zp, "w", zipfile.ZIP_DEFLATED, compresslevel=9) as z:
+            for rel in changed:
+                z.write(files[rel], rel)
+        with zipfile.ZipFile(zp) as z:
+            names = set(z.namelist())
+        ok("★ 打出来的包里带齐核心文件",
+           all(x in names for x in CORE_MUST), f"{len(names)} 个文件")
+        ok("包体积仍然是「增量」量级（< 5 MB，不是 46 MB 完整包）",
+           zp.stat().st_size < 5 * 1024 * 1024, f"{zp.stat().st_size / 1024:.0f} KB")
+
+        # 装到一个空白目录 → 再按 core 清单自检 → 必须零缺失
+        install = tmp / "install"
+        install.mkdir()
+        with zipfile.ZipFile(zp) as z:
+            for rel in z.namelist():
+                dst = install / rel
+                dst.parent.mkdir(parents=True, exist_ok=True)
+                dst.write_bytes(z.read(rel))
+        core_manifest = {rel: cur[rel] for rel in core}
+        old_root = updater.ROOT
+        try:
+            updater.ROOT = install
+            stale = updater.verify_core({"core": core_manifest})
+        finally:
+            updater.ROOT = old_root
+        ok("★ 从零装这个包后，按 core 清单自检必须零缺失（版本一致）",
+           stale == [], str(stale[:5]))
+
+        # ---- 5) 自检真的能抓到「新界面 + 旧逻辑」----
+        sandbox = tmp / "mix"
+        sandbox.mkdir()
+        (sandbox / "index.html").write_bytes(b"NEW\n")
+        (sandbox / "remielle_patch.py").write_bytes(b"OLD\n")
+        old_root = updater.ROOT
+        try:
+            updater.ROOT = sandbox
+            fake = {"core": {
+                "index.html": hashlib.sha256(b"NEW\n").hexdigest(),
+                "remielle_patch.py": hashlib.sha256(b"NEW\n").hexdigest(),
+                "cleanup.py": hashlib.sha256(b"NEW\n").hexdigest(),
+            }}
+            stale2 = updater.verify_core(fake)
+        finally:
+            updater.ROOT = old_root
+        ok("★ 自检能抓到「新界面 + 旧 remielle_patch.py」的混合安装",
+           "remielle_patch.py" in stale2, str(stale2))
+        ok("自检不会把最新的文件误报成旧", "index.html" not in stale2, str(stale2))
+        ok("自检能发现缺失文件", any(s.startswith("cleanup.py") for s in stale2), str(stale2))
+        ok("没有 core 清单时不乱报（兼容老 version.json）",
+           updater.verify_core({}) == [] and updater.verify_core({"core": None}) == [])
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+    # ---- 6) 落后版本数的提示 ----
+    ok("落后版本数算得对", updater._skip_count("2026.11.16", "2026.11.20") == 4,
+       str(updater._skip_count("2026.11.16", "2026.11.20")))
+    ok("版本段不是数字时不炸", updater._skip_count("x", "2026.11.20") == 0)
+
+    # ---- 7) ★ 更新白名单必须放行 analytics 的 .js / .mjs ----
+    #   2026-11-02 真升级演练抓到的：`analytics/` 下全是战绩卡脚本（.js），
+    #   而 ALLOW_SUFFIX 里没有 .js/.mjs → **每次更新都被静默跳过**，
+    #   日志只有一行「跳过非白名单文件 analytics/xxx.js」，用户永远拿不到战绩卡修复。
+    allow = updater.ALLOW_SUFFIX
+    ok("★ 更新白名单放行 .js（战绩卡脚本）", ".js" in allow, str(sorted(allow)))
+    ok("★ 更新白名单放行 .mjs", ".mjs" in allow, str(sorted(allow)))
+    ok("白名单仍然拦得住危险后缀（.exe/.dll/.pyc 不许覆盖）",
+       not any(s in allow for s in (".exe", ".dll", ".pyc")))
+
+    # ---- 8) core 清单里的每个文件都必须真的会被装上 ----
+    #   这是 7 的直接后果：清单里列了 analytics/*.js，白名单却拦掉 → 自检永远报旧。
+    core_files = set((json.loads((pu.ROOT / "version.json").read_text(encoding="utf-8"))
+                      .get("core") or {}).keys())
+    if core_files:
+        blocked = [r for r in core_files
+                   if Path(r).suffix.lower() not in allow
+                   and Path(r).name not in updater.NEVER_OVERWRITE
+                   and Path(r).parts[0] not in ("runtime", "node_modules")]
+        ok("★ core 清单里没有「会被白名单拦掉」的文件（否则自检永远报旧）",
+           blocked == [], str(blocked[:5]))
+        # ★ version.json 不能进 core 清单（它被客户端重写，哈希天然不同 → 每次都假警报）
+        ok("★ core 清单不含 version.json（否则每次更新都假报「还是旧的」）",
+           "version.json" not in core_files)
+    else:
+        ok("（跳过）当前 version.json 没有 core 清单", True, "先跑一次 pack_update.py")
+
+    # ---- 9) ★ 校验值/自检清单必须能从「资产 API」补到，不能只走 github.com 直连 ----
+    #   2026-11-04 真演练抓到的假绿：这台机器 github.com 的 SSL 握手稳定超时（34s），
+    #   api.github.com 却 10s 内就能下完。旧代码 `_ensure_sha()` 只试 `_versionJsonUrl`
+    #   （github.com 直连），失败后**静默跳过 sha256 校验 + 装完自检**，还照样打
+    #   「自检通过」—— 用户以为核对过，其实一个文件都没核。
+    m_api = updater._meta_from_api({
+        "tag_name": "v1.2.3",
+        "assets": [
+            {"name": "update_1.2.3.zip", "url": "https://api.github.com/x/assets/11",
+             "browser_download_url": "https://github.com/x/releases/download/v1.2.3/u.zip", "size": 10},
+            {"name": "version.json", "url": "https://api.github.com/x/assets/12",
+             "browser_download_url": "https://github.com/x/releases/download/v1.2.3/version.json"},
+        ],
+    })
+    ok("★ _meta_from_api 记下 zip 的资产 API 地址", bool(m_api and m_api.get("_assetApiUrl")),
+       str((m_api or {}).get("_assetApiUrl")))
+    ok("★ _meta_from_api 记下 version.json 的资产 API 地址",
+       bool(m_api and m_api.get("_versionJsonApiUrl")),
+       str((m_api or {}).get("_versionJsonApiUrl")))
+
+    # 直连必失败、只有资产 API 能通时，_ensure_sha 仍要补齐 sha256 + core
+    orig_get, orig_asset = updater._get, updater._get_asset
+    try:
+        def boom(*a, **k):
+            raise OSError("simulated ssl handshake timeout")
+
+        fake_vj = json.dumps({"version": "1.2.3", "file": "update_1.2.3.zip",
+                              "sha256": "a" * 64, "core": {"index.html": "b" * 64}}).encode()
+
+        updater._get = boom                              # 直连（github.com）永远失败
+        updater._get_asset = lambda url, timeout=90.0: fake_vj   # 资产 API 能通
+        meta_t = {"version": "1.2.3", "file": "update_1.2.3.zip",
+                  "_versionJsonUrl": "https://github.com/x/releases/download/v1.2.3/version.json",
+                  "_versionJsonApiUrl": "https://api.github.com/x/assets/12"}
+        logs: list[str] = []
+        updater._ensure_sha(meta_t, log=logs.append)
+        ok("★ 直连失败时仍从资产 API 补到 sha256", meta_t.get("sha256") == "a" * 64,
+           str(meta_t.get("sha256"))[:12])
+        ok("★ 直连失败时仍从资产 API 补到 core 清单", bool(meta_t.get("core")),
+           str(len(meta_t.get("core") or {})))
+
+        # 两条都不通时：必须明说「跳过装完自检」，不许假装校验过
+        updater._get_asset = boom
+        meta_t2 = {"version": "1.2.3", "file": "update_1.2.3.zip",
+                   "_versionJsonUrl": "https://github.com/x/.../version.json",
+                   "_versionJsonApiUrl": "https://api.github.com/x/assets/12"}
+        logs2: list[str] = []
+        updater._ensure_sha(meta_t2, log=logs2.append)
+        ok("★ 两条路都不通时要明确报「跳过装完自检」（不许静默）",
+           any("跳过装完自检" in s for s in logs2), " / ".join(logs2)[:120])
+    finally:
+        updater._get, updater._get_asset = orig_get, orig_asset
+
+    bad = 0
+    for name, cond, extra in results:
+        print(("PASS  " if cond else "FAIL  ") + name + (f" · {extra}" if extra else ""))
+        if not cond:
+            bad += 1
+    print(f"\n{len(results) - bad}/{len(results)} 通过")
+    return 1 if bad else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

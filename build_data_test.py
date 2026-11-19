@@ -1,0 +1,154 @@
+# -*- coding: utf-8 -*-
+"""`build_data.py` 两代资源表的回归。
+
+为什么要有它：新端把资源表从 `assets/filecfg/*.zon` 换成了
+`assets/TemplateTb/*.bin`（客户端原始 FlatBuffers）。字段顺序错了不会报错，
+只会**静默读出一堆垃圾**（比如把 avatar_id 读成 0、把套装名读成空），
+所以这里把「从 .bin 生成的 data.json 必须和从 .zon 生成的逐字段一致」钉住。
+
+依赖：本机有 `F:\\3.2\\remielle\\assets\\filecfg`（旧端）和
+`F:\\tmp\\remielle-new\\assets\\TemplateTb`（新端源码树）时才会跑真实对比；
+两个都没有就只跑解析器自身的断言（不跳过、不假装绿）。
+
+跑法：python build_data_test.py
+"""
+from __future__ import annotations
+
+import json
+import sys
+import tempfile
+from pathlib import Path
+
+import build_data
+import template_tb as tb
+
+LEGACY = Path(r"F:\3.2\remielle\assets\filecfg")
+NEW = Path(r"F:\tmp\remielle-new\assets\TemplateTb")
+
+results = []
+
+
+def ok(name, cond, extra=""):
+    results.append((bool(cond), name, extra))
+    print(("PASS  " if cond else "FAIL  ") + name + (f" · {extra}" if extra else ""))
+
+
+def main() -> int:  # noqa: C901
+    # ---- 1. 版本判断 ----
+    if NEW.is_dir():
+        ok("is_new_assets(TemplateTb) = True", build_data.is_new_assets(NEW))
+        ok("assets/TemplateTb 目录名也认得", build_data.is_new_assets(NEW))
+    if LEGACY.is_dir():
+        ok("is_new_assets(filecfg) = False", not build_data.is_new_assets(LEGACY))
+
+    # ---- 2. 新端模板解析器：关键字段必须对（错位就是静默垃圾）----
+    if NEW.is_dir():
+        avatars = tb.avatar_base(NEW)
+        ok("AvatarBase 条数 > 100", len(avatars) > 100, str(len(avatars)))
+        by_id = {a["id"]: a for a in avatars}
+        ok("1011 = anbi（代号读对了）", by_id.get(1011, {}).get("audioEventReplaceParam") == "anbi",
+           str(by_id.get(1011)))
+        ok("1651 = kafka（新角色在表里）", by_id.get(1651, {}).get("audioEventReplaceParam") == "kafka",
+           str(by_id.get(1651)))
+        ok("codeName 是 _En 后缀那串", str(by_id.get(1011, {}).get("codeName", "")).endswith("_En"))
+
+        weapons = tb.weapon(NEW)
+        wby = {w["id"]: w for w in weapons}
+        ok("Weapon 条数 > 100", len(weapons) > 100, str(len(weapons)))
+        ok("14165 属 1651（Kafka 专武）", wby.get(14165, {}).get("avatarId") == 1651,
+           str(wby.get(14165)))
+        ok("音擎 name 是 Weapon_* 内部名",
+           str(wby.get(12001, {}).get("weaponName", "")).startswith("Weapon_"))
+
+        suits = tb.equipment_suit(NEW)
+        sid = {s["id"] for s in suits}
+        ok("套装含 34300 / 34400", {34300, 34400} <= sid, str(len(suits)))
+        ok("套装 2 件套条件 = 2", all(s["primaryCondition"] in (2, 4) for s in suits))
+
+        eq = tb.equipment(NEW)
+        ok("EquipmentTemplate 条数 > 400", len(eq) > 400, str(len(eq)))
+        ok("31041（1 号盘）在 itemId 表里", 31041 in eq)
+
+        aw = tb.avatar_special_awaken(NEW)
+        ok("潜能激发模板非空", len(aw) > 0, str(len(aw)))
+        ok("潜能激发 avatar_id 读对（1021 在表里）",
+           any(a["avatarId"] == 1021 for a in aw))
+
+        sec = tb.section_config(NEW)
+        ok("SectionConfig 有 1..5 主城区（+101 起的子区）",
+           {s["id"] for s in sec} >= {1, 2, 3, 4, 5}, str(sorted(s["id"] for s in sec)[:8]))
+
+        zones = tb.zone_info(NEW)
+        ok("ZoneInfo 非空", len(zones) > 100, str(len(zones)))
+        ok("ZoneInfo 的 entrance_id 读得到（61001 在 2 号入口）",
+           any(z["id"] == 61001 and z["entranceId"] == 2 for z in zones),
+           str([z for z in zones if z["id"] == 61001][:2]))
+
+        lv = tb.equipment_level(NEW)
+        ok("S 级（rarity 4）15 级强化率 = 30000（×4.0）",
+           lv.get(4, {}).get(15) == 30000, str(lv.get(4, {}).get(15)))
+
+    # ---- 3. 两代资源表 → data.json 必须一致 ----
+    if NEW.is_dir() and LEGACY.is_dir():
+        with tempfile.TemporaryDirectory() as td:
+            n_out = Path(td) / "new.json"
+            l_out = Path(td) / "legacy.json"
+            dn = build_data.build_data(NEW, n_out, version="TEST")
+            dl = build_data.build_data(LEGACY, l_out, version="TEST")
+            for key in ("agents", "suits", "stats", "weapons", "awakenAgentIds", "slots"):
+                ok(f"两代生成的 {key} 完全一致", dn[key] == dl[key],
+                   "" if dn[key] == dl[key] else
+                   f"new={len(dn[key])} legacy={len(dl[key])}")
+            ok("agents 条数相同且 > 60", len(dn["agents"]) == len(dl["agents"]) and len(dn["agents"]) > 60,
+               f"{len(dn['agents'])}")
+
+    # ---- 4. 新端没有邦布模板时，不许把邦布名表清空 ----
+    if NEW.is_dir():
+        with tempfile.TemporaryDirectory() as td:
+            out = Path(td) / "d.json"
+            # 先放一份「已知的邦布名表」模拟老 data.json
+            seed = {
+                "buddies": {"54024": "梦游布", "54025": "「帕姆」", "50001": "", "55098": "伊埃斯"},
+                "agents": [], "suits": [], "weapons": [],
+            }
+            out.write_text(json.dumps(seed, ensure_ascii=False), encoding="utf-8")
+            old_cwd = Path.cwd()
+            # build_data 会用「仓库里的 data.json」兜底 → 临时把 ROOT 指到临时目录不方便，
+            # 这里直接验「输出文件里已有的名字没丢」
+            d = build_data.build_data(NEW, out, version="TEST")
+            ok("新端重生成后 54024 梦游布还在", d["buddies"].get("54024") == "梦游布",
+               str(d["buddies"].get("54024")))
+            ok("新端重生成后 54025 「帕姆」还在", d["buddies"].get("54025") == "「帕姆」")
+            ok("新端重生成后 55098 伊埃斯还在（占位/剧情邦布）",
+               d["buddies"].get("55098") == "伊埃斯")
+            ok("新端重生成后 50001 占位项也还在（不因空名被删）", "50001" in d["buddies"])
+
+    # ---- 5. 仓库里的 data.json 本身要能对上新端资源表 ----
+    cur = json.loads((Path(__file__).with_name("data.json")).read_text(encoding="utf-8-sig"))
+    if NEW.is_dir():
+        ids = {a["id"] for a in tb.avatar_base(NEW) if 1000 <= a["id"] < 2000}
+        ok("data.json 的角色 id 都在新端模板里",
+           {a["id"] for a in cur["agents"]} <= ids,
+           str(sorted({a["id"] for a in cur["agents"]} - ids))[:80])
+        wids = {w["id"] for w in tb.weapon(NEW)}
+        ok("data.json 的音擎 id 都在新端模板里",
+           {w["id"] for w in cur["weapons"]} <= wids,
+           str(sorted({w["id"] for w in cur["weapons"]} - wids))[:80])
+        sids = {s["id"] for s in tb.equipment_suit(NEW)}
+        ok("data.json 的套装 id 都在新端模板里",
+           {s["id"] for s in cur["suits"]} <= sids,
+           str(sorted({s["id"] for s in cur["suits"]} - sids))[:80])
+    ok("data.json 邦布表里 54025「帕姆」在", cur["buddies"].get("54025") == "「帕姆」")
+
+    fails = [x for x in results if not x[0]]
+    print()
+    print(f"{len(results) - len(fails)}/{len(results)} 通过")
+    if fails:
+        for _, n, e in fails:
+            print("  FAIL:", n, e)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

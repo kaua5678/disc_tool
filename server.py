@@ -1,0 +1,2219 @@
+"""Local remielle disc editor backend.
+
+Serves the UI and forwards create-equip / random-equip to rmctl.exe.
+"""
+from __future__ import annotations
+
+import json
+import os
+import re
+import subprocess
+import sys
+import threading
+import time
+from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.parse import urlparse
+
+ROOT = Path(__file__).resolve().parent
+_cfg_path = ROOT / "config.json"
+
+
+def _harden_console() -> None:
+    """让控制台输出永不会因为编码抛异常把进程干掉。
+
+    ★ 2026-11-14 真踩过：`print()` 到 GBK(936) 控制台/管道时遇到 emoji 抛
+      UnicodeEncodeError。它在 `main()` 里 serve_forever() **之前**，于是
+      「缺 rmctl」的用户双击桌面图标（pythonw + stdout=DEVNULL）看到的就是
+      「完全没反应」——服务端根本没起来，编辑器和网页都打不开。
+      这里把 stdout/stderr 的编码错误降级成替换字符，任何中文/表情都不会再崩。
+    """
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            stream.reconfigure(errors="replace")  # py3.7+
+        except Exception:  # noqa: BLE001  没有 reconfigure / 已被重定向成对象
+            pass
+
+
+_harden_console()
+
+
+def read_cfg_file() -> dict:
+    """读 config.json（utf-8-sig 兼容记事本存出来的 BOM）。"""
+    if not _cfg_path.exists():
+        return {}
+    try:
+        return json.loads(_cfg_path.read_text(encoding="utf-8-sig"))
+    except (json.JSONDecodeError, UnicodeDecodeError, OSError):
+        return {}
+
+
+def write_cfg_file(patch: dict) -> dict:
+    """把若干键合并写回 config.json（保留其它键，比如 port / update_repo）。"""
+    cfg = read_cfg_file()
+    for k, v in (patch or {}).items():
+        if v is None or (isinstance(v, str) and not v.strip()):
+            cfg.pop(k, None)
+        else:
+            cfg[k] = v
+    _cfg_path.write_text(json.dumps(cfg, ensure_ascii=False, indent=2), encoding="utf-8")
+    return cfg
+
+
+_cfg = read_cfg_file()
+
+# ---- 「打开工具时什么时候顺带启动游戏」（2026-11-19 用户要求）------------------
+# 默认**不**开：很多人只想改盘子，游戏交给自己的启动器（XXMI 之类）。
+# 老用户（config.json 里已经写过游戏侧路径）迁移成「开」，保持他们原来的体感；
+# 迁完就把 launch_game 落成显式布尔值，之后永远以它为准（界面上的开关改的就是它）。
+# ★ 判定函数只有一份，在 launch.py（want_launch_game / legacy_install），别在这儿重写。
+try:
+    import launch as _launch_mod
+
+    LAUNCH_GAME_KEY = _launch_mod.LAUNCH_GAME_KEY
+    LAUNCH_GAME = bool(_launch_mod.want_launch_game(_cfg))
+    if LAUNCH_GAME_KEY not in _cfg:
+        _cfg = write_cfg_file({LAUNCH_GAME_KEY: LAUNCH_GAME})
+except Exception:  # noqa: BLE001  极端情况下也别让服务端起不来
+    _launch_mod = None
+    LAUNCH_GAME_KEY = "launch_game"
+    LAUNCH_GAME = False
+
+# 路径解析：config.json 里配的路径只在磁盘上真实存在时才采信，否则自动扫盘探测
+# （同一份工具复制到别人机器上不用手改配置——对方的 remielle 可能在任意盘/任意目录名）
+try:
+    import locate as _locate
+except Exception:  # noqa: BLE001
+    _locate = None
+
+# ★ 空串千万不能直接塞进 Path()：`Path("") == Path(".")`，而 `.exists()` 对目录返回 True。
+#   于是「没探测到 rmctl」会退化成「把当前目录当 exe 去执行」，症状是
+#       PermissionError: [WinError 5] 拒绝访问
+#   —— 看着像"固定路径写错了"，其实是探测失败被 Path() 悄悄吞掉了。
+#   所以这里一律保留原始字符串，所有判断走 rmctl_ready() / save_dir_ready()。
+REMEILLE_RAW = ""
+RMCTL_RAW = ""
+SAVE_DIR_RAW = ""
+GAME_ROOT_RAW = ""
+CLIENT_RAW = ""
+SERVER_ERR_RAW = ""
+REMEILLE = Path()
+RMCTL = Path()
+SAVE_DIR = Path()
+SERVER_ERR = Path()
+PATH_SOURCE = ""
+PATH_PROBLEMS: list[str] = []
+PATH_DETECTED = False
+# ★ 2026-11-14：端版本（legacy / remielle2）与它对应的存档格式。
+#   remielle2 = xeon 重写的单 exe 版，存档在 remielle-storage/players/<uid>.bin。
+PATH_EDITION = ""
+SAVE_FORMAT = "legacy"
+LOG_DIR = ROOT.parent
+LOG_DIRS: list[Path] = []
+
+
+def apply_paths(cfg: dict | None = None) -> dict:
+    """按 config（或传入的 cfg）重算全部路径，并写回模块全局。
+
+    ★ 为什么要有：用户手动改路径后必须**立刻生效**，不能让人为了改一行配置去重启工具
+      （重启还会丢编辑器里没保存的改动）。所有读路径的地方都直接用这些全局，所以这里
+      统一更新一遍即可。
+    """
+    global _cfg, REMEILLE_RAW, RMCTL_RAW, SAVE_DIR_RAW, GAME_ROOT_RAW, CLIENT_RAW
+    global SERVER_ERR_RAW, REMEILLE, RMCTL, SAVE_DIR, SERVER_ERR
+    global PATH_SOURCE, PATH_PROBLEMS, PATH_DETECTED, LOG_DIR, LOG_DIRS
+    global SAVE_FORMAT, PATH_EDITION
+
+    cfg = read_cfg_file() if cfg is None else dict(cfg)
+    _cfg = cfg
+
+    paths: dict = {}
+    if _locate is not None:
+        try:
+            paths = _locate.resolve_paths(cfg)
+        except Exception as e:  # noqa: BLE001
+            paths = {"problems": [f"路径探测失败：{e}"]}
+    # 环境变量（REMEILLE / RMCTL / SAVE_DIR / GAME_ROOT）已经由 locate.resolve_paths
+    # 在内部按 env > config 的优先级处理过，这里不要再覆盖一次（那样会绕过它的「存在性校验」）。
+
+    REMEILLE_RAW = str(paths.get("remielle") or "")
+    RMCTL_RAW = os.environ.get("RMCTL") or str(paths.get("rmctl") or "")
+    SAVE_DIR_RAW = str(paths.get("save_dir") or "")
+    GAME_ROOT_RAW = str(paths.get("game_root") or "")
+    CLIENT_RAW = str(paths.get("client") or "")
+    SERVER_ERR_RAW = os.environ.get("SERVER_ERR") or str(cfg.get("server_err") or "")
+
+    REMEILLE = Path(REMEILLE_RAW) if REMEILLE_RAW else Path()
+    RMCTL = Path(RMCTL_RAW) if RMCTL_RAW else Path()
+    SAVE_DIR = Path(SAVE_DIR_RAW) if SAVE_DIR_RAW else Path()
+    SERVER_ERR = Path(SERVER_ERR_RAW) if SERVER_ERR_RAW else Path()
+    PATH_SOURCE = str(paths.get("reason") or "")
+    PATH_PROBLEMS = [str(p) for p in (paths.get("problems") or [])]
+    PATH_DETECTED = bool(paths.get("detected"))
+
+    # 日志目录：老流程写 <zzz_upgrade>\server_2*.err，新流程写 <游戏根>\server_<时间戳>.err
+    LOG_DIR = Path(cfg.get("server_log_dir") or (SERVER_ERR.parent if SERVER_ERR_RAW else ROOT.parent))
+    dirs = [LOG_DIR]
+    if GAME_ROOT_RAW:
+        dirs.append(Path(GAME_ROOT_RAW))
+    elif REMEILLE_RAW:
+        dirs.append(REMEILLE.parent)
+    LOG_DIRS = []
+    for d in dirs:
+        if d not in LOG_DIRS:
+            LOG_DIRS.append(d)
+
+    # 单一事实来源：server.py 解析的路径必须注入 gear_io / gen_usd，
+    # 否则它们各自从 config 再算一遍，env 覆盖只对部分端点生效（实测踩过：写盘跑去了 config 的旧路径）
+    # ★ 2026-11-14：同时把「哪一代端」传下去（决定存档文件名 / 二进制格式）
+    PATH_EDITION = str(paths.get("edition") or "")
+    SAVE_FORMAT = "remielle2" if PATH_EDITION == "remielle2" else "legacy"
+    try:
+        import gear_io as _gear_io
+
+        _gear_io.SAVE_DIR = SAVE_DIR
+        _gear_io.SAVE_FORMAT = SAVE_FORMAT
+    except Exception:  # noqa: BLE001
+        pass
+    if REMEILLE_RAW:
+        try:
+            import gen_usd as _gen_usd
+
+            _gen_usd.CFG["remielle"] = str(REMEILLE)
+            _gen_usd.CFG["save_dir"] = str(SAVE_DIR)
+            _gen_usd.DEFAULT_SAVE_DIR = str(SAVE_DIR)
+            # 新端没有 assets/filecfg，别把死路径塞进去（gen_usd 只在旧端读它）
+            _gen_usd.DEFAULT_AVATARS = str(REMEILLE / "assets" / "filecfg" / "AvatarBaseTemplateTb.zon")
+        except Exception:  # noqa: BLE001
+            pass
+
+    return paths
+
+
+def _remember_detected(paths: dict) -> None:
+    """自动探测成功后，把结果**固化进 config.json**。
+
+    ★ 为什么（2026-11-01 用户问「第二次启动能不能快点，每次都是全量扫描么」）：
+      旧行为是「探测到了但只在内存里用」，下次启动还得再扫一遍盘。
+      扫盘虽然有 6 小时缓存，但缓存丢了 / 换目录 / 第一次装 都要重新扫。
+      固化之后第二次启动直接命中 config 分支，**0 秒**（实测 0.00s）。
+    ★ 只在「确实是自动探测出来的」且「config 里本来没写」时才写，绝不覆盖用户手填的值。
+    """
+    try:
+        cfg = read_cfg_file()
+        patch = {}
+        rem = str(paths.get("remielle") or "")
+        if rem and not (cfg.get("remielle") or "").strip():
+            patch["remielle"] = rem
+        game = str(paths.get("game_root") or "")
+        if game and not (cfg.get("game_root") or "").strip():
+            patch["game_root"] = game
+        save = str(paths.get("save_dir") or "")
+        if save and not (cfg.get("save_dir") or "").strip():
+            patch["save_dir"] = save
+        if patch:
+            write_cfg_file(patch)
+    except Exception:  # noqa: BLE001
+        pass
+
+
+apply_paths(_cfg)
+
+
+def _refresh_rmctl() -> bool:
+    """rmctl.exe 还没就绪时，现场再找一次（编译完立刻能用，不用重启工具）。
+
+    ★ 2026-11-14 真 bug：RMCTL_RAW 是**启动时**算的。用户在弹窗里点
+      「一键修复（补 build.zig + 编译）」编出 rmctl.exe 之后，界面提示
+      「关掉弹窗重新打开就能改期数了」—— 重新打开还是 rmctlOk=false，
+      因为缓存的 RMCTL_RAW 是空串。用户只能重启整个工具（甚至以为又失败了）。
+      现在每次判断都先看缓存，缓存不成立就按 remielle 现场重探一次。
+    """
+    global RMCTL_RAW, RMCTL
+    if RMCTL_RAW and RMCTL.is_file():
+        return True
+    if not REMEILLE_RAW:
+        return False
+    cand = Path(REMEILLE_RAW) / "zig-out" / "bin" / "rmctl.exe"
+    if not cand.is_file():
+        return False
+    RMCTL_RAW = str(cand)
+    RMCTL = cand
+    return True
+
+
+def rmctl_ready() -> bool:
+    """rmctl.exe 是否真的存在且是个文件。
+
+    必须用 is_file()：上面说的 Path(".") 骗得过 exists()，骗不过 is_file()。
+    """
+    if RMCTL_RAW and RMCTL.is_file():
+        return True
+    try:
+        return _refresh_rmctl()
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def save_dir_ready() -> bool:
+    return bool(SAVE_DIR_RAW) and SAVE_DIR.is_dir()
+
+
+# ★ 这段文字会被 print() 到控制台（以及 pythonw / DEVNULL 场景下的 cp936 管道）。
+#   绝不能再放 emoji（U+1F4C1 之类）—— 2026-11-14 真踩过：
+#   `print(f"[!] {RMCTL_HINT}")` 在 GBK 控制台抛 UnicodeEncodeError，
+#   main() 在 serve_forever() 之前就崩了，桌面快捷方式（pythonw + DEVNULL）
+#   表现为「双击完全没反应」，而且恰好只在「缺 rmctl」的人机器上发生。
+RMCTL_HINT = (
+    "没找到 rmctl.exe。"
+    "★ 这是 remielle 上游 build.zig 的问题：它没有 installArtifact(rmctl)，"
+    "所以干净 clone 后 zig build 也不会产出 rmctl.exe。"
+    "进工具的「路径 → ④ 服务端补丁」，点「打补丁」或「一键更新并编译」，"
+    "工具会自动给 build.zig 补上这一行并编译出来。"
+    "（也可以手动：给 build.zig 加上 b.installArtifact(rmctl); 再 zig build）"
+)
+SAVE_DIR_HINT = (
+    "没找到存档目录 Persistent\\LocalStorage。"
+    "先确认 config.json 的 remielle 路径在这台机器上真实存在（或删掉该字段让工具自动扫盘），"
+    "也可以用环境变量 SAVE_DIR=<目录> 指定。"
+)
+# zzz_server.ps1 每次启动都会新开 server_<时间戳>.err；日志自动跟随最新的那个
+LOG_GLOB = _cfg.get("server_log_glob", "server_2*.err")
+# LOG_DIR / LOG_DIRS 已由 apply_paths() 在建，落在这里会覆盖它（注意别写回旧的三目）
+STALE_LOG_SECONDS = int(_cfg.get("server_log_stale_seconds", 3600))
+# 存档写操作全部串行化：并发写同一 USD_*.bin 会损坏
+SAVE_LOCK = threading.Lock()
+# 更新检查的短缓存（GitHub 直连慢，2 分钟内重复点不重复等）
+_UPDATE_CACHE: dict = {"at": 0.0, "data": None}
+HOST = "127.0.0.1"
+PORT = int(os.environ.get("DISC_TOOL_PORT") or _cfg.get("port") or 8765)
+
+
+def data_json_version() -> str:
+    try:
+        return str(json.loads((ROOT / "data.json").read_text(encoding="utf-8-sig")).get("version") or "")
+    except Exception:  # noqa: BLE001
+        return ""
+
+
+# ---------------------------------------------------------------- 路径设置（手动指定）
+
+def _save_name(uid: int) -> str:
+    """当前格式下该玩家里存档的文件名。旧端 USD_<uid>.bin，新端 <uid>.bin。"""
+    return (f"{int(uid)}.bin" if SAVE_FORMAT == "remielle2" else f"USD_{int(uid)}.bin")
+
+
+def _save_files_brief(limit: int = 6) -> list[dict]:
+    """存档目录里现有哪些存档（前端用它确认「这台机器的档在哪」）。
+
+    旧端是 `USD_<uid>.bin`，新端是 `<uid>.bin`（players 目录）。
+    """
+    if not save_dir_ready():
+        return []
+    out: list[dict] = []
+    pattern = r"\d+\.bin" if SAVE_FORMAT == "remielle2" else r"USD_\d+\.bin"
+    try:
+        for p in sorted(SAVE_DIR.glob("*.bin")):
+            # 只要 <数字>.bin / USD_<数字>.bin（排除 USD_666.before_good.bin 这类备份）
+            if not re.fullmatch(pattern, p.name, re.I):
+                continue
+            try:
+                st = p.stat()
+            except OSError:
+                continue
+            out.append({"name": p.name, "size": st.st_size, "mtime": st.st_mtime})
+    except OSError:
+        return []
+    out.sort(key=lambda x: x["mtime"], reverse=True)
+    return out[:limit]
+
+
+def _paths_payload() -> dict:
+    """当前生效的路径 + 来源 + 配置里写的值，给「路径设置」弹窗用。"""
+    cfg = read_cfg_file()
+    save_count = len(_save_files_brief(limit=999))
+    return {
+        "ok": True,
+        "remielle": REMEILLE_RAW,
+        "gameRoot": GAME_ROOT_RAW,
+        "rmctl": RMCTL_RAW,
+        "saveDir": SAVE_DIR_RAW,
+        "client": CLIENT_RAW,
+        "edition": PATH_EDITION or ("remielle2" if SAVE_FORMAT == "remielle2" else "legacy"),
+        "saveFormat": SAVE_FORMAT,
+        "rmctlOk": rmctl_ready(),
+        "saveDirOk": save_dir_ready(),
+        "remielleOk": bool(REMEILLE_RAW) and REMEILLE.is_dir(),
+        "clientOk": bool(CLIENT_RAW) and Path(CLIENT_RAW).is_file(),
+        "saveFiles": _save_files_brief(),
+        "saveFileCount": save_count,
+        "source": PATH_SOURCE,
+        "detected": PATH_DETECTED,
+        "problems": PATH_PROBLEMS,
+        "config": {
+            "remielle": cfg.get("remielle") or "",
+            "game_root": cfg.get("game_root") or "",
+            "rmctl": cfg.get("rmctl") or "",
+            "save_dir": cfg.get("save_dir") or "",
+        },
+        "configPath": str(_cfg_path),
+    }
+
+
+def _inspect_path(raw: str) -> dict:
+    """识别一个用户粘贴的路径（不改配置、不写盘）。"""
+    if _locate is None:
+        return {"ok": False, "error": "locate.py 加载失败"}
+    try:
+        res = _locate.locate_from(raw)
+    except Exception as e:  # noqa: BLE001
+        return {"ok": False, "error": str(e)}
+    res["ok"] = bool(res.get("remielle") or res.get("gameRoot"))
+    return res
+
+
+def _scan_for_installs(depth: int = 6, seconds: float = 8.0) -> dict:
+    """扫盘找所有候选安装（慢，串行，前端点了才跑）。"""
+    if _locate is None:
+        return {"ok": False, "error": "locate.py 加载失败", "candidates": []}
+    t0 = time.time()
+    try:
+        cands = _locate.scan(depth=depth, deadline_s=seconds)
+    except Exception as e:  # noqa: BLE001
+        return {"ok": False, "error": str(e), "candidates": []}
+    if cands:
+        try:
+            _locate.save_cache(cands)
+        except Exception:  # noqa: BLE001
+            pass
+    return {
+        "ok": True,
+        "candidates": cands[:12],
+        "count": len(cands),
+        "elapsed": round(time.time() - t0, 2),
+        "drives": [str(d) for d in _locate._drives()] if hasattr(_locate, "_drives") else [],
+    }
+
+
+def _all_logs() -> list[Path]:
+    """所有服务端日志，按修改时间从旧到新。
+
+    扫 LOG_DIRS 里的每个目录（老位置 zzz_upgrade + 新位置游戏根），因为不同启动方式
+    会把日志写到不同地方——只认一处就会出现「历史战绩/最新状态看不见」。
+    """
+    found: dict[str, Path] = {}
+    for d in LOG_DIRS:
+        try:
+            for p in d.glob(LOG_GLOB):
+                if p.is_file():
+                    found[str(p.resolve()).lower()] = p
+        except OSError:
+            continue
+    if SERVER_ERR_RAW and SERVER_ERR.is_file():
+        found[str(SERVER_ERR.resolve()).lower()] = SERVER_ERR
+    return sorted(found.values(), key=lambda p: p.stat().st_mtime)
+
+
+def current_server_log() -> Path:
+    """最新一份服务端日志（取不到就返回配置里那个，保持旧行为）。"""
+    try:
+        logs = _all_logs()
+        if logs:
+            return logs[-1]
+    except OSError:
+        pass
+    return SERVER_ERR
+
+
+
+def run_rmctl(args: list[str]) -> dict:
+    # ★ 必须用 rmctl_ready()（is_file），不能用 RMCTL.exists()：
+    #   探测失败时 RMCTL_RAW 为空、RMCTL 是 Path(".")，exists() 会返回 True，
+    #   然后 subprocess 去执行一个目录 → PermissionError [WinError 5] 拒绝访问。
+    if not rmctl_ready():
+        return {"ok": False, "stdout": "", "stderr": RMCTL_HINT,
+                "error": RMCTL_HINT, "rmctlMissing": True}
+    cmd = [str(RMCTL), *args]
+    try:
+        p = subprocess.run(
+            cmd,
+            cwd=str(REMEILLE) if REMEILLE_RAW else str(ROOT),
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=20,
+        )
+    except Exception as e:  # noqa: BLE001
+        return {"ok": False, "stdout": "", "stderr": str(e), "error": str(e)}
+    out = (p.stdout or "") + (p.stderr or "")
+
+    # ★★ 成败只看退出码，**不看**输出里有没有 "ok:"（2026-11-02 真事故：危局全废）
+    #
+    #   旧判据是 `p.returncode == 0 and "ok:" in out`，而 "ok:" 是**本机
+    #   rmctl/src/main.zig 里一行未提交的改动**（上游 HEAD 根本没有这句
+    #   `std.debug.print("ok: {s}\n", ...)`）。上游原版 rmctl 成功时**什么都不打印**。
+    #   于是任何「用上游原版源码编译 rmctl」的人（换机器 / 重新 clone / 打过补丁后
+    #   重新 build / 拿群友的源码）都会：
+    #       命令真的成功(rc=0) → 没有 ok: → 工具判失败 → 前端只剩一个「失败」
+    #       → 用户说「以前能用，这次咋不行」（2026-11-02 用户朋友截图原话）
+    #   复现：用 HEAD 版 main.zig 编一个 rmctl → rc=0、输出空 → 判失败、只显示"失败"。
+    #
+    #   现在：只要 rc == 0 就算成功；非 0 时把真实 stderr 带出去（rmctl 的 fatal
+    #   会打印 `error: received negative acknowledgement from server` 之类），
+    #   前端不会再只剩「失败」两个字。
+    rc = p.returncode
+    ok = rc == 0
+    res = {
+        "ok": ok,
+        "code": rc,
+        "stdout": p.stdout or "",
+        "stderr": p.stderr or "",
+        "cmd": " ".join(cmd),
+    }
+    if not ok:
+        clean = re.sub(r"\x1b\[[0-9;]*[A-Za-z]", "", out).strip()
+        res["error"] = clean[-500:] or f"rmctl 退出码 {rc}（没有输出）"
+    return res
+
+
+def server_log_tail(n: int = 20) -> str:
+    p = current_server_log()
+    if not p.exists():
+        return ""
+    try:
+        lines = p.read_text(encoding="utf-8", errors="replace").splitlines()
+        return "\n".join(lines[-n:])
+    except OSError:
+        return ""
+
+
+# --- 战斗结算报告（伤害占比）------------------------------------------------
+# remielle 的 gamesv 在每场战斗结束往 stderr 打：
+#   === Battle Result ===
+#   Agent  1621: [ DMG  10.05% | Daze  69.56% | Anomaly  45.80% | Heal  0.00% | Shield  0.00% ]
+# （gamesv/src/messaging/handlers/quest.zig 的 endBattle）
+# 这里把它从日志里解析出来给 UI 看：即使服务端窗口被关掉，历史战绩也还在日志文件里。
+BATTLE_HEADER = "=== Battle Result ==="
+_RE_AGENT = re.compile(
+    r"Agent\s+(\d+):\s*\[\s*DMG\s+([\d.]+)%\s*\|\s*Daze\s+([\d.]+)%\s*\|"
+    r"\s*Anomaly\s+([\d.]+)%\s*\|\s*Heal\s+([\d.]+)%\s*\|\s*Shield\s+([\d.]+)%"
+)
+_RE_BANGBOO = re.compile(
+    r"Bangboo\s+(\d+):\s*\[\s*DMG\s+([\d.]+)%\s*\|\s*Daze\s+([\d.]+)%\s*\|"
+    r"\s*Anomaly\s+([\d.]+)%\s*\|\s*Heal\s+([\d.]+)%\s*\|\s*Shield\s+([\d.]+)%"
+)
+
+
+def _strip_ansi(s: str) -> str:
+    return re.sub(r"\x1b\[[0-9;]*[A-Za-z]", "", s)
+
+
+def battle_reports(limit: int = 20) -> list[dict]:
+    """从服务端日志里解析最近 limit 场战斗结算（**实时**视图，不落档）。
+
+    ★ 想看"这次服务端跑起来打过的每局"用 battle_sessions()（干净列表，不落盘）。
+      这个函数只负责从所有日志里捞最近几场，供旧接口 /api/battle/last 用。
+      这个函数只负责"日志里现在有什么"，日志会被轮转删掉。
+    """
+    cands = _all_logs()          # 旧 → 新，已包含所有 LOG_DIRS（老位置 + 游戏根）
+    if not cands:
+        return []
+
+    reports: list[dict] = []
+    for p in cands:
+        try:
+            raw = p.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        text = _strip_ansi(raw)
+        chunks = text.split(BATTLE_HEADER)[1:]    # 第 0 段是头部之前的内容
+        for chunk in chunks:
+            rows = []
+            for m in _RE_AGENT.finditer(chunk):
+                rows.append({
+                    "kind": "agent",
+                    "id": int(m.group(1)),
+                    "dmg": float(m.group(2)), "daze": float(m.group(3)),
+                    "anomaly": float(m.group(4)), "heal": float(m.group(5)),
+                    "shield": float(m.group(6)),
+                })
+            for m in _RE_BANGBOO.finditer(chunk):
+                rows.append({
+                    "kind": "bangboo",
+                    "id": int(m.group(1)),
+                    "dmg": float(m.group(2)), "daze": float(m.group(3)),
+                    "anomaly": float(m.group(4)), "heal": float(m.group(5)),
+                    "shield": float(m.group(6)),
+                })
+            if rows:
+                reports.append({"members": rows, "log": p.name})
+    return reports[-limit:]
+
+
+def _battle_diagnostics() -> dict:
+    """「为什么一场都没有」的排查信息 —— 让界面能说实话，而不是只显示 0 局。
+
+    ★ 2026-11-02 用户朋友截图「打了 0 局」，只能靠猜是哪种原因：
+      ① 服务端是手动 `zig build serve-all` 起的 → 输出只在窗口里，没落盘日志
+      ② 日志落盘了，但 quest.zig 没打补丁 → 根本没有 `=== Battle Result ===`
+      ③ 日志和补丁都在，但看的是旧的那份日志（本次会话是新的那份）
+      这里把三者一次列清楚，前端直接展示。
+    """
+    out: dict = {
+        "logs": [],            # 找到的所有服务端日志（旧→新）
+        "headerCount": 0,      # 最新日志里 === Battle Result === 的条数
+        "endBattleCount": 0,   # 最新日志里 EndBattleCsReq 的条数
+        "pbCount": 0,          # 存档目录里 endbattle_*.pb 的个数
+        "patched": None,       # quest.zig 有没有打补丁（None=读不到源码）
+        "serverRunning": False,
+        "reasons": [],         # 给人看的人话结论
+    }
+    try:
+        for p in _all_logs():
+            try:
+                out["logs"].append({"path": str(p), "bytes": p.stat().st_size,
+                                    "mtime": p.stat().st_mtime})
+            except OSError:
+                continue
+    except Exception:  # noqa: BLE001
+        pass
+
+    p = current_server_log()
+    if p and p.exists():
+        try:
+            text = _strip_ansi(p.read_text(encoding="utf-8", errors="replace"))
+            out["headerCount"] = text.count(BATTLE_HEADER)
+            out["endBattleCount"] = text.count("EndBattleCsReq")
+        except OSError:
+            pass
+
+    if save_dir_ready():
+        try:
+            out["pbCount"] = len(list(SAVE_DIR.glob("endbattle_*.pb")))
+        except OSError:
+            pass
+
+    try:
+        import remielle_patch as _rp
+
+        st = _rp.status()
+        out["patched"] = bool(st.get("patched")) if st.get("ok") else None
+    except Exception:  # noqa: BLE001
+        out["patched"] = None
+
+    try:
+        import hadal as _hadal
+
+        out["serverRunning"] = _hadal.is_server_running()
+    except Exception:  # noqa: BLE001
+        pass
+
+    # 人话结论（按可能性排序）
+    r = out["reasons"]
+    if not out["logs"]:
+        r.append("一个服务端日志都没找到 —— 服务端不是用 start.bat / play.bat / 桌面图标起的？"
+                 "手动 `zig build serve-all` 的输出只在那个窗口里，不落盘，工具读不到。")
+    elif not p or not p.exists():
+        r.append("找不到最新的服务端日志文件。")
+    else:
+        if out["endBattleCount"] == 0 and out["headerCount"] == 0:
+            if out["patched"] is False:
+                r.append("日志里完全没有战斗结算 —— quest.zig 还没打补丁"
+                         "（点「路径 → ④ 服务端补丁 → 打补丁」，然后重启服务端）。")
+            elif out["serverRunning"]:
+                r.append("日志里没有战斗结算，但服务端在跑 —— 打一场再看；"
+                         "如果刚打过，可能是这次服务端不是在「本次会话」这份日志上跑的。")
+        if out["pbCount"] == 0 and out["patched"]:
+            r.append("打补丁后还没落过 pb（Persistent/LocalStorage 里没有 endbattle_*.pb）。")
+    return out
+
+
+def battle_sessions() -> dict:
+    """「这次服务端跑起来之后」打过的每一局。
+
+    为什么不读所有日志：用户要的是**本次会话**的战绩，历史日志里的陈年记录混进来反而干扰。
+    什么样的算「本次会话」：取最新的那份日志（服务端每次启动都新开一个文件）。
+    当前服务端不是我们起的（比如手动 zig build serve-all）时，读不到落盘日志，
+    但界面会把这一点如实说明，不会假装没有。
+    """
+    p = current_server_log()
+    empty = {"ok": True, "count": 0, "games": [], "logPath": str(p) if p else "",
+             "logExists": bool(p and p.exists()),
+             "logBytes": (p.stat().st_size if p and p.exists() else 0),
+             "diagnostics": _battle_diagnostics()}
+    if not p or not p.exists():
+        return empty
+
+    try:
+        raw = p.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return empty
+
+    text = _strip_ansi(raw)
+    # 每场之间夹着一堆 debug 行，按 header 切开后只保留能解析出成员的块
+    chunks = text.split(BATTLE_HEADER)[1:]
+    names = agent_name_by_id()
+
+    games = []
+    for i, chunk in enumerate(chunks):
+        members = []
+        for m in _RE_AGENT.finditer(chunk):
+            members.append({
+                "kind": "agent", "id": int(m.group(1)),
+                "dmg": float(m.group(2)), "daze": float(m.group(3)),
+                "anomaly": float(m.group(4)), "heal": float(m.group(5)),
+                "shield": float(m.group(6)),
+            })
+        for m in _RE_BANGBOO.finditer(chunk):
+            members.append({
+                "kind": "bangboo", "id": int(m.group(1)),
+                "dmg": float(m.group(2)), "daze": float(m.group(3)),
+                "anomaly": float(m.group(4)), "heal": float(m.group(5)),
+                "shield": float(m.group(6)),
+            })
+        if not members:
+            # ★ 绝不静默丢掉这一局（2026-11-02 用户报「打木桩那局列表里根本没有」）。
+            #   训练场/木桩这类场景客户端可能不上报伤害明细，于是本局只有
+            #   `=== Battle Result ===` 头、没有 Agent 行（或整片全 0）。
+            #   以前这里 `continue` → 整局凭空消失，用户以为「没保存」。
+            #   现在照样列出来，并标成 empty，让 UI 如实说「这局客户端没上报数据」。
+            games.append({"index": i + 1, "members": [], "empty": True})
+            continue
+        for mbr in members:
+            mbr["name"] = names.get(mbr["id"], "") or str(mbr["id"])
+        members.sort(key=lambda x: x["dmg"], reverse=True)
+        # 真·全 0（训练场那种）也标出来：数据在，但客户端报的是 0
+        all_zero = all(m["dmg"] == 0 for m in members if m["kind"] == "agent") and \
+                   any(m["kind"] == "agent" for m in members)
+        games.append({"index": i + 1, "members": members, "empty": all_zero})
+
+    # 角色统计（只统计本次会话）
+    agg: dict[str, dict] = {}
+    for g in games:
+        for m in g["members"]:
+            if m["kind"] != "agent":
+                continue
+            k = m["name"]
+            a = agg.setdefault(k, {"name": k, "id": m["id"], "games": 0,
+                                   "dmgSum": 0.0, "best": 0.0})
+            a["games"] += 1
+            a["dmgSum"] += m["dmg"]
+            a["best"] = max(a["best"], m["dmg"])
+    agents = []
+    for a in agg.values():
+        a["avgDmg"] = round(a["dmgSum"] / a["games"], 2) if a["games"] else 0.0
+        a["dmgSum"] = round(a["dmgSum"], 2)
+        a["best"] = round(a["best"], 2)
+        agents.append(a)
+    agents.sort(key=lambda x: x["avgDmg"], reverse=True)
+
+    return {
+        "ok": True,
+        "count": len(games),
+        "games": games,
+        "agents": agents,
+        "logPath": str(p),
+        "logExists": True,
+        "logBytes": p.stat().st_size,
+        "diagnostics": _battle_diagnostics(),
+    }
+
+
+def agent_name_by_id() -> dict[int, str]:
+    """avatar_id → 中文名（和前端 AGENT_CN 同源：data.json 的 agents）。"""
+    try:
+        data = json.loads((ROOT / "data.json").read_text(encoding="utf-8-sig"))
+    except Exception:  # noqa: BLE001
+        return {}
+    return {int(a["id"]): str(a.get("name") or "") for a in data.get("agents", []) if a.get("id")}
+
+
+def battle_card_keep_days() -> int:
+    """战绩卡保留天数（config.json 的 battle_card_keep_days；0 或负数 = 永不自动清理）。
+
+    默认 30 天。用户要的是「想看最近几天 → 按天分目录」+「想删的可以删文件」，
+    所以这里只是**兜底清理**，真正的删除权在用户手上（删目录 / 界面上的删除按钮）。
+    """
+    default = 30
+    try:
+        cfg = json.loads((ROOT / "config.json").read_text(encoding="utf-8"))
+        v = cfg.get("battle_card_keep_days", default)
+        return int(v)
+    except Exception:  # noqa: BLE001
+        return default
+
+
+def scan_battle_files(limit: int = 200) -> dict:
+    """扫本机的战斗文件（.pb 结算文件 / combat-log.json）。
+
+    ★ 为什么需要：用户不想手动拖文件。服务端日志里只有「每个角色的百分比」，
+    技能级明细在**游戏自己的结算 pb**（或是第三方日志 mod 的 combat-log.json）里。
+    这里把能找到的都列出来让前端一键出卡。
+
+    扫哪些地方（按可能性排序，全部存在才扫）：
+      1. 游戏根目录（`<remielle 的上级>`）—— endbattle_*.pb 常落在这里
+      2. `<游戏根>\ZenlessZoneZeroBeta_Data\Persistent`（及下级两层）
+      3. 工具自己的 backups/ 与 _cache/（用户丢进来的）
+      4. 用户主目录的「下载 / 桌面 / 文档」里直接放的（不递归太深，避免扫盘）
+
+    ⚠ 只扫这几个固定位置、深度有限 —— **不做全盘扫描**（会卡、也没必要），
+      前端拿不到时会把「查过哪几个目录」明明白白列出来。
+    """
+    dirs: list[Path] = []
+
+    def add(p: Path) -> None:
+        try:
+            if p and p.is_dir() and p not in dirs:
+                dirs.append(p)
+        except OSError:
+            pass
+
+    # ★ 最优先：存档目录本身。
+    #   remielle 的 `endBattle` 现在会把结算 pb 落到
+    #   `<remielle>/Persistent/LocalStorage/endbattle_<时间戳>.pb`
+    #   （见 quest.zig 的 saveBattleLog）。这里不扫就等于白存了。
+    if save_dir_ready():
+        add(SAVE_DIR)
+    if REMEILLE_RAW:
+        add(REMEILLE / "Persistent" / "LocalStorage")
+
+    # 游戏根目录 + Persistent（用解析出来的 game_root，而不是盲信 remielle.parent）
+    try:
+        game_root = Path(GAME_ROOT_RAW) if GAME_ROOT_RAW else (REMEILLE.parent if REMEILLE_RAW else None)
+    except Exception:  # noqa: BLE001
+        game_root = None
+    if game_root:
+        add(game_root)
+        add(game_root / "ZenlessZoneZeroBeta_Data" / "Persistent")
+        add(game_root / "Persistent")
+        # ★ 战斗日志版客户端（kaysanrooms / zzzanalpromax.dll）的产物：
+        #   `<游戏根>\Combat Logs\<日期>\Battle <n>\combat-log.json`
+        #   这是**逐条命中**的完整日志，能出 E 图（失衡时间轴）；结算 pb 只有 C/D 图。
+        #   深度要 3 层（日期 / Battle n / 文件），而 walk() 对游戏根只给 1 层，
+        #   所以单独把它当扫描根（下面会给它 depth=2 ... 见 walk 调用处的特殊处理）。
+        add(game_root / "Combat Logs")
+
+    add(ROOT / "backups")
+    add(ROOT / "_cache")
+
+    home = Path.home()
+    for sub in ("Downloads", "Desktop", "Documents"):
+        add(home / sub)
+
+    files: list[dict] = []
+    seen: set[str] = set()
+
+    def walk(base: Path, depth: int) -> None:
+        if depth < 0:
+            return
+        try:
+            entries = list(base.iterdir())
+        except OSError:
+            return
+        for e in entries:
+            try:
+                if e.is_dir():
+                    walk(e, depth - 1)
+                    continue
+                if not e.is_file():
+                    continue
+                low = e.name.lower()
+                if low.endswith(".pb"):
+                    kind = "endbattle" if "endbattle" in low else "pb"
+                elif low.endswith(".json") and ("combat-log" in low or low.startswith("combatlog")):
+                    kind = "combat-log"
+                else:
+                    continue
+                key = str(e.resolve()).lower()
+                if key in seen:
+                    continue
+                seen.add(key)
+                st = e.stat()
+                files.append({
+                    "path": str(e),
+                    "name": e.name,
+                    "kind": kind,
+                    "size": st.st_size,
+                    "mtime": st.st_mtime,
+                })
+            except OSError:
+                continue
+
+    # 「Combat Logs」要多下两层：<Combat Logs>\<日期>\<Battle n>\combat-log.json
+    combat_logs_root = (game_root / "Combat Logs") if game_root else None
+
+    for d in dirs:
+        if combat_logs_root is not None and d == combat_logs_root:
+            walk(d, 3)      # 日期 / Battle n / 文件
+        elif game_root and d == game_root:
+            walk(d, 1)      # 游戏根里全是客户端文件，只扫一层
+        else:
+            walk(d, 2)
+        if len(files) >= limit:
+            break
+
+    files.sort(key=lambda f: f["mtime"], reverse=True)
+    return {
+        "files": files[:limit],
+        "dirs": [str(d) for d in dirs],
+        "count": min(len(files), limit),
+    }
+
+
+# ---------------------------------------------------------------- 启动游戏
+# 「▶ 启动游戏」按钮的后端：真正干活的还是 launch.py（探测 remielle / 找客户端 /
+# ShellExecute 提权），这里只负责「挑参数 + 起进程 + 立刻返回」。
+
+
+def _remielle_server_running() -> bool:
+    """gamesv（游戏服务端）在不在跑 —— 决定只补客户端，还是连服务端一起起。"""
+    try:
+        import remielle_patch as rp
+
+        return bool(rp.server_running())
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _launch_game_cmd(running: bool | None = None) -> list[str]:
+    """要执行的命令。服务端已在跑 → 只补客户端（重启服务端会冲掉内存档/危局期数）。
+
+    running 传进来就复用（省一次 PowerShell 探测）；不传就自己查。
+    """
+    if running is None:
+        running = _remielle_server_running()
+    py = Path(sys.executable)
+    exe = py.with_name("python.exe")
+    cmd = [str(exe) if exe.is_file() else sys.executable, str(ROOT / "launch.py"), "--client"]
+    if running:
+        cmd += ["--no-server", "--no-build"]
+    return cmd
+
+
+def launch_game_now(dry: bool = False) -> dict:
+    """起客户端。dry=True 只返回会执行的命令（测试/排障用，绝不真启动游戏）。"""
+    cmd = _launch_game_cmd()
+    if dry:
+        return {"ok": True, "dry": True, "cmd": cmd, "serverRunning": _remielle_server_running()}
+    flags = getattr(subprocess, "CREATE_NEW_CONSOLE", 0)
+    try:
+        proc = subprocess.Popen(cmd, cwd=str(ROOT), creationflags=flags, close_fds=True)
+    except Exception as e:  # noqa: BLE001
+        return {"ok": False, "cmd": cmd, "error": str(e)}
+    return {"ok": True, "pid": proc.pid, "cmd": cmd, "serverRunning": _remielle_server_running()}
+
+
+def _game_status(fast: bool = False) -> dict:
+    """给「▶ 启动游戏 / 随启动游戏」两个控件的状态。
+
+    fast=True 时**不查** gamesv 在不在（那要起一次 PowerShell，约 1 秒）——
+    页面加载用 fast，点按钮/改开关用完整版。
+    """
+    client = CLIENT_RAW
+    found = bool(client) and Path(client).is_file()
+    running = None if fast else _remielle_server_running()
+    out = {
+        "ok": True,
+        "launchGame": bool(LAUNCH_GAME),
+        "launchGameKey": LAUNCH_GAME_KEY,
+        "clientExe": client,
+        "clientFound": found,
+        "remielle": REMEILLE_RAW,
+        "serverRunning": running,
+        # 客户端 exe 没显式配也给按钮留活路：launch.py 自己会按游戏根探测
+        "canLaunch": found or bool(REMEILLE_RAW),
+    }
+    if running is not None:
+        out["cmd"] = _launch_game_cmd(running)
+    return out
+
+
+class Handler(SimpleHTTPRequestHandler):
+    # HTTP/1.1 长连接：62 张大图用浏览器 6 个连接复用拉完，避免短连接风暴被服务器 RST（WinError 10054）
+    protocol_version = "HTTP/1.1"
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, directory=str(ROOT), **kwargs)
+
+    def log_message(self, fmt, *args):  # noqa: A003
+        sys.stderr.write("%s - %s\n" % (self.address_string(), fmt % args))
+
+    def end_headers(self):
+        self.send_header("Access-Control-Allow-Origin", "*")
+        self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+        self.send_header("Access-Control-Allow-Headers", "Content-Type")
+        self.send_header("Cache-Control", "no-store")  # 本地开发资源永不缓存，避免坏响应被浏览器记住
+        super().end_headers()
+
+    def do_OPTIONS(self):  # noqa: N802
+        self.send_response(204)
+        self.end_headers()
+
+    def _json(self, code: int, obj) -> None:
+        body = json.dumps(obj, ensure_ascii=False).encode("utf-8")
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_GET(self):  # noqa: N802
+        path = urlparse(self.path).path
+        if path == "/api/health":
+            log_path = current_server_log()
+            self._json(200, {
+                "ok": True,
+                "rmctl": rmctl_ready(),
+                "remielle": bool(REMEILLE_RAW) and REMEILLE.is_dir(),
+                "saveDir": str(SAVE_DIR),
+                "saveDirOk": save_dir_ready(),
+                # ★ 2026-11-14：告诉前端/排障「连的是哪一代端」（存档格式完全不同）
+                "edition": PATH_EDITION or ("remielle2" if SAVE_FORMAT == "remielle2" else "legacy"),
+                "saveFormat": SAVE_FORMAT,
+                "saveFileName": ("<uid>.bin" if SAVE_FORMAT == "remielle2" else "USD_<uid>.bin"),
+                # 把位置和来源直接吐给前端/排障：用户报 WinError 5 时一眼就能看出
+                # 是「没编译」还是「路径配错」，不用去翻 config.json。
+                "rmctlPath": str(RMCTL) if RMCTL_RAW else "",
+                "remiellePath": str(REMEILLE) if REMEILLE_RAW else "",
+                "gameRootPath": GAME_ROOT_RAW,
+                "clientPath": CLIENT_RAW,
+                "pathSource": PATH_SOURCE,
+                "pathDetected": PATH_DETECTED,
+                "pathProblems": PATH_PROBLEMS,
+                # 路径出问题时前端要能一键打开设置弹窗；这里给个明确信号
+                "pathsOk": rmctl_ready() and save_dir_ready(),
+                "saveFiles": _save_files_brief(),
+                "logPath": str(log_path) if log_path else "",
+                "version": data_json_version(),
+                "log": server_log_tail(8),
+            })
+            return
+        if path == "/api/paths":
+            self._json(200, _paths_payload())
+            return
+
+        if path == "/api/remielle/git/info":
+            # 读接口放 do_GET（放 do_POST 会 404 —— 同一个坑踩了三次，记住）
+            try:
+                import remielle_patch as rp
+                root = rp.remielle_root()
+                if not root:
+                    self._json(400, {"ok": False, "error": "没找到 remielle"})
+                    return
+                self._json(200, dict(rp.git_info(root), ok=True))
+            except Exception as e:  # noqa: BLE001
+                self._json(500, {"ok": False, "error": str(e)})
+            return
+
+        if path == "/api/remielle/git/fetch":
+            # 只 fetch 看落后多少，不合并、不改源码
+            try:
+                import remielle_patch as rp
+                root = rp.remielle_root()
+                if not root:
+                    self._json(400, {"ok": False, "error": "没找到 remielle"})
+                    return
+                self._json(200, rp.git_fetch_status(root))
+            except Exception as e:  # noqa: BLE001
+                self._json(500, {"ok": False, "error": str(e)})
+            return
+
+        if path == "/api/game/status":
+            # ★ 读接口必须放 do_GET（放 do_POST 会掉进静态文件处理返回 404 —— 踩过三次）
+            # server=0 → 不查 gamesv（页面加载时用，省一次 PowerShell）
+            from urllib.parse import parse_qs
+            q = parse_qs(urlparse(self.path).query)
+            fast = str(q.get("server", ["1"])[0]) in ("0", "false", "no")
+            self._json(200, _game_status(fast=fast))
+            return
+
+        if path == "/api/remielle/server/status":
+            # 读接口必须放 do_GET（放 do_POST 会 404 —— 这个坑踩过两次）
+            try:
+                import remielle_patch as rp
+                self._json(200, {"ok": True, "running": rp.server_running(),
+                                 "root": str(rp.remielle_root() or "")})
+            except Exception as e:  # noqa: BLE001
+                self._json(200, {"ok": False, "error": str(e), "running": False})
+            return
+
+        if path == "/api/remielle/patch/status":
+            # ★ 必须放 do_GET：读取接口写进 do_POST 会掉进静态文件处理返回 404（踩过）
+            try:
+                import remielle_patch as rp
+                out = dict(rp.status())
+                out["ok"] = True
+                self._json(200, out)
+            except Exception as e:  # noqa: BLE001
+                self._json(200, {"ok": False, "error": str(e), "patched": False})
+            return
+        if path == "/api/save/meta":
+            # 只读元信息（不解析 bin）：前端用来判断「磁盘上的存档有没有被别处改过」
+            from urllib.parse import parse_qs
+            q = parse_qs(urlparse(self.path).query)
+            try:
+                uid = int(q.get("uid", ["666"])[0])
+            except ValueError:
+                self._json(400, {"ok": False, "error": "uid 必须是数字"})
+                return
+            p = SAVE_DIR / _save_name(uid)
+            if not p.exists():
+                self._json(200, {"ok": True, "uid": uid, "exists": False, "path": str(p)})
+                return
+            st = p.stat()
+            self._json(200, {
+                "ok": True, "uid": uid, "exists": True, "path": str(p),
+                "size": st.st_size, "mtime": st.st_mtime,
+            })
+            return
+        if path == "/api/log":
+            self._json(200, {"log": server_log_tail(40)})
+            return
+        if path == "/api/gear":
+            from urllib.parse import parse_qs
+            q = parse_qs(urlparse(self.path).query)
+            try:
+                uid = int(q.get("uid", ["666"])[0])
+            except ValueError:
+                self._json(400, {"ok": False, "error": "uid 必须是数字"})
+                return
+            try:
+                from gear_io import unified_load_gear
+                self._json(200, unified_load_gear(uid))
+            except FileNotFoundError:
+                self._json(404, {
+                    "ok": False,
+                    "error": f"没有 {SAVE_DIR / _save_name(uid)}。先「导入 bin」或「一键生成满配」。"
+                             + ("" if save_dir_ready() else "\n" + SAVE_DIR_HINT),
+                })
+            except Exception as e:  # noqa: BLE001
+                self._json(500, {"ok": False, "error": str(e)})
+            return
+
+        if path == "/api/bin/download":
+            from urllib.parse import parse_qs
+            q = parse_qs(urlparse(self.path).query)
+            uid = int(q.get("uid", ["666"])[0])
+            p = SAVE_DIR / _save_name(uid)
+            if not p.exists():
+                self._json(404, {"ok": False, "error": f"not found: {p}"})
+                return
+            data = p.read_bytes()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/octet-stream")
+            self.send_header("Content-Disposition", f'attachment; filename="{_save_name(uid)}"')
+            self.send_header("Content-Length", str(len(data)))
+            self.send_header("Access-Control-Allow-Origin", "*")
+            self.end_headers()
+            self.wfile.write(data)
+            return
+
+        if path == "/api/bin/export-json":
+            from urllib.parse import parse_qs
+            q = parse_qs(urlparse(self.path).query)
+            uid = int(q.get("uid", ["666"])[0])
+            try:
+                from gear_io import unified_export_json
+                self._json(200, unified_export_json(uid))
+            except Exception as e:  # noqa: BLE001
+                self._json(500, {"ok": False, "error": str(e)})
+            return
+
+        # ---- 检查更新 ----
+        if path == "/api/update/check":
+            try:
+                import updater
+                # 只读检查加个短缓存：GitHub 直连要 10~27 秒，用户连点/反复开弹窗时
+                # 不该每次都等一遍（2026-10-31 用户报「点检查更新没反应」时发现的）。
+                # force=1 强制刷新。
+                from urllib.parse import parse_qs
+                q = parse_qs(urlparse(self.path).query)
+                force = str(q.get("force", ["0"])[0]) in ("1", "true", "yes")
+                now = time.time()
+                cached = _UPDATE_CACHE.get("at") or 0
+                if not force and _UPDATE_CACHE.get("data") and now - cached < 120:
+                    out = dict(_UPDATE_CACHE["data"])
+                    out["cached"] = True
+                else:
+                    meta = updater.check_update()
+                    out = {
+                        "ok": True,
+                        "current": updater.local_version(),
+                        "hasUpdate": bool(meta),
+                        "info": meta or None,
+                    }
+                    _UPDATE_CACHE["at"] = now
+                    _UPDATE_CACHE["data"] = dict(out)
+                self._json(200, out)
+            except Exception as e:  # noqa: BLE001
+                self._json(200, {"ok": False, "error": str(e), "hasUpdate": False})
+            return
+
+        # ---- 邦布（buddy）：只读列表 + 模板全集（含存档里还没有的新邦布）----
+        if path == "/api/buddy/info":
+            from urllib.parse import parse_qs
+            q = parse_qs(urlparse(self.path).query)
+            try:
+                uid = int(q.get("uid", ["666"])[0])
+            except ValueError:
+                uid = 666
+            try:
+                from gear_io import parse_buddies, unified_load_gear
+                # ★ 新端（remielle2）整个 Buddy 模块没搬过来 → 没有邦布数据，
+                #   直接回空 + 一个明确 reason，前端据此隐藏面板（别显示成「一只都没有」）。
+                if SAVE_FORMAT == "remielle2":
+                    self._json(200, {
+                        "ok": True,
+                        "uid": uid,
+                        "buddies": [],
+                        "ownedIds": [],
+                        "allIds": [],
+                        "missingIds": [],
+                        "unsupported": True,
+                        "reason": "新端（xeon 重写版）没有邦布模块，存档里也没有邦布字段",
+                    })
+                    return
+                have = []
+                try:
+                    g = unified_load_gear(uid)
+                    have = g.get("buddies") or []
+                except FileNotFoundError:
+                    have = []
+                have_ids = {int(b["id"]) for b in have}
+
+                # 模板全量（含存档里还没有的「最新邦布」）
+                all_ids: list[int] = []
+                if REMEILLE_RAW:
+                    zon = REMEILLE / "assets" / "filecfg" / "BuddyBaseTemplateTb.zon"
+                    if zon.is_file():
+                        txt = zon.read_text(encoding="utf-8", errors="replace")
+                        all_ids = sorted({int(m.group(1)) for m in
+                                          re.finditer(r"\.id\s*=\s*(\d+)", txt)})
+                self._json(200, {
+                    "ok": True,
+                    "uid": uid,
+                    "buddies": have,
+                    "ownedIds": sorted(have_ids),
+                    "allIds": all_ids,
+                    "missingIds": [i for i in all_ids if i not in have_ids],
+                    # star 上限 5（gamesv/src/logic/Properties/Buddy.zig 的 Star.max）
+                    "maxStar": 5,
+                    "maxRank": 6,
+                    "maxLevel": 60,
+                })
+            except Exception as e:  # noqa: BLE001
+                self._json(500, {"ok": False, "error": str(e)})
+            return
+
+        # ---- 战斗战绩：从当前服务端日志解析，按会话分组（不落盘）----
+        if path == "/api/battle/sessions":
+            # 「这次服务端跑起来之后打过的每一局」
+            # 只扫**当前这份日志**（= 本次启动的会话），不带历史日志里那些陈年记录，
+            # 也不写任何文件。日志里每场之间夹着一堆 debug 行，所以在这里提炼成干净列表。
+            try:
+                out = battle_sessions()
+                self._json(200, out)
+            except Exception as e:  # noqa: BLE001
+                self._json(500, {"ok": False, "error": str(e)})
+            return
+
+        if path == "/api/battle/last":
+            # 兼容旧前端：返回最近几场（跨所有日志）
+            from urllib.parse import parse_qs
+            q = parse_qs(urlparse(self.path).query)
+            try:
+                limit = max(1, min(100, int(q.get("limit", ["10"])[0])))
+            except ValueError:
+                limit = 10
+            reps = battle_reports(limit)
+            names = agent_name_by_id()
+            for r in reps:
+                for mbr in r["members"]:
+                    mbr["name"] = names.get(mbr["id"], "") or mbr["id"]
+            self._json(200, {
+                "ok": True,
+                "count": len(reps),
+                "reports": reps,
+                "logPath": str(current_server_log()),
+            })
+            return
+
+        # ---- 战绩存档（按天分目录，见 battle_store.py）----
+        if path == "/api/battle/cards/days":
+            try:
+                import battle_store
+                self._json(200, {
+                    "ok": True,
+                    "days": battle_store.list_days(),
+                    "root": str(battle_store._root()),
+                    "totalBytes": battle_store.store_size(),
+                    "keepDays": battle_card_keep_days(),
+                })
+            except Exception as e:  # noqa: BLE001
+                self._json(500, {"ok": False, "error": str(e)})
+            return
+
+        # ---- 战绩包导出（给朋友传战绩用，不经过任何服务器）----
+        #   GET /api/battle/pack/export?days=2026-11-10,2026-11-09&raw=1&png=1
+        #   不带 days = 全部。返回 zip 字节流（不是 JSON）。
+        #   ★ 放在 do_GET：只读、要浏览器直接下载，放 do_POST 会 404。
+        if path == "/api/battle/pack/export":
+            try:
+                from urllib.parse import parse_qs
+                import battle_pack
+
+                q = parse_qs(urlparse(self.path).query)
+                raw_days = (q.get("days", [""])[0] or "").strip()
+                days = [d for d in (x.strip() for x in raw_days.split(",")) if d] if raw_days else None
+                include_raw = (q.get("raw", ["1"])[0] or "1") != "0"
+                include_png = (q.get("png", ["1"])[0] or "1") != "0"
+
+                blob, filename = battle_pack.export_zip(
+                    days, include_raw=include_raw, include_png=include_png
+                )
+                from urllib.parse import quote
+                self.send_response(200)
+                self.send_header("Content-Type", "application/zip")
+                self.send_header("Content-Length", str(len(blob)))
+                self.send_header(
+                    "Content-Disposition",
+                    "attachment; filename=\"battle-pack.zip\"; filename*=UTF-8''"
+                    + quote(filename),
+                )
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+                self.wfile.write(blob)
+            except Exception as e:  # noqa: BLE001
+                self._json(500, {"ok": False, "error": str(e)})
+            return
+
+        if path == "/api/cleanup/summary":
+            # 只读：当前能清什么（结算 pb / 补丁源码备份）
+            # ★ 必须放 do_GET —— 放 do_POST 会掉进静态文件处理返回 404。
+            #   这个坑踩过三次了（hadal/info 两次、cleanup/summary 一次），
+            #   以后凡是「只读」的接口一律先想：它该在 do_GET 里。
+            try:
+                import cleanup
+                res = cleanup.summary(SAVE_DIR if save_dir_ready() else None,
+                                      REMEILLE if REMEILLE_RAW else None)
+                self._json(200, res)
+            except Exception as e:  # noqa: BLE001
+                self._json(500, {"ok": False, "error": str(e)})
+            return
+
+        if path == "/api/battle/cards/runs":
+            from urllib.parse import parse_qs
+            q = parse_qs(urlparse(self.path).query)
+            day = q.get("day", [""])[0]
+            try:
+                import battle_store
+                self._json(200, {"ok": True, "day": day, "runs": battle_store.list_runs(day)})
+            except Exception as e:  # noqa: BLE001
+                self._json(500, {"ok": False, "error": str(e)})
+            return
+
+        if path == "/api/battle/cards/run":
+            from urllib.parse import parse_qs
+            q = parse_qs(urlparse(self.path).query)
+            day = q.get("day", [""])[0]
+            rid = q.get("id", [""])[0]
+            try:
+                import battle_store
+                got = battle_store.get_run(day, rid)
+                if not got:
+                    self._json(404, {"ok": False, "error": "找不到这场战斗"})
+                    return
+                if got.get("combatLog") is None:
+                    got["note"] = "这场没存原始日志（保存时关了 keepRaw），只能看图"
+                self._json(200, dict(got, ok=True))
+            except Exception as e:  # noqa: BLE001
+                self._json(500, {"ok": False, "error": str(e)})
+            return
+
+        if path == "/api/battle/cards/png":
+            from urllib.parse import parse_qs
+            q = parse_qs(urlparse(self.path).query)
+            day = q.get("day", [""])[0]
+            rid = q.get("id", [""])[0]
+            try:
+                import battle_store
+                p = battle_store.png_path(day, rid)
+                if not p:
+                    self._json(404, {"ok": False, "error": "这场没有 card.png"})
+                    return
+                data = p.read_bytes()
+                self.send_response(200)
+                self.send_header("Content-Type", "image/png")
+                self.send_header("Content-Length", str(len(data)))
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+                self.wfile.write(data)
+            except Exception as e:  # noqa: BLE001
+                self._json(500, {"ok": False, "error": str(e)})
+            return
+
+        # ---- 扫本机战斗文件（.pb / combat-log.json）----
+        if path == "/api/battle/pbscan":
+            try:
+                self._json(200, dict(scan_battle_files(), ok=True))
+            except Exception as e:  # noqa: BLE001
+                self._json(500, {"ok": False, "error": str(e)})
+            return
+
+        if path == "/api/battle/file":
+            # 只允许读「扫出来的那些目录」里的 .pb / .json，防止任意路径读取
+            from urllib.parse import parse_qs
+            q = parse_qs(urlparse(self.path).query)
+            raw = q.get("path", [""])[0]
+            try:
+                p = Path(raw).resolve()
+                scan = scan_battle_files()
+                allowed_roots = [Path(d).resolve() for d in scan.get("dirs", [])]
+                if not any(p.is_relative_to(r) for r in allowed_roots):
+                    self._json(403, {"ok": False, "error": "这个路径不在允许的扫描目录里"})
+                    return
+                if p.suffix.lower() not in {".pb", ".json"} or not p.is_file():
+                    self._json(404, {"ok": False, "error": "文件不存在或类型不允许"})
+                    return
+                data = p.read_bytes()
+                ctype = "application/octet-stream" if p.suffix.lower() == ".pb" else "application/json"
+                self.send_response(200)
+                self.send_header("Content-Type", ctype)
+                self.send_header("Content-Length", str(len(data)))
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+                self.wfile.write(data)
+            except Exception as e:  # noqa: BLE001
+                self._json(500, {"ok": False, "error": str(e)})
+            return
+
+        if path == "/api/hadal/info":
+            # 危局 / 深渊 / 试炼的「入口 → 副本期数」。
+            # ★ 诚实说明：ctl 协议（rmctl）**只有写命令、没有查询命令**，所以「服务端内存里
+            #   当前生效的是哪个 zone」从外部读不到。这里能给的只有两样：
+            #     1) 磁盘 CALENDAR.bin 里记的值（服务端没跑时=下次启动生效值；
+            #        服务端在跑时可能落后于内存，仅供重启后参考）
+            #     2) Calendar.zig 里的默认值
+            #   前端必须把「磁盘记录」和「实际生效」区分开显示，不能把磁盘当现状。
+            try:
+                import hadal
+                st = hadal.load_current()
+                names = hadal.entrance_names()
+                zones = hadal.zones_by_entrance()
+                running = hadal.is_server_running()
+                entries = []
+                for idx in sorted(set(list(names) + list(st["current"])) | hadal.SPACER_INDEXES):
+                    if idx in hadal.SPACER_INDEXES:
+                        continue
+                    name = names.get(idx, f"entrance_{idx}")
+                    entries.append({
+                        "index": idx,
+                        "name": name,
+                        # disk = CALENDAR.bin 里记的（diskOk 为假时用默认值兜底）
+                        "disk": st["current"].get(idx, 0),
+                        "default": st["defaults"].get(idx, 0),
+                        "fromDisk": idx in st["disk"],
+                        "options": zones.get(idx, []),
+                    })
+                self._json(200, {
+                    "ok": True,
+                    "version": st["version"],
+                    "calendarPath": st["calendarPath"],
+                    "calendarExists": st["calendarExists"],
+                    "diskOk": st["diskOk"],
+                    "serverRunning": running,
+                    # rmctl 缺失时前端要能引导用户去编译（否则整个功能不可用）
+                    "rmctlOk": rmctl_ready(),
+                    "rmctlPath": str(RMCTL) if RMCTL_RAW else "",
+                    # 读不到内存值：服务端在跑时尤其要说清楚
+                    "canReadLive": False,
+                    "entries": entries,
+                })
+            except Exception as e:  # noqa: BLE001
+                self._json(500, {"ok": False, "error": str(e)})
+            return
+
+        super().do_GET()
+
+    def do_POST(self):  # noqa: N802
+        path = urlparse(self.path).path
+        length = int(self.headers.get("Content-Length") or 0)
+        raw = self.rfile.read(length) if length else b"{}"
+        try:
+            payload = json.loads(raw.decode("utf-8") or "{}")
+        except json.JSONDecodeError:
+            self._json(400, {"ok": False, "error": "bad json"})
+            return
+
+        if path == "/api/gear":
+            uid = int(payload.get("playerUid", 666))
+            updates = payload.get("updates") or []
+            try:
+                from gear_io import unified_save_gear
+                with SAVE_LOCK:
+                    result = unified_save_gear(uid, updates)
+                self._json(200, result)
+            except Exception as e:  # noqa: BLE001
+                self._json(500, {"ok": False, "error": str(e)})
+            return
+
+        if path == "/api/bin/build":
+            import base64
+            try:
+                from gear_io import unified_build_bin_from_gear, unified_write_bin, unified_verify_bin
+                data = unified_build_bin_from_gear(payload)
+                check = unified_verify_bin(data)
+                write = bool(payload.get("write"))
+                force = bool(payload.get("force"))
+                # 自检没过就**不写盘**（硬闸必须在服务端生效：前端拿到 check 时，文件早就被写过了）
+                if write and not check.get("ok") and not force:
+                    self._json(200, {
+                        "ok": True, "bytes": len(data), "check": check, "written": False,
+                        "error": "自检未通过，已拒绝写入（存档没动）",
+                        "base64": base64.b64encode(data).decode("ascii"),
+                    })
+                    return
+                out = {"ok": True, "bytes": len(data), "check": check, "written": False,
+                       "base64": base64.b64encode(data).decode("ascii")}
+                if write:
+                    uid = int(payload.get("playerUid") or 666)
+                    with SAVE_LOCK:
+                        out.update(unified_write_bin(uid, data))
+                    out["written"] = True
+                    if not check.get("ok"):
+                        out["forced"] = True   # 明知有坏盘位还硬写，前端要留个记录
+                self._json(200, out)
+            except Exception as e:  # noqa: BLE001
+                self._json(500, {"ok": False, "error": str(e)})
+            return
+
+        if path == "/api/game/setting":
+            # 「随启动游戏」开关：写进 config.json（下次启动生效），并立刻更新内存里的值
+            global LAUNCH_GAME
+            want = bool(payload.get("launch_game"))
+            try:
+                write_cfg_file({LAUNCH_GAME_KEY: want})
+                LAUNCH_GAME = want
+                out = _game_status()
+                out["saved"] = True
+                self._json(200, out)
+            except Exception as e:  # noqa: BLE001
+                self._json(500, {"ok": False, "error": str(e)})
+            return
+
+        if path == "/api/game/launch":
+            # 界面上「▶ 启动游戏」按钮：只挑参数 + 起进程，进度/UAC 在它自己的控制台窗口里
+            try:
+                out = launch_game_now(bool(payload.get("dry")))
+                self._json(200 if out.get("ok") else 500, out)
+            except Exception as e:  # noqa: BLE001
+                self._json(500, {"ok": False, "error": str(e)})
+            return
+
+        if path == "/api/paths/inspect":
+            self._json(200, _inspect_path(str(payload.get("path") or "")))
+            return
+
+        if path == "/api/paths/scan":
+            depth = int(payload.get("depth") or 6)
+            seconds = float(payload.get("seconds") or 8.0)
+            self._json(200, _scan_for_installs(depth=depth, seconds=seconds))
+            return
+
+        if path == "/api/paths/set":
+            # 保存路径（写进 config.json）+ 立刻生效，不用重启工具。
+            # path 支持游戏根 / remielle / rmctl.exe / 存档目录，后端自己认。
+            # 只传 save_dir 也允许（有人 remielle 找不到，只想指定存档目录）。
+            raw_path = str(payload.get("path") or "").strip()
+            raw_save = str(payload.get("save_dir") or "").strip()
+            raw_game = str(payload.get("game_root") or "").strip()
+            clear = bool(payload.get("clear"))
+            try:
+                patch: dict = {}
+                info: dict = {}
+                if clear:
+                    patch = {"remielle": "", "game_root": "", "rmctl": "", "save_dir": ""}
+                elif raw_path:
+                    info = _inspect_path(raw_path)
+                    if not info.get("ok"):
+                        self._json(400, {
+                            "ok": False,
+                            "error": "、".join(info.get("problems") or []) or "这个路径不认得",
+                            "inspect": info,
+                        })
+                        return
+                    # 统一存 remielle + game_root：remielle 找不到时也要记住游戏根（客户端要用）
+                    patch["remielle"] = info.get("remielle") or ""
+                    patch["game_root"] = info.get("gameRoot") or ""
+                    patch["rmctl"] = ""          # 让后端按 remielle 自己推，别留旧值
+                    patch["save_dir"] = ""
+                    if raw_save:
+                        patch["save_dir"] = raw_save
+                else:
+                    if raw_game:
+                        patch["game_root"] = raw_game
+                    if raw_save:
+                        patch["save_dir"] = raw_save
+                if raw_game and raw_path:
+                    patch["game_root"] = raw_game
+
+                write_cfg_file(patch)
+                applied = apply_paths()
+                res = _paths_payload()
+                res["applied"] = {
+                    "remielle": applied.get("remielle") or "",
+                    "gameRoot": applied.get("game_root") or "",
+                    "saveDir": applied.get("save_dir") or "",
+                    "rmctl": applied.get("rmctl") or "",
+                }
+                # 明确告诉前端「存了但没生效」的情况，别让人以为成功了
+                warn = []
+                if not res.get("saveDirOk"):
+                    warn.append("存档目录还不存在，写盘会失败（确认路径对不对）")
+                if not res.get("rmctlOk"):
+                    warn.append("rmctl.exe 没找到（remielle 没编译 / 路径不对），危局期数和在线功能不可用")
+                if not res.get("clientOk"):
+                    warn.append("没找到客户端 exe（游戏根不对），一键开局不会自动开客户端")
+                res["warnings"] = warn
+                self._json(200, res)
+            except Exception as e:  # noqa: BLE001
+                self._json(500, {"ok": False, "error": str(e)})
+            return
+
+        if path == "/api/remielle/patch/apply":
+            # 给 remielle 打「结算 pb 落盘」补丁（幂等 + 自动备份 + 可选编译）
+            try:
+                import remielle_patch as rp
+                root = rp.remielle_root()
+                if not root:
+                    self._json(400, {"ok": False, "error": "没找到 remielle（先用「📁 路径」指定）"})
+                    return
+                dry = bool(payload.get("dry"))
+                res = rp.apply(root, dry=dry)
+                if res.get("ok") and not dry and payload.get("build"):
+                    b = rp.build(root)
+                    res["build"] = {"ok": b["ok"], "zig": b["zig"],
+                                    "output": (b["output"] or "")[-1500:]}
+                    if not b["ok"]:
+                        res["ok"] = False
+                        res["error"] = "补丁已打上，但 zig build 失败（看 build.output）"
+                res["status"] = rp.status(root)
+                self._json(200, res)
+            except Exception as e:  # noqa: BLE001
+                self._json(500, {"ok": False, "error": str(e)})
+            return
+
+        if path == "/api/remielle/update-all":
+            # 一键：还原补丁 → git pull → 重打补丁 → 编译
+            # 给「有源码 + 有 zig，但落后几个版本没编译」的用户用
+            try:
+                import remielle_patch as rp
+                root = rp.remielle_root()
+                if not root:
+                    self._json(400, {"ok": False, "error": "没找到 remielle（先用「📁 路径」指定）"})
+                    return
+                logs: list[str] = []
+                res = rp.update_and_build(root, log=lambda m: logs.append(str(m)))
+                res["logs"] = logs
+                res["status"] = rp.status(root)
+                self._json(200, res)
+            except Exception as e:  # noqa: BLE001
+                self._json(500, {"ok": False, "error": str(e)})
+            return
+
+        if path == "/api/remielle/git/pull":
+            try:
+                import remielle_patch as rp
+                root = rp.remielle_root()
+                if not root:
+                    self._json(400, {"ok": False, "error": "没找到 remielle"})
+                    return
+                res = rp.git_pull(root)
+                res["info"] = rp.git_info(root)
+                self._json(200, res)
+            except Exception as e:  # noqa: BLE001
+                self._json(500, {"ok": False, "error": str(e)})
+            return
+
+        if path == "/api/remielle/server/restart":
+            # 重启 gamesv（改了 remielle 源码后必须重启才生效；用户不想记命令）
+            try:
+                import remielle_patch as rp
+                root = rp.remielle_root()
+                if not root:
+                    self._json(400, {"ok": False, "error": "没找到 remielle"})
+                    return
+                res = rp.restart_server(root, wait_s=float(payload.get("wait") or 90))
+                self._json(200, res)
+            except Exception as e:  # noqa: BLE001
+                self._json(500, {"ok": False, "error": str(e)})
+            return
+
+        if path == "/api/remielle/patch/revert":
+            try:
+                import remielle_patch as rp
+                root = rp.remielle_root()
+                if not root:
+                    self._json(400, {"ok": False, "error": "没找到 remielle"})
+                    return
+                res = rp.revert(root)
+                res["status"] = rp.status(root)
+                self._json(200, res)
+            except Exception as e:  # noqa: BLE001
+                self._json(500, {"ok": False, "error": str(e)})
+            return
+
+        if path == "/api/cleanup/run":
+            # 清理。body: {pb: {keep}, backup: {keep}, dry: bool}
+            # ★ 默认 keep=1 + 必须显式指定要清哪一类，不做「一键全清」。
+            try:
+                import cleanup
+                body = payload or {}
+                dry = bool(body.get("dry"))
+                keep_pb = int(body.get("keepPb", 1))
+                keep_bak = int(body.get("keepBackup", 1))
+                do_pb = bool(body.get("pb", True))
+                do_bak = bool(body.get("backup", True))
+                out = {"ok": True, "dry": dry, "results": {}}
+                if do_pb:
+                    if not save_dir_ready():
+                        out["results"]["pb"] = {"ok": False, "error": "存档目录不存在，没动任何文件"}
+                    else:
+                        out["results"]["pb"] = cleanup.clean_pb(SAVE_DIR, keep=keep_pb, dry=dry)
+                if do_bak:
+                    if not (REMEILLE_RAW and REMEILLE.is_dir()):
+                        out["results"]["backup"] = {"ok": False, "error": "没找到 remielle 目录，没动任何东西"}
+                    else:
+                        out["results"]["backup"] = cleanup.clean_backups(REMEILLE, keep=keep_bak, dry=dry)
+                out["ok"] = all((r or {}).get("ok") for r in out["results"].values()) if out["results"] else True
+                self._json(200 if out["ok"] else 400, out)
+            except Exception as e:  # noqa: BLE001
+                self._json(500, {"ok": False, "error": str(e)})
+            return
+
+        if path == "/api/data/regen":
+            # 从 remielle assets/filecfg 重新生成 data.json（客户端升级后资源表会过期）
+            try:
+                import build_data
+                data = build_data.build_data(build_data.default_assets(), ROOT / "data.json")
+                self._json(200, {
+                    "ok": True,
+                    "version": data["version"],
+                    "agents": len(data["agents"]),
+                    "suits": len(data["suits"]),
+                    "weapons": len(data["weapons"]),
+                })
+            except Exception as e:  # noqa: BLE001
+                self._json(500, {"ok": False, "error": str(e)})
+            return
+
+        if path == "/api/update/apply":
+            # 执行更新：下载 + 校验 + 覆盖。跑完要重启工具才生效。
+            try:
+                import updater
+                meta = updater.check_update()
+                if not meta:
+                    self._json(200, {"ok": False, "error": "已是最新版本"})
+                    return
+                logs: list[str] = []
+                ok = updater.apply_update(meta, log=lambda m: logs.append(str(m)))
+                self._json(200 if ok else 500, {
+                    "ok": ok,
+                    "version": meta.get("version"),
+                    "log": "\n".join(logs),
+                    "restart": ok,   # 前端提示用户重启
+                    # ★ 装完自检：老的增量包不累积，跨版本直跳会留下「新界面 + 旧代码」的
+                    #   混合安装（2026-11-02 现场：界面有「⑤ 清理」，remielle_patch.py
+                    #   还是 11.15 的 —— 于是我怎么都复现不出用户截图里的行为）。
+                    "staleCore": updater.verify_core(meta) if ok else [],
+                })
+            except Exception as e:  # noqa: BLE001
+                self._json(500, {"ok": False, "error": str(e)})
+            return
+
+        if path == "/api/weapons/sync":
+            try:
+                from gen_usd import load_all_weapon_ids
+                pairs = load_all_weapon_ids()
+                weapons = [
+                    {"uid": u, "id": i, "level": 60, "star": 5, "refine": 5}
+                    for u, i in pairs
+                ]
+                self._json(200, {
+                    "ok": True,
+                    "weapons": weapons,
+                    "templateWeapons": [i for _, i in pairs],
+                    "count": len(weapons),
+                })
+            except Exception as e:  # noqa: BLE001
+                self._json(500, {"ok": False, "error": str(e)})
+            return
+
+        if path == "/api/bin/upload":
+            import base64
+            uid = int(payload.get("playerUid", 666))
+            b64 = payload.get("base64") or ""
+            fname = str(payload.get("fileName") or "")
+            if not b64:
+                self._json(400, {"ok": False, "error": "missing base64", "fileName": fname})
+                return
+            try:
+                data = base64.b64decode(b64)
+            except Exception as e:  # noqa: BLE001
+                self._json(400, {"ok": False, "error": f"bad base64: {e}", "fileName": fname})
+                return
+            if not data:
+                self._json(400, {"ok": False, "error": "empty file", "fileName": fname})
+                return
+            try:
+                # 只读解析，不写磁盘：导入=把文件读进编辑器
+                # ★ 2026-11-14：两代存档格式不同，先按**内容**认（别看文件名/扩展名）：
+                #   新端以 `u32 file_version == 10` 开头且长度自洽；旧端是 protobuf。
+                from gear_io import unified_load_gear, unified_verify_bin
+                import player_storage as ps
+                is_new = False
+                try:
+                    ps.parse_storage(data)
+                    is_new = True
+                except ps.StorageError as e:
+                    if "版本不符" in str(e) and "旧端" not in str(e):
+                        pass
+                    # 版本不是 10 也可能只是别的版本；继续走旧端解析，失败再报错
+                if is_new and SAVE_FORMAT != "remielle2":
+                    self._json(400, {
+                        "ok": False,
+                        "error": ("这是**新端**存档（remielle-storage/players/<uid>.bin，file_version=10），"
+                                  "但当前工具处在旧端模式。请到「路径」里指向新端的 remielle-storage/players。"),
+                        "fileName": fname, "size": len(data), "detectedFormat": "remielle2",
+                    })
+                    return
+                if not is_new:
+                    if SAVE_FORMAT == "remielle2":
+                        self._json(400, {
+                            "ok": False,
+                            "error": ("这是**旧端**存档（USD_<uid>.bin / protobuf），"
+                                      "但当前工具处在新端模式。旧端存档没法转成新端格式（字段对不上），"
+                                      "请用新端自己生成的 <uid>.bin。"),
+                            "fileName": fname, "size": len(data), "detectedFormat": "legacy",
+                        })
+                        return
+                    from gen_usd import parse_message
+                    msg = parse_message(data)
+                    if 2 not in msg:
+                        self._json(400, {
+                            "ok": False,
+                            "error": "not a remielle USD_*.bin (no avatar section). 文件名不影响，内容不对。",
+                            "fileName": fname,
+                            "size": len(data),
+                        })
+                        return
+                result = {
+                    "ok": True,
+                    "bytes": len(data),
+                    "fileName": fname,
+                    "path": None,      # 未写入任何路径
+                    "written": False,
+                    "format": "remielle2" if is_new else "legacy",
+                }
+                try:
+                    result["gear"] = unified_load_gear(uid, raw=data)
+                except Exception as pe:  # noqa: BLE001
+                    result["gear"] = {"agents": [], "error": str(pe)}
+                result["check"] = unified_verify_bin(data)
+                self._json(200, result)
+            except Exception as e:  # noqa: BLE001
+                self._json(500, {"ok": False, "error": str(e), "fileName": fname})
+            return
+
+        if path == "/api/bin/generate":
+            uid = int(payload.get("playerUid", 666))
+            keep = bool(payload.get("keepExisting", False))
+            try:
+                from gear_io import unified_generate_full_bin, unified_load_gear
+                with SAVE_LOCK:
+                    result = unified_generate_full_bin(uid, keep_existing=keep)
+                result["gear"] = unified_load_gear(uid)
+                self._json(200, result)
+            except Exception as e:  # noqa: BLE001
+                self._json(500, {"ok": False, "error": str(e)})
+            return
+
+
+        if path == "/api/bin/import-json":
+            uid = payload.get("playerUid")
+            try:
+                from gear_io import unified_import_json, unified_load_gear
+                with SAVE_LOCK:
+                    result = unified_import_json(payload, uid)
+                result["gear"] = unified_load_gear(int(result["playerUid"] or 1))
+                self._json(200, result)
+            except Exception as e:  # noqa: BLE001
+                self._json(500, {"ok": False, "error": str(e)})
+            return
+
+        if path == "/api/avatar-meta":
+            # 在线改角色 meta：rank/level/talents/skill_level 等
+            player_uid = str(payload.get("playerUid", payload.get("uid", "666"))).strip()
+            avatar_id = str(payload.get("avatarId", "")).strip()
+            field = str(payload.get("field", "rank")).strip()
+            value = str(payload.get("value", "6")).strip()
+            value_extra = str(payload.get("valueExtra", "0")).strip()
+            args = ["mod-avatar-meta", field, player_uid, avatar_id, value]
+            if field == "skill_level":
+                args.append(value_extra)
+            result = run_rmctl(args)
+            result["log"] = server_log_tail(12)
+            self._json(200 if result.get("ok") else 502, result)
+            return
+
+        if path == "/api/create-equip":
+            uid = str(payload.get("uid", "")).strip()
+            item_id = str(payload.get("itemId", "")).strip()
+            level = str(payload.get("level", 15)).strip()
+            star = str(payload.get("star", 5)).strip()
+            props = payload.get("properties") or []
+            args = ["create-equip", uid, item_id, level, star]
+            # pad to 5 properties
+            while len(props) < 5:
+                props.append({"key": 0, "base": 0, "add": 0})
+            for p in props[:5]:
+                args.extend([
+                    str(int(p.get("key", 0))),
+                    str(int(p.get("base", 0))),
+                    str(int(p.get("add", 0))),
+                ])
+            result = run_rmctl(args)
+            result["log"] = server_log_tail(12)
+            self._json(200 if result.get("ok") else 502, result)
+            return
+
+        if path == "/api/random-equip":
+            uid = str(payload.get("uid", "")).strip()
+            amount = str(payload.get("amount", 12)).strip()
+            result = run_rmctl(["random-equip", uid, amount])
+            result["log"] = server_log_tail(12)
+            self._json(200 if result.get("ok") else 502, result)
+            return
+
+        if path == "/api/batch":
+            uid = str(payload.get("uid", "")).strip()
+            discs = payload.get("discs") or []
+            results = []
+            all_ok = True
+            for d in discs:
+                args = [
+                    "create-equip",
+                    uid,
+                    str(int(d["itemId"])),
+                    str(int(d.get("level", 15))),
+                    str(int(d.get("star", 5))),
+                ]
+                props = d.get("properties") or []
+                while len(props) < 5:
+                    props.append({"key": 0, "base": 0, "add": 0})
+                for p in props[:5]:
+                    args.extend([
+                        str(int(p.get("key", 0))),
+                        str(int(p.get("base", 0))),
+                        str(int(p.get("add", 0))),
+                    ])
+                r = run_rmctl(args)
+                r["itemId"] = d.get("itemId")
+                results.append(r)
+                if not r.get("ok"):
+                    all_ok = False
+            self._json(200 if all_ok else 502, {
+                "ok": all_ok,
+                "results": results,
+                "log": server_log_tail(20),
+            })
+            return
+
+        # ---- 战绩存档：前端出完卡（或命令行）调这个落盘 ----
+        if path == "/api/battle/cards/save":
+            # payload: { combatLog?: {...}, summary: {...}, pngBase64?: "...", tag?: "run_xxx", keepRaw?: true }
+            # ★ 为什么把 PNG 从浏览器传回来：出图逻辑必须只有一份（analytics/battlecard.js），
+            #   Python 侧不复制画图代码，改用 base64 收图。图 ~600KB，base64 ~800KB，本地回环够用。
+            try:
+                import base64
+                import battle_store
+
+                combat_log = payload.get("combatLog")
+                summary = payload.get("summary") or {}
+                if not isinstance(summary, dict) or not summary:
+                    self._json(400, {"ok": False, "error": "summary 不能为空"})
+                    return
+                if combat_log is not None and not isinstance(combat_log, (dict, list)):
+                    self._json(400, {"ok": False, "error": "combatLog 必须是对象/数组"})
+                    return
+
+                png = None
+                b64 = payload.get("pngBase64")
+                if b64:
+                    if "," in b64[:64]:  # dataURL 前缀
+                        b64 = b64.split(",", 1)[1]
+                    png = base64.b64decode(b64)
+                    if len(png) > 40 * 1024 * 1024:
+                        self._json(400, {"ok": False, "error": "PNG 太大（>40MB）"})
+                        return
+
+                keep_raw = payload.get("keepRaw", True) is not False
+                res = battle_store.save_battle(
+                    combat_log, summary, png,
+                    keep_raw=keep_raw,
+                    tag=str(payload.get("tag") or ""),
+                )
+                if res.get("ok"):
+                    pruned = battle_store.prune(battle_card_keep_days())
+                    if pruned:
+                        res["pruned"] = pruned
+                self._json(200 if res.get("ok") else 500, res)
+            except Exception as e:  # noqa: BLE001
+                self._json(500, {"ok": False, "error": str(e)})
+            return
+
+        if path == "/api/battle/cards/delete":
+            try:
+                import battle_store
+                res = battle_store.delete_run(str(payload.get("day") or ""), str(payload.get("id") or ""))
+                self._json(200 if res.get("ok") else 400, res)
+            except Exception as e:  # noqa: BLE001
+                self._json(500, {"ok": False, "error": str(e)})
+            return
+
+        # ---- 给「已存在的某一场」补/换 card.png ----
+        #   POST /api/battle/cards/png { day, id, pngBase64, summary? }
+        #   用途：轻量战绩包只带 combat-log.json（体积 1/10），收端本地重新出图后写回。
+        #   ★ 不新建目录、不改 meta 的日期字段 —— 只写 card.png + 合并统计字段。
+        if path == "/api/battle/cards/png":
+            try:
+                import base64
+                import battle_store
+
+                day = str(payload.get("day") or "")
+                rid = str(payload.get("id") or "")
+                if not battle_store._RE_DAY.match(day) or not battle_store._RE_RUN.match(rid):
+                    self._json(400, {"ok": False, "error": "day / id 不合法"})
+                    return
+                target = battle_store._root() / day / rid
+                if not target.is_dir():
+                    self._json(404, {"ok": False, "error": "这一场不存在"})
+                    return
+
+                b64 = payload.get("pngBase64")
+                if not b64:
+                    self._json(400, {"ok": False, "error": "缺 pngBase64"})
+                    return
+                if "," in b64[:64]:
+                    b64 = b64.split(",", 1)[1]
+                png = base64.b64decode(b64)
+                if len(png) > 40 * 1024 * 1024:
+                    self._json(400, {"ok": False, "error": "PNG 太大（>40MB）"})
+                    return
+
+                (target / "card.png").write_bytes(png)
+                summary = payload.get("summary")
+                if isinstance(summary, dict) and summary:
+                    mp = target / "meta.json"
+                    meta = {}
+                    if mp.exists():
+                        try:
+                            meta = json.loads(mp.read_text(encoding="utf-8"))
+                        except Exception:  # noqa: BLE001
+                            meta = {}
+                    if isinstance(meta, dict):
+                        for k, v in summary.items():
+                            meta[k] = v
+                        mp.write_text(json.dumps(meta, ensure_ascii=False, indent=1), encoding="utf-8")
+                self._json(200, {"ok": True, "dir": str(target), "bytes": len(png)})
+            except Exception as e:  # noqa: BLE001
+                self._json(500, {"ok": False, "error": str(e)})
+            return
+
+        # ---- 导入别人的战绩包（zip，base64 传过来）----
+        #   POST /api/battle/pack/import  { zipBase64: "..." }
+        #   或 { peek: true } 只查看不写盘。
+        #   安全校验全在 battle_pack.py 里：只认 YYYY-MM-DD/<场次>/<三个白名单文件>，
+        #   不信任包内任何路径，同名永不覆盖。
+        if path == "/api/battle/pack/import":
+            try:
+                import base64
+                import battle_pack
+
+                b64 = payload.get("zipBase64")
+                if not b64:
+                    self._json(400, {"ok": False, "error": "缺 zipBase64"})
+                    return
+                if "," in b64[:64]:
+                    b64 = b64.split(",", 1)[1]
+                try:
+                    data = base64.b64decode(b64)
+                except Exception as e:  # noqa: BLE001
+                    self._json(400, {"ok": False, "error": f"base64 解不开：{e}"})
+                    return
+                if len(data) > 200 * 1024 * 1024:
+                    self._json(400, {"ok": False, "error": "包太大（>200MB）"})
+                    return
+
+                if payload.get("peek"):
+                    self._json(200, battle_pack.peek_zip(data))
+                else:
+                    res = battle_pack.import_zip(data)
+                    self._json(200 if res.get("ok") else 400, res)
+            except Exception as e:  # noqa: BLE001
+                self._json(500, {"ok": False, "error": str(e)})
+            return
+
+        if path == "/api/hadal/set":
+            # 改期数：rmctl mod-hadal-entrance（改 gamesv 内存）→ 再写 CALENDAR.bin（防重启丢）
+            try:
+                import hadal
+                index = int(payload.get("index"))
+                zone_id = int(payload.get("zoneId"))
+                names = hadal.entrance_names()
+                entrance = names.get(index)
+                if not entrance:
+                    self._json(400, {"ok": False, "error": f"没有 index={index} 这个入口"})
+                    return
+                allowed = {z["id"] for z in hadal.zones_by_entrance().get(index, [])}
+                if allowed and zone_id not in allowed:
+                    self._json(400, {
+                        "ok": False,
+                        "error": f"zone {zone_id} 不属于 {entrance}（可选：{sorted(allowed)}）",
+                    })
+                    return
+
+                rm = run_rmctl(["mod-hadal-entrance", entrance, str(zone_id)])
+                persisted = None
+                perr = None
+                # ★ 只有 rmctl 真的成功才写 CALENDAR.bin。
+                #   曾经无条件写：rmctl 失败（没编译 / 服务端没跑）时磁盘照样被改，
+                #   于是「磁盘记录」和「内存实际值」脱钩——重启时这份假记录会去覆盖内存，
+                #   表现成「明明没改成功，重启后却变了」。失败就一点都别动磁盘。
+                if not rm.get("ok"):
+                    perr = "rmctl 没成功，已跳过写 CALENDAR.bin（磁盘未改动）"
+                else:
+                    try:
+                        persisted = hadal.save_calendar({index: zone_id})
+                    except Exception as e:  # noqa: BLE001
+                        perr = str(e)
+
+                out = {
+                    "ok": bool(rm.get("ok")),
+                    "entrance": entrance,
+                    "index": index,
+                    "zoneId": zone_id,
+                    "rmctl": rm,
+                    "persisted": persisted,
+                    "persistError": perr,
+                    "log": server_log_tail(20),
+                }
+                self._json(200 if rm.get("ok") else 502, out)
+            except Exception as e:  # noqa: BLE001
+                self._json(500, {"ok": False, "error": str(e)})
+            return
+
+        self._json(404, {"ok": False, "error": "unknown endpoint: " + path})
+
+
+def _port_free(host: str, port: int) -> bool:
+    import socket
+
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        try:
+            s.bind((host, port))
+            return True
+        except OSError:
+            return False
+
+
+def bind_server(host: str, port: int, tries: int = 40):
+    """从 port 开始顺延找空端口。返回 (httpd, 实际端口)。
+
+    为什么顺延：本机常年跑着别的服务（实测 8765 被无关进程占着），
+    要求用户「先去关掉别的服务」不合理。顺延后前端会自动跟随实际端口
+    （同源打开时 index.html 用相对路径，见 API_PORT 那段）。
+    """
+    last: Exception | None = None
+    for i in range(tries):
+        p = port + i
+        if p > 65535:
+            break
+        try:
+            return ThreadingHTTPServer((host, p), Handler), p
+        except OSError as e:
+            last = e
+            if i == 0:
+                print(f"[i] 端口 {p} 被占用，自动顺延…")
+            continue
+    print(f"[!] {port}–{port + tries - 1} 都没空端口。请释放一个或改 config.json 的 port。\n    {last}")
+    sys.exit(1)
+
+
+def main() -> None:
+    # 防重复启动：多个实例争抢同一端口会让部分静态请求（头像/资源）落到坏实例，
+    # 表现为头像/资源偶发加载失败（200 但空响应）。禁止地址复用。
+    ThreadingHTTPServer.allow_reuse_address = False
+    # 加大监听队列（默认仅 5）：浏览器瞬间并发几十个静态请求时，超出队列的连接会被 OS 直接 RST（WinError 10054），
+    # 表现为头像/资源偶发加载失败。加大到 256 彻底消除连接风暴。
+    ThreadingHTTPServer.request_queue_size = 256
+
+    # ★ 自动探测出来的路径**只在启动时固化一次**进 config.json（下次启动 0 秒）。
+    #   不能放进 apply_paths()：那样 /api/paths/inspect（只读）和 /api/paths/set clear
+    #   （用户主动清空）都会把路径又写回去 —— 逻辑上说不通，回归也会挂。
+    try:
+        _cfg_now = read_cfg_file()
+        if REMEILLE_RAW and not str(_cfg_now.get("remielle") or "").strip():
+            _remember_detected({"remielle": REMEILLE_RAW,
+                                "game_root": GAME_ROOT_RAW,
+                                "save_dir": SAVE_DIR_RAW})
+    except Exception:  # noqa: BLE001
+        pass
+
+    httpd, actual = bind_server(HOST, PORT)
+    url = f"http://{HOST}:{actual}/"
+    # 把实际端口写回 config.json，让下次启动与前端回退地址都对得上
+    try:
+        cfg = dict(_cfg)
+        if cfg.get("port") != actual:
+            cfg["port"] = actual
+            _cfg_path.write_text(json.dumps(cfg, ensure_ascii=False, indent=2), encoding="utf-8")
+    except OSError:
+        pass
+
+    print(f"Disc tool: {url}")
+    # 起服务时把三个路径摊开说清楚：以后用户报"拒绝访问"，先看这三行
+    print(f"game_root: {GAME_ROOT_RAW or '(未找到)'}")
+    print(f"remielle: {REMEILLE_RAW or '(未找到)'}")
+    print(f"rmctl   : {RMCTL_RAW or '(未找到)'}")
+    print(f"save_dir: {SAVE_DIR_RAW or '(未找到)'}")
+    print(f"client  : {CLIENT_RAW or '(未找到)'}")
+    if PATH_SOURCE:
+        print(f"路径来源: {PATH_SOURCE}")
+    for pb in PATH_PROBLEMS:
+        print(f"[!] {pb}")
+    print("路径不对？浏览器里点顶部状态徽章 →「路径设置」，可以手动指定（会写进 config.json，立即生效）")
+    if not rmctl_ready():
+        print(f"[!] {RMCTL_HINT}")
+        print("    工具仍可用（导入/导出/编辑盘），只是删不了盘位规则里的 rmctl 动作。")
+    if not save_dir_ready():
+        print(f"[!] {SAVE_DIR_HINT}")
+    # 谁来开窗口：默认自己开（start.bat / play.bat 直接跑 server.py 的场景）。
+    # app.py 会用 DISC_TOOL_NO_BROWSER=1 起我们，避免"应用窗口 + 浏览器标签页"
+    # 各弹一个 —— 那样看着像开了两个程序。
+    if not os.environ.get("DISC_TOOL_NO_BROWSER"):
+        try:
+            import webbrowser
+
+            webbrowser.open(url)
+        except Exception:  # noqa: BLE001
+            pass
+    else:
+        print("(DISC_TOOL_NO_BROWSER=1：不自动开浏览器，等 app.py 来开窗口)")
+    httpd.serve_forever()
+
+
+if __name__ == "__main__":
+    main()

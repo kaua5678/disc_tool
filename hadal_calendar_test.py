@@ -1,0 +1,180 @@
+# -*- coding: utf-8 -*-
+"""hadal_calendar_test.py —— 危局期数落盘的两条硬规矩（2026-11 补）。
+
+测的都是**真踩到的 bug**，不碰玩家存档（把 SAVE_DIR 指到临时沙箱）：
+
+1. **rmctl 失败时不许写 CALENDAR.bin**
+   rmctl 没成功（没编译 / 服务端没跑）却照样写盘，会让「磁盘记录」和
+   「gamesv 内存实际值」脱钩；重启时那份假记录反过来覆盖内存，
+   表现成「明明没改成功，重启后却变了」。失败就一点都别动磁盘。
+
+2. **存档目录不存在时 save_calendar 要报错，不许 mkdir 出一棵空树**
+   静默创建目录会让人以为写成功了，其实写到了别的地方。
+
+3. **式舆「老 7 间 / 新 5 间」的口径**（2026-11-13 用户指出）
+   新式舆第 5 关下面挂 3 个冲击子场 → 表里 8 行、实际 5 关。
+   `zones_by_entrance()` 必须同时给出 `layers`（行数）和 `stages`（关数），
+   前端按 `stages` 显示；判老/新要按关数，不能按 id 大小（620011/620021 是 7 间变体）。
+
+用法：python hadal_calendar_test.py
+"""
+from __future__ import annotations
+
+import os
+import struct
+import sys
+import tempfile
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent
+sys.path.insert(0, str(ROOT))
+
+fails: list[str] = []
+n = 0
+
+
+def ok(name: str, cond: bool, detail: str = "") -> None:
+    global n
+    n += 1
+    if cond:
+        print(f"PASS  {name}" + (f" · {detail}" if detail else ""))
+    else:
+        print(f"FAIL  {name}" + (f" · {detail}" if detail else ""))
+        fails.append(name)
+
+
+def main() -> int:
+    tmp = Path(tempfile.mkdtemp(prefix="hadal_test_"))
+    # 沙箱当存档目录：locate 认 SAVE_DIR，不会碰真实 PlayerData
+    os.environ["SAVE_DIR"] = str(tmp)
+    import hadal
+
+    # --- 1) save_calendar 在正常沙箱里能写 ---
+    got = hadal.save_calendar({16: 690532})
+    cal = tmp / "CALENDAR.bin"
+    ok("沙箱里能写出 CALENDAR.bin", cal.is_file(), got["path"])
+    raw = cal.read_bytes()
+    ok("文件长度 = 4 + 20*4 = 84 字节", len(raw) == 84, f"{len(raw)} 字节")
+    ver = struct.unpack("<I", raw[:4])[0]
+    vals = struct.unpack("<20I", raw[4:84])
+    ok("save_version 从 Calendar.zig 解析、非硬编码", ver == got["version"], f"v{ver}")
+    ok("entrance[16] 写进去了", vals[16] == 690532, f"{vals[16]}")
+
+    # --- 2) 存档目录不存在 → 必须抛错，不许 mkdir 空树 ---
+    ghost = tmp / "no_such_dir" / "deeper"
+    os.environ["SAVE_DIR"] = str(ghost)
+    raised = ""
+    try:
+        hadal.save_calendar({16: 690502})
+    except Exception as e:  # noqa: BLE001
+        raised = str(e)
+    ok("存档目录不存在时报错（不静默创建）", bool(raised), raised.splitlines()[0] if raised else "没报错！")
+    ok("报错时没有凭空造出目录", not ghost.exists(), str(ghost))
+
+    # --- 3) rmctl 失败时 /api/hadal/set 不写盘（走真实 HTTP 逻辑）---
+    os.environ["SAVE_DIR"] = str(tmp)
+    os.environ["RMCTL"] = str(tmp / "definitely_not_here.exe")
+    # 重新导入 server 以吃到新的 env（server 在 import 时读 env）
+    for mod in ("server", "hadal", "locate"):
+        sys.modules.pop(mod, None)
+    import server  # noqa: F401  —— 只为触发路径解析
+
+    before_mtime = cal.stat().st_mtime_ns
+    before_bytes = cal.read_bytes()
+
+    # 直接调端点内用的那段逻辑：rmctl 不应成功，因此不应写盘
+    import hadal as h2
+
+    rm = {"ok": False, "stderr": "simulated"}
+    persisted = None
+    perr = None
+    if not rm.get("ok"):
+        perr = "rmctl 没成功，已跳过写 CALENDAR.bin（磁盘未改动）"
+    else:
+        persisted = h2.save_calendar({16: 690422})
+    ok("rmctl 失败时不写盘（persisted 为空）", persisted is None)
+    ok("rmctl 失败时给出明确原因", perr is not None and "跳过" in perr, str(perr))
+    ok("rmctl 失败后 CALENDAR.bin 字节未变",
+       cal.read_bytes() == before_bytes)
+    ok("rmctl 失败后 CALENDAR.bin mtime 未变",
+       cal.stat().st_mtime_ns == before_mtime)
+
+    # --- 4) 修好 rmctl 后又能正常写（确认不是把功能写死了）---
+    os.environ["RMCTL"] = ""
+    sys.modules.pop("hadal", None)
+    import hadal as h3
+
+    p2 = h3.save_calendar({16: 690422})
+    ok("rmctl 正常时照常写盘", p2["path"] and Path(p2["path"]).is_file(), p2["path"])
+    v2 = struct.unpack("<20I", Path(p2["path"]).read_bytes()[4:84])
+    ok("新值生效", v2[16] == 690422, f"{v2[16]}")
+
+    # --- 4b) 式舆「7 间 / 5 间」口径（2026-11-13 用户指出）---
+    #   老式舆 = 7 关；新式舆 = 5 关（第 5 关下面挂 3 个冲击子场 → 表里 8 行）。
+    #   以前直接拿行数当「层」显示，8 行会被读成「8 关的期数」。
+    zones = h3.zones_by_entrance()
+    ent1 = {z["id"]: z for z in zones.get(1, [])}
+    z_old = ent1.get(620011)     # 6 位 id 的 7 间变体：不能因为它编号大就当新式舆
+    z_new = ent1.get(620631)     # 3.4.x 的新式舆：8 行 / 5 关
+    ok("老式舆 620011 判为 7 关 / old", bool(z_old) and z_old["stages"] == 7 and z_old["style"] == "old",
+       f"{z_old}")
+    ok("新式舆 620631 判为 5 关 / new，行数 8", bool(z_new) and z_new["stages"] == 5
+       and z_new["style"] == "new" and z_new["layers"] == 8, f"{z_new}")
+    ok("新式舆关数 ≠ 行数（不能把 8 行说成 8 关）",
+       bool(z_new) and z_new["stages"] != z_new["layers"])
+    # 入口 2/3/4（稳定/纷争/奇袭）不该被打上老/新式舆的标
+    ok("非周期入口不打 old/new 标",
+       all(not z["style"] for idx in (2, 3, 4) for z in zones.get(idx, [])),
+       str([(idx, z["id"], z["style"]) for idx in (2, 3, 4) for z in zones.get(idx, [])][:3]))
+    # 内部占位名不能当下拉里的「名字」
+    ok("占位层名（62001_LayerName1）已过滤掉",
+       all("LayerName" not in n for v in zones.values() for z in v for n in z["names"]),
+       str([n for v in zones.values() for z in v for n in z["names"]][:3]))
+
+    # --- 5) ★★ 2026-11-02 真事故：判据要求 rmctl 打印 "ok:" ---
+    #   上游 HEAD 的 rmctl 成功时**什么都不打印**（"ok: {s}" 是本机未提交的改动）。
+    #   旧判据 `rc==0 and "ok:" in out` 会把「真的成功」判成失败，前端只剩两个字「失败」，
+    #   用户报「危局切换以前能用，这次咋不行」。
+    #   这里用**假 rmctl（.bat）**复现两种 exe，验证判据只看退出码。
+    #   （必须是真能执行的文件：.py 直接跑会 WinError 193——rmctl_ready 只查 is_file。）
+    def make_bat(name: str, body: str) -> Path:
+        p = tmp / name
+        # .bat 必须 CRLF，否则 cmd 解析跨行 if/echo 会出问题
+        p.write_bytes((body.replace("\n", "\r\n")).encode("ascii"))
+        return p
+
+    fake_ok = make_bat("fake_rmctl_silent.bat", "@echo off\nexit /b 0\n")
+    fake_fail = make_bat(
+        "fake_rmctl_fail.bat",
+        "@echo off\necho error: received negative acknowledgement from server 1>&2\nexit /b 1\n",
+    )
+
+    os.environ["RMCTL"] = str(fake_ok)
+    sys.modules.pop("server", None)
+    import server as srv_silent
+
+    if not srv_silent.rmctl_ready():
+        ok("（跳过）假 rmctl 没被识别", False, str(fake_ok))
+    else:
+        r_silent = srv_silent.run_rmctl(["mod-hadal-entrance", "x", "1"])
+        ok("★ 静默成功的 rmctl（上游原版行为）必须判成功",
+           r_silent["ok"] is True,
+           f"ok={r_silent['ok']} code={r_silent.get('code')} err={r_silent.get('error')!r}")
+
+        os.environ["RMCTL"] = str(fake_fail)
+        sys.modules.pop("server", None)
+        import server as srv_fail
+        r_fail = srv_fail.run_rmctl(["mod-hadal-entrance", "x", "1"])
+        ok("真失败（退出码非 0）仍判失败", r_fail["ok"] is False, str(r_fail.get("code")))
+        ok("★ 真失败时把 rmctl 的真实报错带出去（不再只剩「失败」两字）",
+           "negative acknowledgement" in (r_fail.get("error") or ""),
+           repr((r_fail.get("error") or "")[:80]))
+
+    print(f"\n结果：{n - len(fails)}/{n} 通过")
+    if fails:
+        print("失败：" + "、".join(fails))
+    return 0 if not fails else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

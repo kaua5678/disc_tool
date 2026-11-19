@@ -1,0 +1,457 @@
+{
+ "source": "gachabase.net ?lang=zh-CN",
+ "agents": {
+  "1011": {
+   "code": "Anbi",
+   "cn": "安比",
+   "slug": "anby"
+  },
+  "1021": {
+   "code": "Tsubaki",
+   "cn": "猫又",
+   "slug": "nekomata"
+  },
+  "1031": {
+   "code": "Nicole",
+   "cn": "妮可",
+   "slug": "nicole"
+  },
+  "1041": {
+   "code": "Longinus",
+   "cn": "「11号」",
+   "slug": "soldier-11"
+  },
+  "1051": {
+   "code": "Yidhari",
+   "cn": "伊德海莉",
+   "slug": "yidhari"
+  },
+  "1061": {
+   "code": "Corin",
+   "cn": "可琳",
+   "slug": "corin"
+  },
+  "1071": {
+   "code": "Caesar",
+   "cn": "凯撒",
+   "slug": "caesar"
+  },
+  "1081": {
+   "code": "Billy",
+   "cn": "比利",
+   "slug": "billy"
+  },
+  "1091": {
+   "code": "Unagi",
+   "cn": "雅",
+   "slug": "miyabi"
+  },
+  "1101": {
+   "code": "Koleda",
+   "cn": "珂蕾妲",
+   "slug": "koleda"
+  },
+  "1111": {
+   "code": "Anton",
+   "cn": "安东",
+   "slug": "anton"
+  },
+  "1121": {
+   "code": "Ben",
+   "cn": "本",
+   "slug": "ben"
+  },
+  "1131": {
+   "code": "Aokaku",
+   "cn": "苍角",
+   "slug": "soukaku"
+  },
+  "1141": {
+   "code": "Lycaon",
+   "cn": "莱卡恩",
+   "slug": "lycaon"
+  },
+  "1151": {
+   "code": "Lucy",
+   "cn": "露西",
+   "slug": "lucy"
+  },
+  "1161": {
+   "code": "Lighter",
+   "cn": "莱特",
+   "slug": "lighter"
+  },
+  "1171": {
+   "code": "Burnice",
+   "cn": "柏妮思",
+   "slug": "burnice"
+  },
+  "1181": {
+   "code": "Lisa",
+   "cn": "格莉丝",
+   "slug": "grace"
+  },
+  "1191": {
+   "code": "Ellen",
+   "cn": "艾莲",
+   "slug": "ellen"
+  },
+  "1201": {
+   "code": "Harumasa",
+   "cn": "悠真",
+   "slug": "harumasa"
+  },
+  "1211": {
+   "code": "Rina",
+   "cn": "丽娜",
+   "slug": "rina"
+  },
+  "1221": {
+   "code": "Yanagi",
+   "cn": "柳",
+   "slug": "yanagi"
+  },
+  "1241": {
+   "code": "Zhuyuan",
+   "cn": "朱鸢",
+   "slug": "zhu-yuan"
+  },
+  "1251": {
+   "code": "Qingyi",
+   "cn": "青衣",
+   "slug": "qingyi"
+  },
+  "1261": {
+   "code": "Janedoe",
+   "cn": "简",
+   "slug": "jane"
+  },
+  "1271": {
+   "code": "Seth",
+   "cn": "赛斯",
+   "slug": "seth"
+  },
+  "1281": {
+   "code": "Clara",
+   "cn": "派派",
+   "slug": "piper"
+  },
+  "1291": {
+   "code": "Hugovlad",
+   "cn": "雨果",
+   "slug": "hugo"
+  },
+  "1301": {
+   "code": "Brujas",
+   "cn": "奥菲丝&「鬼火」",
+   "slug": "orphie-magus"
+  },
+  "1311": {
+   "code": "Astra",
+   "cn": "耀嘉音",
+   "slug": "astra-yao"
+  },
+  "1321": {
+   "code": "Evelyn",
+   "cn": "伊芙琳",
+   "slug": "evelyn"
+  },
+  "1331": {
+   "code": "Vivian",
+   "cn": "薇薇安",
+   "slug": "vivian"
+  },
+  "1341": {
+   "code": "XiaoZhao",
+   "cn": "照",
+   "slug": "zhao"
+  },
+  "1351": {
+   "code": "Pulchra",
+   "cn": "波可娜",
+   "slug": "pulchra"
+  },
+  "1361": {
+   "code": "Trigger",
+   "cn": "「扳机」",
+   "slug": "trigger"
+  },
+  "1371": {
+   "code": "Yixuan",
+   "cn": "仪玄",
+   "slug": "yixuan"
+  },
+  "1381": {
+   "code": "Silveranby",
+   "cn": "零号·安比",
+   "slug": "soldier-0-anby"
+  },
+  "1391": {
+   "code": "Jufufu",
+   "cn": "橘福福",
+   "slug": "ju-fufu"
+  },
+  "1401": {
+   "code": "Alice",
+   "cn": "爱丽丝",
+   "slug": "alice"
+  },
+  "1411": {
+   "code": "Yuzuha",
+   "cn": "柚叶",
+   "slug": "yuzuha"
+  },
+  "1421": {
+   "code": "Panyinhu",
+   "cn": "潘引壶",
+   "slug": "pan-yinhu"
+  },
+  "1431": {
+   "code": "Zhenzhen",
+   "cn": "叶瞬光",
+   "slug": "ye-shunguang"
+  },
+  "1441": {
+   "code": "Norano",
+   "cn": "真斗",
+   "slug": "manato"
+  },
+  "1451": {
+   "code": "Lucia",
+   "cn": "卢西娅",
+   "slug": "lucia"
+  },
+  "1461": {
+   "code": "Seed",
+   "cn": "「席德」",
+   "slug": "seed"
+  },
+  "1471": {
+   "code": "BanYue",
+   "cn": "般岳",
+   "slug": "banyue"
+  },
+  "1481": {
+   "code": "Azural",
+   "cn": "琉音",
+   "slug": "dialyn"
+  },
+  "1491": {
+   "code": "Summer",
+   "cn": "千夏",
+   "slug": "sunna"
+  },
+  "1501": {
+   "code": "Aria",
+   "cn": "爱芮",
+   "slug": "aria"
+  },
+  "1502": {
+   "code": "Aria",
+   "cn": "爱芮",
+   "slug": "aria"
+  },
+  "1511": {
+   "code": "NangongYu",
+   "cn": "南宫羽",
+   "slug": "nangong-yu"
+  },
+  "1521": {
+   "code": "Cissia",
+   "cn": "希希芙",
+   "slug": "cissia"
+  },
+  "1531": {
+   "code": "SPBilly",
+   "cn": "星徽·比利",
+   "slug": "starlight-billy"
+  },
+  "1541": {
+   "code": "Promeia",
+   "cn": "普罗米娅",
+   "slug": "promeia"
+  },
+  "1551": {
+   "code": "Pyrois",
+   "cn": "佩洛伊斯",
+   "slug": "pyrois"
+  },
+  "1561": {
+   "code": "Velina",
+   "cn": "维琳娜",
+   "slug": "velina"
+  },
+  "1571": {
+   "code": "Norma",
+   "cn": "诺姆",
+   "slug": "norma"
+  },
+  "1581": {
+   "code": "Remielle",
+   "cn": "蕾米埃尔",
+   "slug": "remielle"
+  },
+  "1582": {
+   "code": "Remielle",
+   "cn": "蕾米埃尔",
+   "slug": "remielle"
+  },
+  "1591": {
+   "code": "Sigrid",
+   "cn": "希格莉德",
+   "slug": "sigrid"
+  },
+  "1601": {
+   "code": "Sunbringer",
+   "cn": "挽昼",
+   "slug": "sunbringer"
+  },
+  "1611": {
+   "code": "Claret",
+   "cn": "克拉蕾",
+   "slug": "claret"
+  },
+  "1621": {
+   "code": "Pryce",
+   "cn": "洛克茜",
+   "slug": "roxy"
+  },
+  "1631": {
+   "code": "Severian",
+   "cn": "赛维里安",
+   "slug": "severian"
+  },
+  "1641": {
+   "code": "Pheony",
+   "cn": "菲欧妮",
+   "slug": "phoenix"
+  },
+  "1661": {
+   "code": "Robin",
+   "cn": "知更鸟",
+   "slug": "robin"
+  }
+ },
+ "suits": {
+  "31000": {
+   "cn": "啄木鸟电音",
+   "slug": "woodpecker-electro"
+  },
+  "31100": {
+   "cn": "河豚电音",
+   "slug": "puffer-electro"
+  },
+  "31200": {
+   "cn": "震星迪斯科",
+   "slug": "shockstar-disco"
+  },
+  "31300": {
+   "cn": "自由蓝调",
+   "slug": "freedom-blues"
+  },
+  "31400": {
+   "cn": "激素朋克",
+   "slug": "hormone-punk"
+  },
+  "31500": {
+   "cn": "灵魂摇滚",
+   "slug": "soul-rock"
+  },
+  "31600": {
+   "cn": "摇摆爵士",
+   "slug": "swing-jazz"
+  },
+  "31800": {
+   "cn": "混沌爵士",
+   "slug": "chaos-jazz"
+  },
+  "31900": {
+   "cn": "原始朋克",
+   "slug": "proto-punk"
+  },
+  "32200": {
+   "cn": "炎狱重金属",
+   "slug": "inferno-metal"
+  },
+  "32300": {
+   "cn": "混沌重金属",
+   "slug": "chaotic-metal"
+  },
+  "32400": {
+   "cn": "雷暴重金属",
+   "slug": "thunder-metal"
+  },
+  "32500": {
+   "cn": "极地重金属",
+   "slug": "polar-metal"
+  },
+  "32600": {
+   "cn": "獠牙重金属",
+   "slug": "fanged-metal"
+  },
+  "32700": {
+   "cn": "折枝剑歌",
+   "slug": "branch-blade-song"
+  },
+  "32800": {
+   "cn": "静听嘉音",
+   "slug": "astral-voice"
+  },
+  "32900": {
+   "cn": "如影相随",
+   "slug": "shadow-harmony"
+  },
+  "33000": {
+   "cn": "法厄同之歌",
+   "slug": "phaethons-melody"
+  },
+  "33100": {
+   "cn": "云岿如我",
+   "slug": "yunkui-tales"
+  },
+  "33200": {
+   "cn": "山大王",
+   "slug": "king-of-the-summit"
+  },
+  "33300": {
+   "cn": "拂晓生花",
+   "slug": "dawns-bloom"
+  },
+  "33400": {
+   "cn": "月光骑士颂",
+   "slug": "moonlight-lullaby"
+  },
+  "33500": {
+   "cn": "沧浪行歌",
+   "slug": "white-water-ballad"
+  },
+  "33600": {
+   "cn": "流光咏叹",
+   "slug": "shining-aria"
+  },
+  "33700": {
+   "cn": "雪兔梦游仙境",
+   "slug": "bunny-in-wonderland"
+  },
+  "33800": {
+   "cn": "囚徒手记",
+   "slug": "notes-from-the-chained"
+  },
+  "33900": {
+   "cn": "呼啸沙龙",
+   "slug": "wuthering-salon"
+  },
+  "34000": {
+   "cn": "拂晓行纪",
+   "slug": "the-sky-ablaze"
+  },
+  "34100": {
+   "cn": "谶羽之誓",
+   "slug": "feathered-fate"
+  },
+  "34200": {
+   "cn": "荆棘玫瑰",
+   "slug": "thorned-rose"
+  }
+ }
+}

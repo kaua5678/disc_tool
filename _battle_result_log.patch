@@ -1,0 +1,51 @@
+diff --git a/gamesv/src/messaging/handlers/quest.zig b/gamesv/src/messaging/handlers/quest.zig
+index b27aea7..1d3daad 100644
+--- a/gamesv/src/messaging/handlers/quest.zig
++++ b/gamesv/src/messaging/handlers/quest.zig
+@@ -155,8 +155,44 @@ pub fn endBattle(
+     message: Message(pb.EndBattleCsReq),
+     response: Response(pb.EndBattleScRsp),
+ ) !void {
+-    _ = message;
+-    response.set(.{ .fight_settle = .init });
++    const star: u32 = if (message.data.fight_result) |*result| blk: {
++        const log = std.log.scoped(.battle);
++        log.info("=== Battle Result ===", .{});
++
++        if (result.battle_data_record) |*data| {
++            for (data.avatar_member_list.items) |e| {
++                log.info(
++                    "Agent   {d:>5}: [ DMG {d:>6.2}% | Daze {d:>6.2}% | Anomaly {d:>6.2}% | Heal {d:>6.2}% | Shield {d:>6.2}% ]",
++                    .{
++                        e.avatar_id,
++                        @as(f32, @floatFromInt(e.damage)) / 100.0,
++                        @as(f32, @floatFromInt(e.stun)) / 100.0,
++                        @as(f32, @floatFromInt(e.element_abnormal_accumulation)) / 100.0,
++                        @as(f32, @floatFromInt(e.recover)) / 100.0,
++                        @as(f32, @floatFromInt(e.shield)) / 100.0,
++                    },
++                );
++            }
++
++            if (data.buddy_member_data) |b| {
++                log.info(
++                    "Bangboo {d:>2}: [ DMG {d:>6.2}% | Daze {d:>6.2}% | Anomaly {d:>6.2}% | Heal {d:>6.2}% | Shield {d:>6.2}% ]",
++                    .{
++                        b.buddy_id,
++                        @as(f32, @floatFromInt(b.damage)) / 100.0,
++                        @as(f32, @floatFromInt(b.stun)) / 100.0,
++                        @as(f32, @floatFromInt(b.element_abnormal_accumulation)) / 100.0,
++                        @as(f32, @floatFromInt(b.recover)) / 100.0,
++                        @as(f32, @floatFromInt(b.shield)) / 100.0,
++                    },
++                );
++            }
++        }
++
++        break :blk @intCast(@max(0, result.star));
++    } else 0;
++
++    response.set(.{ .fight_settle = .{ .rank = star } });
+ }
+ 
+ const templates = Assets.templates;

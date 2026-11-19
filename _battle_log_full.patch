@@ -1,0 +1,358 @@
+diff --git a/gamesv/src/Persistent.zig b/gamesv/src/Persistent.zig
+index 4ea8585..2211ff1 100644
+--- a/gamesv/src/Persistent.zig
++++ b/gamesv/src/Persistent.zig
+@@ -157,6 +157,36 @@ pub fn saveCalendar(persistent: *const Persistent, io: Io) !void {
+     try fw.interface.flush();
+ }
+ 
++/// 战斗结算日志（`EndBattleCsReq` 的原始 pb）落盘。
++///
++/// ★ 为什么写这个（2026-11 用户需求）：服务端自己只有 `=== Battle Result ===`
++///   的百分比（每个角色的 DMG/Daze/Anomaly/Heal/Shield），拿不到「每个动作打了多少」。
++///   而结算 pb 里已经有逐技能伤害（FightResult.field6.avatar.field14）和逐异常（field29），
++///   把 pb 原样存下来，盘工具就能用 zzz.analytics.moe 的同一套解析脚本出完整战绩卡
++///   （C 伤害占比 / D 伤害来源 / E 失衡时间轴），**不需要第三方插件**。
++///
++/// 路径：`Persistent/LocalStorage/endbattle_<时间戳>.pb`（和 USD_*.bin 同目录，
++/// 盘工具的 `/api/battle/pbscan` 已经会扫这里）。
++/// 失败只记日志、绝不中断战斗结算（写盘不能影响玩家）。
++pub fn saveBattleLog(persistent: *const Persistent, io: Io, stamp: u64, bytes: []const u8) !void {
++    if (bytes.len == 0) return;
++
++    var name_buf: [96]u8 = undefined;
++    const name = std.fmt.bufPrint(
++        &name_buf,
++        "Persistent/LocalStorage/endbattle_{d}.pb",
++        .{stamp},
++    ) catch return error.WriteFileFailed;
++
++    const file = try persistent.root.createFile(io, name, .{});
++    defer file.close(io);
++
++    var fw_buf: [4096]u8 = undefined;
++    var fw = file.writer(io, &fw_buf);
++    try fw.interface.writeAll(bytes);
++    try fw.interface.flush();
++}
++
+ fn ensureDirectories(io: Io, root: Io.Dir) !void {
+     try root.createDirPath(io, "Persistent/LocalStorage/");
+ }
+diff --git a/gamesv/src/Server.zig b/gamesv/src/Server.zig
+index a8e97dd..f3195ca 100644
+--- a/gamesv/src/Server.zig
++++ b/gamesv/src/Server.zig
+@@ -25,6 +25,8 @@ sockets: *MultiSocket,
+ /// Initialized at startup.
+ assets: *const Assets,
+ persistent: *Persistent,
++/// I/O implementation, for handlers that need filesystem access (battle logs).
++io: Io,
+ /// Indexes into arrays in this structure correspond to indexes in `conv_map`.
+ multi_conversation: kcp.MultiConversation,
+ /// Per-client, network-related variables that are not part of the `kcp` layer.
+@@ -93,6 +95,10 @@ pub const Frame = struct {
+     properties: *logic.Properties.List,
+     /// Same as `Server.multi_conversation`
+     multi_conversation: *kcp.MultiConversation,
++    /// Same as `Server.io` (handlers that persist data, e.g. battle logs, need it)
++    io: Io,
++    /// Same as `Server.persistent` (battle logs are written under Persistent/LocalStorage)
++    persistent: *Persistent,
+ 
+     pub inline fn player(frame: *const Frame) logic.Properties.Player {
+         return @enumFromInt(frame.target_index);
+@@ -100,6 +106,7 @@ pub const Frame = struct {
+ };
+ 
+ pub fn init(
++    io: Io,
+     gpa: Allocator,
+     csprng: Random,
+     sockets: *MultiSocket,
+@@ -109,6 +116,7 @@ pub fn init(
+ ) Server {
+     return .{
+         .resource_arena = .init(gpa),
++        .io = io,
+         .resettable_arena = .init(gpa),
+         .sockets = sockets,
+         .assets = assets,
+@@ -266,6 +274,8 @@ pub fn receiveKcpPacket(
+         .properties = &server.properties,
+         .calendar = &server.persistent.calendar,
+         .multi_conversation = &server.multi_conversation,
++        .io = server.io,
++        .persistent = server.persistent,
+     };
+ 
+     while (true) {
+diff --git a/gamesv/src/app.zig b/gamesv/src/app.zig
+index 0504c6f..e2fa950 100644
+--- a/gamesv/src/app.zig
++++ b/gamesv/src/app.zig
+@@ -39,6 +39,7 @@ pub fn bind(
+     }
+ 
+     var server: Server = .init(
++        io,
+         gpa,
+         csprng,
+         &sockets,
+diff --git a/gamesv/src/control/calendar.zig b/gamesv/src/control/calendar.zig
+index 368634b..2496411 100644
+--- a/gamesv/src/control/calendar.zig
++++ b/gamesv/src/control/calendar.zig
+@@ -6,15 +6,28 @@ pub fn modHadalZoneSchedule(
+     var hadal_zone = server.persistent.calendar.hadal_zone;
+ 
+     for (extended.entries) |*entry| {
+-        const entrance = std.enums.fromInt(Calendar.HadalZone.Entrance, entry.entrance_id) orelse
++        const entrance = std.enums.fromInt(Calendar.HadalZone.Entrance, entry.entrance_id) orelse {
++            log.err("mod-hadal-entrance: unknown entrance_id {d}", .{entry.entrance_id});
+             return context.sendEvent(rmnet.Event.Nak, .{ .reason = .invalid_parameter, .extra = 0 });
++        };
++
++        var layer_count: usize = 0;
++        for (templates.zone_info.entries) |zone_info|
++            if (zone_info.zone_id == entry.zone_id) {
++                layer_count += 1;
++            };
+ 
+-        for (templates.zone_info.entries) |zone_info| {
+-            if (zone_info.zone_id == entry.zone_id)
+-                break;
+-        } else return context.sendEvent(rmnet.Event.Nak, .{ .reason = .invalid_parameter, .extra = 0 });
++        if (layer_count == 0) {
++            log.err("mod-hadal-entrance: zone {d} has no layers in ZoneInfoTemplateTb", .{entry.zone_id});
++            return context.sendEvent(rmnet.Event.Nak, .{ .reason = .invalid_parameter, .extra = 0 });
++        }
+ 
+         hadal_zone.entrance_zones[entrance.toIndex()] = @enumFromInt(entry.zone_id);
++
++        log.info(
++            "mod-hadal-entrance: {s} (entrance {d}) -> zone {d} ({d} layers)",
++            .{ @tagName(entrance), entrance.toEntranceId(), entry.zone_id, layer_count },
++        );
+     }
+ 
+     server.persistent.calendar.hadal_zone = hadal_zone;
+@@ -36,13 +49,22 @@ pub fn modHadalZoneSchedule(
+             .properties = &server.properties,
+             .calendar = &server.persistent.calendar,
+             .multi_conversation = &server.multi_conversation,
++            .io = context.io,
++            .persistent = server.persistent,
+         };
+ 
+         try logic.mutators.dispatchLogicChanges(&frame, &changes);
+         try messaging.notifiers.notifyLogicChanges(arena, &frame, &changes);
+     }
++
++    log.info(
++        "mod-hadal-entrance: pushed hadal zone sync to {d} session(s)",
++        .{server.conv_map.count()},
++    );
+ }
+ 
++const log = std.log.scoped(.@"remielle-gamesv::control");
++
+ const Calendar = logic.Calendar;
+ 
+ const templates = Assets.templates;
+diff --git a/gamesv/src/control/player.zig b/gamesv/src/control/player.zig
+index 6cdfc2e..d35f81f 100644
+--- a/gamesv/src/control/player.zig
++++ b/gamesv/src/control/player.zig
+@@ -2,11 +2,16 @@ pub fn playerKick(
+     operation: control.Operation(rmnet.Operation.PlayerKick),
+     context: *const control.Context,
+ ) !void {
+-    try context.sendEvent(rmnet.Event.Ack, .{});
+-
+     const server = context.server;
+ 
+-    const index: u32 = @intCast(server.uid_map.getIndex(operation.data.uid) orelse return);
++    // Validate before acknowledging: otherwise a kick for an offline/unknown
++    // uid reports success to the ctl client while doing nothing.
++    const index: u32 = @intCast(server.uid_map.getIndex(operation.data.uid) orelse {
++        log.err("kick-player: player uid {d} is not online", .{operation.data.uid});
++        return context.sendEvent(rmnet.Event.Nak, .{ .reason = .no_entry, .extra = 0 });
++    });
++
++    try context.sendEvent(rmnet.Event.Ack, .{});
+ 
+     const reason: rmpb.main.PlayerKickReason = std.enums.fromInt(
+         rmpb.main.PlayerKickReason,
+@@ -22,18 +27,28 @@ pub fn modAvatarMeta(
+ ) !void {
+     const server = context.server;
+ 
++    log.info(
++        "mod-avatar-meta: uid={d} avatar_id={d} field={s} value={d}",
++        .{ operation.data.player_uid, operation.data.avatar_id, @tagName(operation.data.field), operation.data.value },
++    );
++
+     const player_index: u32 = @intCast(server.uid_map.getIndex(operation.data.player_uid) orelse {
+         // TODO: offline changes.
++        log.err("mod-avatar-meta: player uid {d} is not online", .{operation.data.player_uid});
+         return context.sendEvent(rmnet.Event.Nak, .{ .reason = .no_entry, .extra = 0 });
+     });
+ 
+-    const avatar_id = std.enums.fromInt(templates.avatar_base.Id, operation.data.avatar_id) orelse
++    const avatar_id = std.enums.fromInt(templates.avatar_base.Id, operation.data.avatar_id) orelse {
++        log.err("mod-avatar-meta: invalid avatar_id {d}", .{operation.data.avatar_id});
+         return context.sendEvent(rmnet.Event.Nak, .{ .reason = .invalid_parameter, .extra = 0 });
++    };
+ 
+     const avatar = server.properties.getPtr(.avatar, player_index);
+ 
+-    const index = avatar.indexes.get(avatar_id) orelse
++    const index = avatar.indexes.get(avatar_id) orelse {
++        log.err("mod-avatar-meta: player uid {d} does not own avatar {d}", .{ operation.data.player_uid, operation.data.avatar_id });
+         return context.sendEvent(rmnet.Event.Nak, .{ .reason = .invalid_parameter, .extra = 0 });
++    };
+ 
+     const value = operation.data.value;
+     var meta = avatar.meta[index];
+@@ -116,11 +131,18 @@ pub fn modAvatarMeta(
+         .properties = &server.properties,
+         .calendar = &server.persistent.calendar,
+         .multi_conversation = &server.multi_conversation,
++        .io = context.io,
++        .persistent = server.persistent,
+     };
+ 
+     try logic.mutators.dispatchLogicChanges(&frame, &changes);
+     try messaging.notifiers.notifyLogicChanges(server.resettable_arena.allocator(), &frame, &changes);
+ 
++    log.info(
++        "mod-avatar-meta: applied field={s} value={d} to uid={d} avatar={d} (rank now {d})",
++        .{ @tagName(operation.data.field), operation.data.value, operation.data.player_uid, operation.data.avatar_id, meta.rank.toInt() },
++    );
++
+     try context.sendEvent(rmnet.Event.Ack, .{});
+ }
+ 
+@@ -171,6 +193,8 @@ pub fn createWeapon(
+         .properties = &server.properties,
+         .calendar = &server.persistent.calendar,
+         .multi_conversation = &server.multi_conversation,
++        .io = context.io,
++        .persistent = server.persistent,
+     };
+ 
+     try logic.mutators.dispatchLogicChanges(&frame, &changes);
+@@ -239,6 +263,8 @@ pub fn createEquip(
+         .properties = &server.properties,
+         .calendar = &server.persistent.calendar,
+         .multi_conversation = &server.multi_conversation,
++        .io = context.io,
++        .persistent = server.persistent,
+     };
+ 
+     try logic.mutators.dispatchLogicChanges(&frame, &changes);
+@@ -251,6 +277,8 @@ const Avatar = logic.Properties.Avatar;
+ const Weapon = logic.Properties.Weapon;
+ const Equipment = logic.Properties.Equipment;
+ 
++const log = std.log.scoped(.@"remielle-gamesv::control");
++
+ const templates = Assets.templates;
+ 
+ const app = @import("../app.zig");
+diff --git a/gamesv/src/messaging/handlers.zig b/gamesv/src/messaging/handlers.zig
+index df52d07..9a05b0c 100644
+--- a/gamesv/src/messaging/handlers.zig
++++ b/gamesv/src/messaging/handlers.zig
+@@ -112,6 +112,12 @@ pub fn process(
+                         InMessage => arg.* = message,
+                         *const Assets => arg.* = frame.assets,
+                         *const logic.Calendar => arg.* = frame.calendar,
++                        // Handlers that need the filesystem (e.g. persisting battle
++                        // logs) take the frame; it carries `io` / `persistent`.
++                        *const Server.Frame => arg.* = frame,
++                        // Handlers that need to build byte buffers (e.g. re-encoding
++                        // the battle-log pb) take an allocator from the handler arena.
++                        Allocator => arg.* = arena,
+ 
+                         logic.RealTimeClock => arg.* = .{
+                             .time = frame.time,
+diff --git a/gamesv/src/messaging/handlers/quest.zig b/gamesv/src/messaging/handlers/quest.zig
+index b27aea7..2a5a363 100644
+--- a/gamesv/src/messaging/handlers/quest.zig
++++ b/gamesv/src/messaging/handlers/quest.zig
+@@ -154,9 +154,61 @@ pub fn startHadalZoneBattle(
+ pub fn endBattle(
+     message: Message(pb.EndBattleCsReq),
+     response: Response(pb.EndBattleScRsp),
++    frame: *const Server.Frame,
++    arena: std.mem.Allocator,
+ ) !void {
+-    _ = message;
+-    response.set(.{ .fight_settle = .init });
++    // ★ 先把结算 pb 落盘（Persistent/LocalStorage/endbattle_<时间戳>.pb），
++    //   盘工具靠它出完整战绩卡（逐技能 / 逐异常 / 时间轴）。
++    //   写盘失败绝不影响战斗结算 —— 只记一条警告。
++    if (message.data.fight_result != null) {
++        if (rmpb.encodeAlloc(.main, arena, message.data.*)) |bytes| {
++            const stamp: u64 = @intCast(@max(0, frame.time.toSeconds()));
++            frame.persistent.saveBattleLog(frame.io, stamp, bytes) catch |err| {
++                std.log.scoped(.battle).warn("保存结算 pb 失败: {t}", .{err});
++            };
++        } else |err| {
++            std.log.scoped(.battle).warn("结算 pb 序列化失败: {t}", .{err});
++        }
++    }
++
++    const star: u32 = if (message.data.fight_result) |*result| blk: {
++        const log = std.log.scoped(.battle);
++        log.info("=== Battle Result ===", .{});
++
++        if (result.battle_data_record) |*data| {
++            for (data.avatar_member_list.items) |e| {
++                log.info(
++                    "Agent   {d:>5}: [ DMG {d:>6.2}% | Daze {d:>6.2}% | Anomaly {d:>6.2}% | Heal {d:>6.2}% | Shield {d:>6.2}% ]",
++                    .{
++                        e.avatar_id,
++                        @as(f32, @floatFromInt(e.damage)) / 100.0,
++                        @as(f32, @floatFromInt(e.stun)) / 100.0,
++                        @as(f32, @floatFromInt(e.element_abnormal_accumulation)) / 100.0,
++                        @as(f32, @floatFromInt(e.recover)) / 100.0,
++                        @as(f32, @floatFromInt(e.shield)) / 100.0,
++                    },
++                );
++            }
++
++            if (data.buddy_member_data) |b| {
++                log.info(
++                    "Bangboo {d:>2}: [ DMG {d:>6.2}% | Daze {d:>6.2}% | Anomaly {d:>6.2}% | Heal {d:>6.2}% | Shield {d:>6.2}% ]",
++                    .{
++                        b.buddy_id,
++                        @as(f32, @floatFromInt(b.damage)) / 100.0,
++                        @as(f32, @floatFromInt(b.stun)) / 100.0,
++                        @as(f32, @floatFromInt(b.element_abnormal_accumulation)) / 100.0,
++                        @as(f32, @floatFromInt(b.recover)) / 100.0,
++                        @as(f32, @floatFromInt(b.shield)) / 100.0,
++                    },
++                );
++            }
++        }
++
++        break :blk @intCast(@max(0, result.star));
++    } else 0;
++
++    response.set(.{ .fight_settle = .{ .rank = star } });
+ }
+ 
+ const templates = Assets.templates;
+@@ -169,6 +221,8 @@ const Properties = logic.Properties;
+ const logic = @import("../../logic.zig");
+ const Assets = @import("../../Assets.zig");
+ const handlers = @import("../handlers.zig");
++const Server = @import("../../Server.zig");
++const rmpb = @import("rmpb");
+ 
+ const pb = @import("rmpb").main;
+ const std = @import("std");

@@ -1,0 +1,1197 @@
+{
+  "version": "CNBetaWin3.3.2",
+  "agents": [
+    {
+      "id": 1011,
+      "name": "anbi"
+    },
+    {
+      "id": 1021,
+      "name": "tsubaki"
+    },
+    {
+      "id": 1031,
+      "name": "nicole"
+    },
+    {
+      "id": 1041,
+      "name": "longinus"
+    },
+    {
+      "id": 1051,
+      "name": "yidhari"
+    },
+    {
+      "id": 1061,
+      "name": "corin"
+    },
+    {
+      "id": 1071,
+      "name": "caesar"
+    },
+    {
+      "id": 1081,
+      "name": "billy"
+    },
+    {
+      "id": 1091,
+      "name": "unagi"
+    },
+    {
+      "id": 1101,
+      "name": "koleda"
+    },
+    {
+      "id": 1111,
+      "name": "anton"
+    },
+    {
+      "id": 1121,
+      "name": "ben"
+    },
+    {
+      "id": 1131,
+      "name": "aokaku"
+    },
+    {
+      "id": 1141,
+      "name": "lycaon"
+    },
+    {
+      "id": 1151,
+      "name": "lucy"
+    },
+    {
+      "id": 1161,
+      "name": "lighter"
+    },
+    {
+      "id": 1171,
+      "name": "burnice"
+    },
+    {
+      "id": 1181,
+      "name": "lisa"
+    },
+    {
+      "id": 1191,
+      "name": "ellen"
+    },
+    {
+      "id": 1201,
+      "name": "harumasa"
+    },
+    {
+      "id": 1211,
+      "name": "rina"
+    },
+    {
+      "id": 1221,
+      "name": "yanagi"
+    },
+    {
+      "id": 1241,
+      "name": "ZhuYuan"
+    },
+    {
+      "id": 1251,
+      "name": "qingyi"
+    },
+    {
+      "id": 1261,
+      "name": "janedoe"
+    },
+    {
+      "id": 1271,
+      "name": "seth"
+    },
+    {
+      "id": 1281,
+      "name": "clara"
+    },
+    {
+      "id": 1291,
+      "name": "hugovlad"
+    },
+    {
+      "id": 1301,
+      "name": "brujas"
+    },
+    {
+      "id": 1311,
+      "name": "astra"
+    },
+    {
+      "id": 1321,
+      "name": "evelyn"
+    },
+    {
+      "id": 1331,
+      "name": "vivian"
+    },
+    {
+      "id": 1341,
+      "name": "xiaozhao"
+    },
+    {
+      "id": 1351,
+      "name": "pulchra"
+    },
+    {
+      "id": 1361,
+      "name": "trigger"
+    },
+    {
+      "id": 1371,
+      "name": "yixuan"
+    },
+    {
+      "id": 1381,
+      "name": "silveranby"
+    },
+    {
+      "id": 1391,
+      "name": "jufufu"
+    },
+    {
+      "id": 1401,
+      "name": "alice"
+    },
+    {
+      "id": 1411,
+      "name": "yuzuha"
+    },
+    {
+      "id": 1421,
+      "name": "panyinhu"
+    },
+    {
+      "id": 1431,
+      "name": "zhenzhen"
+    },
+    {
+      "id": 1441,
+      "name": "norano"
+    },
+    {
+      "id": 1451,
+      "name": "lucia"
+    },
+    {
+      "id": 1461,
+      "name": "seed"
+    },
+    {
+      "id": 1471,
+      "name": "banyue"
+    },
+    {
+      "id": 1481,
+      "name": "azural"
+    },
+    {
+      "id": 1491,
+      "name": "summer"
+    },
+    {
+      "id": 1501,
+      "name": "aria"
+    },
+    {
+      "id": 1511,
+      "name": "nangongyu"
+    },
+    {
+      "id": 1521,
+      "name": "cissia"
+    },
+    {
+      "id": 1531,
+      "name": "spbilly"
+    },
+    {
+      "id": 1541,
+      "name": "promeia"
+    },
+    {
+      "id": 1551,
+      "name": "pyrois"
+    },
+    {
+      "id": 1561,
+      "name": "velina"
+    },
+    {
+      "id": 1571,
+      "name": "norma"
+    },
+    {
+      "id": 1581,
+      "name": "remielle"
+    },
+    {
+      "id": 1591,
+      "name": "sigrid"
+    },
+    {
+      "id": 1611,
+      "name": "claret"
+    },
+    {
+      "id": 1621,
+      "name": "pryce"
+    },
+    {
+      "id": 1631,
+      "name": "severian"
+    },
+    {
+      "id": 1641,
+      "name": "pheony"
+    }
+  ],
+  "suits": [
+    {
+      "id": 31000,
+      "type": 310,
+      "name": "啄木鸟电音",
+      "itemBase": 31040
+    },
+    {
+      "id": 31100,
+      "type": 311,
+      "name": "河豚电音",
+      "itemBase": 31140
+    },
+    {
+      "id": 31200,
+      "type": 312,
+      "name": "震星迪斯科",
+      "itemBase": 31240
+    },
+    {
+      "id": 31300,
+      "type": 313,
+      "name": "自由蓝调",
+      "itemBase": 31340
+    },
+    {
+      "id": 31400,
+      "type": 314,
+      "name": "激素朋克",
+      "itemBase": 31440
+    },
+    {
+      "id": 31500,
+      "type": 315,
+      "name": "灵魂摇滚",
+      "itemBase": 31540
+    },
+    {
+      "id": 31600,
+      "type": 316,
+      "name": "摇摆爵士",
+      "itemBase": 31640
+    },
+    {
+      "id": 31800,
+      "type": 318,
+      "name": "混沌爵士",
+      "itemBase": 31840
+    },
+    {
+      "id": 31900,
+      "type": 319,
+      "name": "原始朋克",
+      "itemBase": 31940
+    },
+    {
+      "id": 32200,
+      "type": 322,
+      "name": "炎狱重金属",
+      "itemBase": 32240
+    },
+    {
+      "id": 32300,
+      "type": 323,
+      "name": "混沌重金属",
+      "itemBase": 32340
+    },
+    {
+      "id": 32400,
+      "type": 324,
+      "name": "雷暴重金属",
+      "itemBase": 32440
+    },
+    {
+      "id": 32500,
+      "type": 325,
+      "name": "极地重金属",
+      "itemBase": 32540
+    },
+    {
+      "id": 32600,
+      "type": 326,
+      "name": "獠牙重金属",
+      "itemBase": 32640
+    },
+    {
+      "id": 32700,
+      "type": 327,
+      "name": "折枝剑歌",
+      "itemBase": 32740
+    },
+    {
+      "id": 32800,
+      "type": 328,
+      "name": "静听嘉音",
+      "itemBase": 32840
+    },
+    {
+      "id": 32900,
+      "type": 329,
+      "name": "如影相随",
+      "itemBase": 32940
+    },
+    {
+      "id": 33000,
+      "type": 330,
+      "name": "法厄同之歌",
+      "itemBase": 33040
+    },
+    {
+      "id": 33100,
+      "type": 331,
+      "name": "云岿如我",
+      "itemBase": 33140
+    },
+    {
+      "id": 33200,
+      "type": 332,
+      "name": "山大王",
+      "itemBase": 33240
+    },
+    {
+      "id": 33300,
+      "type": 333,
+      "name": "拂晓生花",
+      "itemBase": 33340
+    },
+    {
+      "id": 33400,
+      "type": 334,
+      "name": "月光骑士颂",
+      "itemBase": 33440
+    },
+    {
+      "id": 33500,
+      "type": 335,
+      "name": "沧浪行歌",
+      "itemBase": 33540
+    },
+    {
+      "id": 33600,
+      "type": 336,
+      "name": "流光咏叹",
+      "itemBase": 33640
+    },
+    {
+      "id": 33700,
+      "type": 337,
+      "name": "雪兔梦游仙境",
+      "itemBase": 33740
+    },
+    {
+      "id": 33800,
+      "type": 338,
+      "name": "囚徒手记",
+      "itemBase": 33840
+    },
+    {
+      "id": 33900,
+      "type": 339,
+      "name": "呼啸沙龙",
+      "itemBase": 33940
+    },
+    {
+      "id": 34000,
+      "type": 340,
+      "name": "拂晓行纪",
+      "itemBase": 34040
+    },
+    {
+      "id": 34100,
+      "type": 341,
+      "name": "谶羽之誓",
+      "itemBase": 34140
+    },
+    {
+      "id": 34200,
+      "type": 342,
+      "name": "荆棘玫瑰",
+      "itemBase": 34240
+    }
+  ],
+  "stats": [
+    {
+      "key": 11103,
+      "id": "HP",
+      "label": "生命值",
+      "mainSlots": [
+        1
+      ],
+      "mainBase": 550,
+      "subBase": 112
+    },
+    {
+      "key": 11102,
+      "id": "HP%",
+      "label": "生命值 %",
+      "mainSlots": [
+        4,
+        5,
+        6
+      ],
+      "mainBase": 750,
+      "subBase": 300
+    },
+    {
+      "key": 12103,
+      "id": "ATK",
+      "label": "攻击力",
+      "mainSlots": [
+        2
+      ],
+      "mainBase": 79,
+      "subBase": 19
+    },
+    {
+      "key": 12102,
+      "id": "ATK%",
+      "label": "攻击力 %",
+      "mainSlots": [
+        4,
+        5,
+        6
+      ],
+      "mainBase": 750,
+      "subBase": 300
+    },
+    {
+      "key": 13103,
+      "id": "DEF",
+      "label": "防御力",
+      "mainSlots": [
+        3
+      ],
+      "mainBase": 46,
+      "subBase": 15
+    },
+    {
+      "key": 13102,
+      "id": "DEF%",
+      "label": "防御力 %",
+      "mainSlots": [
+        4,
+        5,
+        6
+      ],
+      "mainBase": 1200,
+      "subBase": 480
+    },
+    {
+      "key": 23203,
+      "id": "PEN",
+      "label": "穿透值",
+      "mainSlots": [],
+      "mainBase": 0,
+      "subBase": 9
+    },
+    {
+      "key": 23103,
+      "id": "PEN%",
+      "label": "穿透率",
+      "mainSlots": [
+        5
+      ],
+      "mainBase": 600,
+      "subBase": null
+    },
+    {
+      "key": 31203,
+      "id": "AP",
+      "label": "异常精通",
+      "mainSlots": [
+        4
+      ],
+      "mainBase": 23,
+      "subBase": 9
+    },
+    {
+      "key": 31402,
+      "id": "AM",
+      "label": "异常掌控",
+      "mainSlots": [
+        6
+      ],
+      "mainBase": 750,
+      "subBase": null
+    },
+    {
+      "key": 20103,
+      "id": "CR",
+      "label": "暴击率",
+      "mainSlots": [
+        4
+      ],
+      "mainBase": 600,
+      "subBase": 240
+    },
+    {
+      "key": 21103,
+      "id": "CD",
+      "label": "暴击伤害",
+      "mainSlots": [
+        4
+      ],
+      "mainBase": 1200,
+      "subBase": 480
+    },
+    {
+      "key": 30502,
+      "id": "ER",
+      "label": "能量自动回复",
+      "mainSlots": [
+        6
+      ],
+      "mainBase": 1500,
+      "subBase": null
+    },
+    {
+      "key": 12202,
+      "id": "Impact",
+      "label": "冲击力",
+      "mainSlots": [
+        6
+      ],
+      "mainBase": 450,
+      "subBase": null
+    },
+    {
+      "key": 31803,
+      "id": "Ice",
+      "label": "冰伤",
+      "mainSlots": [
+        5
+      ],
+      "mainBase": 750,
+      "subBase": null
+    },
+    {
+      "key": 31903,
+      "id": "Elec",
+      "label": "电伤",
+      "mainSlots": [
+        5
+      ],
+      "mainBase": 750,
+      "subBase": null
+    },
+    {
+      "key": 31603,
+      "id": "Fire",
+      "label": "火伤",
+      "mainSlots": [
+        5
+      ],
+      "mainBase": 750,
+      "subBase": null
+    },
+    {
+      "key": 31703,
+      "id": "Phys",
+      "label": "物伤",
+      "mainSlots": [
+        5
+      ],
+      "mainBase": 750,
+      "subBase": null
+    },
+    {
+      "key": 31503,
+      "id": "Ether",
+      "label": "以太伤",
+      "mainSlots": [
+        5
+      ],
+      "mainBase": 750,
+      "subBase": null
+    },
+    {
+      "key": 32303,
+      "id": "Wind",
+      "label": "风伤",
+      "mainSlots": [
+        5
+      ],
+      "mainBase": 750,
+      "subBase": null
+    }
+  ],
+  "weapons": [
+    {
+      "id": 12001,
+      "avatarId": 0,
+      "name": "Weapon_B_Common_01"
+    },
+    {
+      "id": 12002,
+      "avatarId": 0,
+      "name": "Weapon_B_Common_02"
+    },
+    {
+      "id": 12003,
+      "avatarId": 0,
+      "name": "Weapon_B_Common_03"
+    },
+    {
+      "id": 12004,
+      "avatarId": 0,
+      "name": "Weapon_B_Common_04"
+    },
+    {
+      "id": 12005,
+      "avatarId": 0,
+      "name": "Weapon_B_Common_05"
+    },
+    {
+      "id": 12006,
+      "avatarId": 0,
+      "name": "Weapon_B_Common_06"
+    },
+    {
+      "id": 12007,
+      "avatarId": 0,
+      "name": "Weapon_B_Common_07"
+    },
+    {
+      "id": 12008,
+      "avatarId": 0,
+      "name": "Weapon_B_Common_08"
+    },
+    {
+      "id": 12009,
+      "avatarId": 0,
+      "name": "Weapon_B_Common_09"
+    },
+    {
+      "id": 12010,
+      "avatarId": 0,
+      "name": "Weapon_B_Common_10"
+    },
+    {
+      "id": 12011,
+      "avatarId": 0,
+      "name": "Weapon_B_Common_11"
+    },
+    {
+      "id": 12012,
+      "avatarId": 0,
+      "name": "Weapon_B_Common_12"
+    },
+    {
+      "id": 12013,
+      "avatarId": 0,
+      "name": "Weapon_B_Common_13"
+    },
+    {
+      "id": 12014,
+      "avatarId": 0,
+      "name": "Weapon_B_Common_14"
+    },
+    {
+      "id": 12015,
+      "avatarId": 0,
+      "name": "Weapon_B_Common_15"
+    },
+    {
+      "id": 12016,
+      "avatarId": 0,
+      "name": "Weapon_B_Common_16"
+    },
+    {
+      "id": 13001,
+      "avatarId": 0,
+      "name": "Weapon_A_Common_01"
+    },
+    {
+      "id": 13002,
+      "avatarId": 0,
+      "name": "Weapon_A_Common_02"
+    },
+    {
+      "id": 13003,
+      "avatarId": 0,
+      "name": "Weapon_A_Common_03"
+    },
+    {
+      "id": 13004,
+      "avatarId": 0,
+      "name": "Weapon_A_Common_04"
+    },
+    {
+      "id": 13005,
+      "avatarId": 0,
+      "name": "Weapon_A_Common_05"
+    },
+    {
+      "id": 13006,
+      "avatarId": 0,
+      "name": "Weapon_A_Common_06"
+    },
+    {
+      "id": 13007,
+      "avatarId": 0,
+      "name": "Weapon_A_Common_07"
+    },
+    {
+      "id": 13008,
+      "avatarId": 0,
+      "name": "Weapon_A_Common_08"
+    },
+    {
+      "id": 13009,
+      "avatarId": 0,
+      "name": "Weapon_A_Common_09"
+    },
+    {
+      "id": 13010,
+      "avatarId": 0,
+      "name": "Weapon_A_Common_10"
+    },
+    {
+      "id": 13011,
+      "avatarId": 0,
+      "name": "Weapon_A_Common_11"
+    },
+    {
+      "id": 13012,
+      "avatarId": 0,
+      "name": "Weapon_A_Common_12"
+    },
+    {
+      "id": 13013,
+      "avatarId": 0,
+      "name": "Weapon_A_Common_13"
+    },
+    {
+      "id": 13014,
+      "avatarId": 0,
+      "name": "Weapon_A_Common_14"
+    },
+    {
+      "id": 13015,
+      "avatarId": 0,
+      "name": "Weapon_A_Common_15"
+    },
+    {
+      "id": 13016,
+      "avatarId": 0,
+      "name": "Weapon_A_Common_16"
+    },
+    {
+      "id": 13017,
+      "avatarId": 0,
+      "name": "Weapon_A_Common_17"
+    },
+    {
+      "id": 13018,
+      "avatarId": 0,
+      "name": "Weapon_A_Common_18"
+    },
+    {
+      "id": 13019,
+      "avatarId": 0,
+      "name": "Weapon_A_Common_19"
+    },
+    {
+      "id": 13020,
+      "avatarId": 0,
+      "name": "Weapon_A_Common_20"
+    },
+    {
+      "id": 13021,
+      "avatarId": 0,
+      "name": "Weapon_A_Common_21"
+    },
+    {
+      "id": 13022,
+      "avatarId": 0,
+      "name": "Weapon_A_Common_22"
+    },
+    {
+      "id": 13101,
+      "avatarId": 1011,
+      "name": "Weapon_A_1011"
+    },
+    {
+      "id": 13103,
+      "avatarId": 1031,
+      "name": "Weapon_A_1031"
+    },
+    {
+      "id": 13106,
+      "avatarId": 1061,
+      "name": "Weapon_A_1061"
+    },
+    {
+      "id": 13108,
+      "avatarId": 1081,
+      "name": "Weapon_A_1081"
+    },
+    {
+      "id": 13111,
+      "avatarId": 1111,
+      "name": "Weapon_A_1111"
+    },
+    {
+      "id": 13112,
+      "avatarId": 1121,
+      "name": "Weapon_A_1121"
+    },
+    {
+      "id": 13113,
+      "avatarId": 1131,
+      "name": "Weapon_A_1131"
+    },
+    {
+      "id": 13115,
+      "avatarId": 1151,
+      "name": "Weapon_A_1151"
+    },
+    {
+      "id": 13127,
+      "avatarId": 1271,
+      "name": "Weapon_A_1271"
+    },
+    {
+      "id": 13128,
+      "avatarId": 1281,
+      "name": "Weapon_A_1281"
+    },
+    {
+      "id": 13135,
+      "avatarId": 1351,
+      "name": "Weapon_A_1351"
+    },
+    {
+      "id": 13142,
+      "avatarId": 1421,
+      "name": "Weapon_A_1421"
+    },
+    {
+      "id": 13144,
+      "avatarId": 1441,
+      "name": "Weapon_A_1441"
+    },
+    {
+      "id": 14001,
+      "avatarId": 0,
+      "name": "Weapon_S_Common_01"
+    },
+    {
+      "id": 14002,
+      "avatarId": 0,
+      "name": "Weapon_S_Common_02"
+    },
+    {
+      "id": 14003,
+      "avatarId": 0,
+      "name": "Weapon_S_Common_03"
+    },
+    {
+      "id": 14102,
+      "avatarId": 1021,
+      "name": "Weapon_S_1021"
+    },
+    {
+      "id": 14104,
+      "avatarId": 1041,
+      "name": "Weapon_S_1041"
+    },
+    {
+      "id": 14105,
+      "avatarId": 1051,
+      "name": "Weapon_S_1051"
+    },
+    {
+      "id": 14107,
+      "avatarId": 1071,
+      "name": "Weapon_S_1071"
+    },
+    {
+      "id": 14109,
+      "avatarId": 1091,
+      "name": "Weapon_S_1091"
+    },
+    {
+      "id": 14110,
+      "avatarId": 1101,
+      "name": "Weapon_S_1101"
+    },
+    {
+      "id": 14114,
+      "avatarId": 1141,
+      "name": "Weapon_S_1141"
+    },
+    {
+      "id": 14116,
+      "avatarId": 1161,
+      "name": "Weapon_S_1161"
+    },
+    {
+      "id": 14117,
+      "avatarId": 1171,
+      "name": "Weapon_S_1171"
+    },
+    {
+      "id": 14118,
+      "avatarId": 1181,
+      "name": "Weapon_S_1181"
+    },
+    {
+      "id": 14119,
+      "avatarId": 1191,
+      "name": "Weapon_S_1191"
+    },
+    {
+      "id": 14120,
+      "avatarId": 1201,
+      "name": "Weapon_S_1201"
+    },
+    {
+      "id": 14121,
+      "avatarId": 1211,
+      "name": "Weapon_S_1211"
+    },
+    {
+      "id": 14122,
+      "avatarId": 1221,
+      "name": "Weapon_S_1221"
+    },
+    {
+      "id": 14124,
+      "avatarId": 1241,
+      "name": "Weapon_S_1241"
+    },
+    {
+      "id": 14125,
+      "avatarId": 1251,
+      "name": "Weapon_S_1251"
+    },
+    {
+      "id": 14126,
+      "avatarId": 1261,
+      "name": "Weapon_S_1261"
+    },
+    {
+      "id": 14129,
+      "avatarId": 1291,
+      "name": "Weapon_S_1291"
+    },
+    {
+      "id": 14130,
+      "avatarId": 1301,
+      "name": "Weapon_S_1301"
+    },
+    {
+      "id": 14131,
+      "avatarId": 1311,
+      "name": "Weapon_S_1311"
+    },
+    {
+      "id": 14132,
+      "avatarId": 1321,
+      "name": "Weapon_S_1321"
+    },
+    {
+      "id": 14133,
+      "avatarId": 1331,
+      "name": "Weapon_S_1331"
+    },
+    {
+      "id": 14134,
+      "avatarId": 1341,
+      "name": "Weapon_S_1341"
+    },
+    {
+      "id": 14136,
+      "avatarId": 1361,
+      "name": "Weapon_S_1361"
+    },
+    {
+      "id": 14137,
+      "avatarId": 1371,
+      "name": "Weapon_S_1371"
+    },
+    {
+      "id": 14138,
+      "avatarId": 1381,
+      "name": "Weapon_S_1381"
+    },
+    {
+      "id": 14139,
+      "avatarId": 1391,
+      "name": "Weapon_S_1391"
+    },
+    {
+      "id": 14140,
+      "avatarId": 1401,
+      "name": "Weapon_S_1401"
+    },
+    {
+      "id": 14141,
+      "avatarId": 1411,
+      "name": "Weapon_S_1411"
+    },
+    {
+      "id": 14143,
+      "avatarId": 1431,
+      "name": "Weapon_S_1431"
+    },
+    {
+      "id": 14145,
+      "avatarId": 1451,
+      "name": "Weapon_S_1451"
+    },
+    {
+      "id": 14146,
+      "avatarId": 1461,
+      "name": "Weapon_S_1461"
+    },
+    {
+      "id": 14147,
+      "avatarId": 1471,
+      "name": "Weapon_S_1471"
+    },
+    {
+      "id": 14148,
+      "avatarId": 1481,
+      "name": "Weapon_S_1481"
+    },
+    {
+      "id": 14149,
+      "avatarId": 1491,
+      "name": "Weapon_S_1491"
+    },
+    {
+      "id": 14150,
+      "avatarId": 1501,
+      "name": "Weapon_S_1501"
+    },
+    {
+      "id": 14151,
+      "avatarId": 1511,
+      "name": "Weapon_S_1511"
+    },
+    {
+      "id": 14152,
+      "avatarId": 1521,
+      "name": "Weapon_S_1521"
+    },
+    {
+      "id": 14153,
+      "avatarId": 1531,
+      "name": "Weapon_S_1531"
+    },
+    {
+      "id": 14154,
+      "avatarId": 1541,
+      "name": "Weapon_S_1541"
+    },
+    {
+      "id": 14155,
+      "avatarId": 1551,
+      "name": "Weapon_S_Common_04"
+    },
+    {
+      "id": 14156,
+      "avatarId": 1561,
+      "name": "Weapon_S_1561"
+    },
+    {
+      "id": 14157,
+      "avatarId": 1571,
+      "name": "Weapon_S_1571"
+    },
+    {
+      "id": 14158,
+      "avatarId": 1581,
+      "name": "Weapon_S_1581"
+    },
+    {
+      "id": 14159,
+      "avatarId": 1591,
+      "name": "Weapon_S_1591"
+    },
+    {
+      "id": 14161,
+      "avatarId": 1611,
+      "name": "Weapon_S_1611"
+    },
+    {
+      "id": 14162,
+      "avatarId": 1621,
+      "name": "Weapon_S_1621"
+    },
+    {
+      "id": 14163,
+      "avatarId": 1631,
+      "name": "Weapon_S_1631"
+    },
+    {
+      "id": 14164,
+      "avatarId": 1641,
+      "name": "Weapon_S_1641"
+    }
+  ],
+  "awakenAgentIds": [
+    1021,
+    1041,
+    1101,
+    1141,
+    1171,
+    1181,
+    1191,
+    1201,
+    1211,
+    1261,
+    1381
+  ],
+  "slots": [
+    {
+      "n": 1,
+      "hint": "生命 / 生命%"
+    },
+    {
+      "n": 2,
+      "hint": "攻击 / 攻击%"
+    },
+    {
+      "n": 3,
+      "hint": "防御 / 防御%"
+    },
+    {
+      "n": 4,
+      "hint": "生命% 攻击% 防御% 异常精通 暴击率 暴击伤害"
+    },
+    {
+      "n": 5,
+      "hint": "生命% 攻击% 防御% 穿透率 属性伤"
+    },
+    {
+      "n": 6,
+      "hint": "生命% 攻击% 防御% 异常掌控 能量 冲击"
+    }
+  ]
+}

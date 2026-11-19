@@ -1,0 +1,17 @@
+{
+  "port": 8765,
+  "client_args": [
+    "-screen-width",
+    "2560",
+    "-screen-height",
+    "1200",
+    "-screen-fullscreen",
+    "0",
+    "-use-d3d12"
+  ],
+  "game_root": "F:\\3.2",
+  "remielle": "F:\\3.2\\remielle",
+  "update_repo": "kaua5678/disc_tool",
+  "save_dir": "F:\\3.2\\remielle\\Persistent\\LocalStorage",
+  "client_exe": "kaysan.exe"
+}
