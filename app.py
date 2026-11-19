@@ -93,6 +93,159 @@ def _boot_note(t0: float, stage: str) -> None:
         pass
 
 
+# ------------------------------------------------------------------ 启动遮罩
+# ★ 便携包里的 Python 是 **embeddable** 版，没有 tkinter（2026-11-19 验证过），所以只能用
+#   Win32（ctypes，标准库自带）。目的只有一个：双击后 0.2 秒内就有反馈，不要「点了没反应」。
+#   任何一步失败都静默放弃 —— 没遮罩也能正常启动，绝不能因为界面把启动搞挂。
+
+_SPLASH_CLS = "DiscToolStartupSplash"
+
+
+class _Splash:
+    """一个无边框、置顶、不进任务栏的小窗：标题 + 一行进度。"""
+
+    def __init__(self, title: str = "盘子工坊", sub: str = "正在启动…") -> None:
+        import ctypes
+        from ctypes import wintypes as wt
+
+        self.ctypes = ctypes
+        self.u32 = ctypes.windll.user32
+        self.g32 = ctypes.windll.gdi32
+        self.alive = False
+        u32, g32 = self.u32, self.g32
+
+        # 64 位下不写 argtypes 会把指针截断成 int —— 那种崩是静默的，所以一个都别省
+        u32.DefWindowProcW.restype = ctypes.c_longlong
+        u32.DefWindowProcW.argtypes = [wt.HWND, wt.UINT, wt.WPARAM, wt.LPARAM]
+        u32.CreateWindowExW.restype = wt.HWND
+        u32.CreateWindowExW.argtypes = [wt.DWORD, wt.LPCWSTR, wt.LPCWSTR, wt.DWORD,
+                                        ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int,
+                                        wt.HWND, wt.HMENU, wt.HINSTANCE, wt.LPVOID]
+        for fn, args in (
+            ("DestroyWindow", [wt.HWND]),
+            ("ShowWindow", [wt.HWND, ctypes.c_int]),
+            ("UpdateWindow", [wt.HWND]),
+            ("SetWindowTextW", [wt.HWND, wt.LPCWSTR]),
+            ("SendMessageW", [wt.HWND, wt.UINT, wt.WPARAM, wt.LPARAM]),
+        ):
+            getattr(u32, fn).argtypes = args
+        u32.SendMessageW.restype = ctypes.c_longlong
+        u32.GetSystemMetrics.argtypes = [ctypes.c_int]
+        u32.GetSystemMetrics.restype = ctypes.c_int
+        g32.CreateSolidBrush.restype = wt.HBRUSH
+        g32.CreateSolidBrush.argtypes = [wt.DWORD]
+        g32.CreateFontW.restype = wt.HFONT
+        g32.CreateFontW.argtypes = [ctypes.c_int] * 5 + [ctypes.c_int] * 8 + [wt.LPCWSTR]
+        g32.SetTextColor.argtypes = [wt.HDC, wt.DWORD]
+        g32.SetBkMode.argtypes = [wt.HDC, ctypes.c_int]
+
+        self._brush = g32.CreateSolidBrush(0x00120D0B)          # 深色底 #0b0d12（COLORREF 是 BGR）
+        self._title_color = 0x0000D9F1                          # #f1d900
+        self._sub_color = 0x00A3938B                            # #8b93a3
+        self._cur_color = self._sub_color
+
+        WNDPROC = ctypes.WINFUNCTYPE(ctypes.c_longlong, wt.HWND, wt.UINT, wt.WPARAM, wt.LPARAM)
+
+        def _proc(hwnd, msg, wp, lp):
+            try:
+                if msg == 0x0010:                               # WM_CLOSE：别关，启动完自己走
+                    return 0
+                if msg == 0x0138:                               # WM_CTLCOLORSTATIC：透明底 + 白字
+                    g32.SetTextColor(wt.HDC(wp), self._cur_color)
+                    g32.SetBkMode(wt.HDC(wp), 1)                # TRANSPARENT
+                    return int(self._brush or 0)
+            except Exception:  # noqa: BLE001
+                pass
+            return u32.DefWindowProcW(hwnd, msg, wp, lp)
+
+        self._proc_ref = WNDPROC(_proc)                         # 持有引用，否则回调被 GC 掉就崩
+
+        class WNDCLASSW(ctypes.Structure):
+            _fields_ = [("style", wt.UINT), ("lpfnWndProc", WNDPROC),
+                        ("cbClsExtra", ctypes.c_int), ("cbWndExtra", ctypes.c_int),
+                        ("hInstance", wt.HINSTANCE), ("hIcon", wt.HICON),
+                        ("hCursor", wt.HANDLE), ("hbrBackground", wt.HBRUSH),
+                        ("lpszMenuName", wt.LPCWSTR), ("lpszClassName", wt.LPCWSTR)]
+
+        hinst = ctypes.windll.kernel32.GetModuleHandleW(None)
+        wc = WNDCLASSW(0, self._proc_ref, 0, 0, hinst, None, None, self._brush, None, _SPLASH_CLS)
+        u32.RegisterClassW(ctypes.byref(wc))                    # 已注册过会失败，无所谓
+
+        W, H = 420, 112
+        x = (u32.GetSystemMetrics(0) - W) // 2
+        y = (u32.GetSystemMetrics(1) - H) // 3
+        EX = 0x00000008 | 0x00000080 | 0x08000000                # TOPMOST | TOOLWINDOW | NOACTIVATE
+        self.hwnd = u32.CreateWindowExW(EX, _SPLASH_CLS, title, 0x80000000,
+                                        x, y, W, H, None, None, hinst, None)
+        if not self.hwnd:
+            raise OSError("CreateWindowExW 失败")
+
+        font_title = g32.CreateFontW(-22, 0, 0, 0, 700, 0, 0, 0, 0x86, 0, 0, 0, 0, "Microsoft YaHei UI")
+        font_sub = g32.CreateFontW(-13, 0, 0, 0, 400, 0, 0, 0, 0x86, 0, 0, 0, 0, "Microsoft YaHei UI")
+        child_style = 0x40000000 | 0x10000000 | 0x00000001 | 0x00000080  # CHILD|VISIBLE|CENTER|NOPREFIX
+        self._cur_color = self._title_color
+        h_title = u32.CreateWindowExW(0, "STATIC", title, child_style, 16, 20, W - 32, 30,
+                                      self.hwnd, None, hinst, None)
+        u32.SendMessageW(h_title, 0x0030, font_title, 1)        # WM_SETFONT
+        self._cur_color = self._sub_color
+        self.sub_hwnd = u32.CreateWindowExW(0, "STATIC", sub, child_style, 16, 58, W - 32, 26,
+                                            self.hwnd, None, hinst, None)
+        u32.SendMessageW(self.sub_hwnd, 0x0030, font_sub, 1)
+
+        u32.ShowWindow(self.hwnd, 5)                            # SW_SHOW
+        u32.UpdateWindow(self.hwnd)
+        self.alive = True
+
+    def set(self, text: str) -> None:
+        if not self.alive:
+            return
+        try:
+            self.u32.SetWindowTextW(self.sub_hwnd, text)
+            self.pump()
+        except Exception:  # noqa: BLE001
+            pass
+
+    def pump(self) -> None:
+        """转一圈消息队列 —— 不转的话这个窗会显示「未响应」。"""
+        if not self.alive:
+            return
+        try:
+            import ctypes
+            from ctypes import wintypes as wt
+
+            msg = wt.MSG()
+            while self.u32.PeekMessageW(ctypes.byref(msg), None, 0, 0, 1):   # PM_REMOVE
+                self.u32.TranslateMessage(ctypes.byref(msg))
+                self.u32.DispatchMessageW(ctypes.byref(msg))
+        except Exception:  # noqa: BLE001
+            self.alive = False
+
+    def close(self) -> None:
+        if not self.alive:
+            return
+        try:
+            self.u32.DestroyWindow(self.hwnd)
+        except Exception:  # noqa: BLE001
+            pass
+        self.alive = False
+
+
+def _make_splash(title: str = "盘子工坊", sub: str = "正在启动…"):
+    """建遮罩；任何异常都退化成 None（没有遮罩也照常启动）。"""
+    try:
+        return _Splash(title, sub)
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _splash_set(splash, text: str) -> None:
+    if splash:
+        try:
+            splash.set(text)
+        except Exception:  # noqa: BLE001
+            pass
+
+
 def decide_launch_game(cfg: dict, cli_game: bool = False, cli_no_game: bool = False,
                        cli_no_client: bool = False) -> bool:
     """这次启动到底要不要顺带开游戏。
@@ -120,10 +273,18 @@ def port_free(port: int, host: str = "127.0.0.1") -> bool:
             return False
 
 
-def wait_http(url: str, timeout: float = 25.0) -> bool:
-    """等服务端真的能响应 HTTP（比只看端口靠谱：端口 bind 了也可能还没初始化完）。"""
+def wait_http(url: str, timeout: float = 25.0, pump=None) -> bool:
+    """等服务端真的能响应 HTTP（比只看端口靠谱：端口 bind 了也可能还没初始化完）。
+
+    pump：每轮转一下 Windows 消息队列（给启动遮罩用，否则它会显示「未响应」）。
+    """
     deadline = time.time() + timeout
     while time.time() < deadline:
+        if pump:
+            try:
+                pump()
+            except Exception:  # noqa: BLE001
+                pump = None
         try:
             with urllib.request.urlopen(url, timeout=1.5) as r:
                 if r.status == 200:
@@ -376,12 +537,17 @@ def main() -> int:
             print(f"[!] {APP_NAME} 似乎已在运行，但连不上（{url}）", file=sys.stderr)
             return 1
 
+    # 从这里开始才需要「用户看得见的反馈」：--server / --url 这些无人值守模式不弹遮罩
+    splash = None if args.server else _make_splash("盘子工坊", "正在启动配盘工具…")
+    _splash_set(splash, "正在探测路径 / 启动本地服务端…")
+
     backend = None
     if not args.url:
         backend = start_backend(port)
         actual = int(load_cfg().get("port") or port)
         url = f"http://127.0.0.1:{actual}/"
         _boot_note(t_boot, f"配盘服务端可用（{url}）")
+        _splash_set(splash, "本地服务端就绪，正在打开窗口…")
     else:
         url = args.url
 
@@ -400,12 +566,15 @@ def main() -> int:
                 lock.close()
         return 0
 
-    if not wait_http(url + "api/health", timeout=25.0):
+    if not wait_http(url + "api/health", timeout=25.0,
+                    pump=(splash.pump if splash else None)):
         print(f"[!] 打不开 {url} —— 服务端没起来", file=sys.stderr)
         if backend:
             backend.terminate()
         if lock:
             lock.close()
+        if splash:
+            splash.close()
         return 1
 
     # 游戏：--game 才做（默认这是「配盘工具」，没游戏也能用）。
@@ -414,6 +583,7 @@ def main() -> int:
     #   ② 服务端已在跑（比如你手滑重启了图标）→ 只补开客户端，不动服务端
     #      （重启服务端会把你的存档内存态和已设的危局期数冲掉）
     if want_game:
+        _splash_set(splash, "正在启动游戏（看那个控制台窗口）…")
         if server_running():
             print("[*] 游戏服务端已在跑，只开客户端（不重启服务端）。")
             start_client_only()
@@ -424,10 +594,14 @@ def main() -> int:
         print("[*] 只开配盘工具，不启动游戏（想玩点界面上的「▶ 启动游戏」，"
               "或在「📁 路径」里打开「随启动游戏」）。")
 
+    _splash_set(splash, "正在打开窗口…")
     browser, bname = find_browser(args.browser)
     if not browser:
         # 实在没有 Chromium 就用默认浏览器打开（退化成普通标签页）
         print("[!] 没找到 Edge/Chrome，改用默认浏览器打开（会是普通标签页）。", file=sys.stderr)
+        if splash:
+            splash.close()
+            splash = None
         import webbrowser
 
         webbrowser.open(url)
@@ -445,6 +619,9 @@ def main() -> int:
     print(f"[*] {APP_NAME}: {url}  ({bname} app 模式)")
     ok = open_app_window(browser, url, args.size, ROOT / ".app_profile")
     _boot_note(t_boot, f"已拉起 {bname} app 窗口（之后就是页面首屏时间）")
+    if splash:
+        splash.close()
+        splash = None
 
     # 关键：本进程要**一直活着**，否则 lock 释放 + backend 被回收。
     # 窗口本身是独立进程，这里只当"守护"：定期检查窗口还在不在。

@@ -364,11 +364,24 @@ button:active:not(:disabled){transform:translateY(1px)}
 
 
 /* 操作反馈 toast */
+/* 首屏骨架：双击后浏览器一渲染就有东西，别让人对着白屏猜「是不是没开」。
+   JS 干完第一轮渲染就撤（见 boot 末尾），3 秒兜底强制撤，永远不挡操作。 */
+#bootSplash{position:fixed;inset:0;z-index:999;display:flex;flex-direction:column;
+  align-items:center;justify-content:center;gap:10px;background:#0b0d12;
+  color:#e8e8ea;font:600 15px/1.6 "Microsoft YaHei UI",system-ui,sans-serif;
+  pointer-events:none}   /* 纯视觉：就算撤晚了也绝不挡住点击 */
+#bootSplash .bs-title{font-size:20px;letter-spacing:2px;color:#f1d900}
+#bootSplash .bs-sub{font-weight:400;font-size:12.5px;color:#8b93a3}
+#bootSplash.gone{opacity:0;transition:opacity .18s ease;pointer-events:none}
 .toast{position:fixed;left:50%;bottom:26px;transform:translateX(-50%) translateY(16px);background:var(--acc);color:#111;padding:9px 18px;border-radius:99px;font-weight:600;font-size:13px;box-shadow:0 10px 30px rgba(0,0,0,.45);opacity:0;pointer-events:none;transition:opacity .25s ease, transform .25s ease;z-index:80}
 .toast.show{opacity:1;transform:translateX(-50%) translateY(0)}
 </style>
 </head>
 <body data-page-node-id="MmydYjeP1LjZVVweQnGSCH">
+<div id="bootSplash">
+  <div class="bs-title">盘子工坊</div>
+  <div class="bs-sub">正在加载资源表与存档…</div>
+</div>
 <header data-page-node-id="i2bRCdwY2FoHGRJ6CA5M3U">
   <h1 data-page-node-id="acSeudFwdhzIN6hoFBkJOD">盘子工坊</h1>
   <span class="badge" id="health" data-page-node-id="Gpn13SBLW7OHqHdfvGG7lV">…</span>
@@ -1492,7 +1505,7 @@ function renderAgents() {
       const tal = a.talents != null ? a.talents : 6;
       const aw = a.awaken != null ? a.awaken : 6;
       return `<div class="agent-item ${G.selected===a.id?"on":""} ${full?"full":(worn?"part":"none")}" data-id="${a.id}" title="${cn} ${a.id} · ${tal}命 · ${aw}潜 · 驱动盘${worn}/6">
-        <span class="av"><img src="assets/avatars/${a.name}.png?v=2" alt="" onerror="this.style.display='none'"><b>${cn.slice(0,1)}</b></span>
+        <span class="av"><img loading="lazy" decoding="async" src="assets/avatars/${a.name}.png?v=2" alt="" onerror="this.style.display='none'"><b>${cn.slice(0,1)}</b></span>
         <div class="ag-main">
           <div class="n">${cn}${en?` <span class="en">${en}</span>`:""} <span class="wtag">${wid}</span></div>
           <div class="m">${a.id} · ${tal}命 · ${aw}潜</div>
@@ -1504,7 +1517,7 @@ function renderAgents() {
       const cn = AGENT_CN[a.name] || a.name;
       const en = (AGENT_CN[a.name] ? a.name : "");
       return `<div class="agent-item miss" data-missing="${a.id}" title="点击添加 ${cn}">
-        <span class="av"><img src="assets/avatars/${a.name}.png?v=2" alt="" onerror="this.style.display='none'"><b>${cn.slice(0,1)}</b></span>
+        <span class="av"><img loading="lazy" decoding="async" src="assets/avatars/${a.name}.png?v=2" alt="" onerror="this.style.display='none'"><b>${cn.slice(0,1)}</b></span>
         <div class="ag-main">
           <div class="n">${cn}${en?` <span class="en">${en}</span>`:""}</div>
           <div class="m">${a.id} · 点添加</div>
@@ -1688,7 +1701,7 @@ function buildOverview(a) {
       const two = s.count >= 2, four = s.count >= 4;
       const cls = four ? "set-on-4" : two ? "set-on-2" : "set-off";
       const tag = four ? "4件套已满足" : two ? "2件套已满足" : "未激活";
-      return `<div class="set-row ${cls}"><img class="set-ico" src="assets/discs/${s.sid}.png?v=2" alt="" onerror="this.remove()"><span class="set-name">${s.name}</span><span class="set-count">${s.count} 件</span><span class="set-tag">${tag}</span></div>`;
+      return `<div class="set-row ${cls}"><img loading="lazy" decoding="async" class="set-ico" src="assets/discs/${s.sid}.png?v=2" alt="" onerror="this.remove()"><span class="set-name">${s.name}</span><span class="set-count">${s.count} 件</span><span class="set-tag">${tag}</span></div>`;
     })
     .join("") || '<div class="hint">未装备任何盘子</div>';
 
@@ -1823,7 +1836,7 @@ function renderEditor() {
   const wid = a.weapon && a.weapon.id ? `武#${a.weapon.id}` : (a.weaponUid ? `武uid${a.weaponUid-0x10000}` : "无武");
   const cn = AGENT_CN[a.name] || a.name;
   const cnFb = cn.slice(0, 1);
-  $("editTitle").innerHTML = `<span class="av av-lg"><img src="assets/avatars/${a.name}.png?v=2" alt="" onerror="this.style.display='none'"><b>${cnFb}</b></span>${cn} · ${a.id} <span class="wtag">${wid}</span>
+  $("editTitle").innerHTML = `<span class="av av-lg"><img loading="lazy" decoding="async" src="assets/avatars/${a.name}.png?v=2" alt="" onerror="this.style.display='none'"><b>${cnFb}</b></span>${cn} · ${a.id} <span class="wtag">${wid}</span>
     <button type="button" class="ghost" id="eDelAgent" style="width:auto;float:right;padding:4px 10px;font-size:12px;color:var(--err)">删除角色</button>`;
 
   const slots = (a.discs || []).slice();
@@ -1858,7 +1871,7 @@ function renderEditor() {
         <span class="slot-pos" title="${posLabel}">${d.level!=null?`Lv${d.level}`:""}</span>
         <span class="star star-${star}">${"★".repeat(star)}</span>
       </div>
-      <div class="slot-suit">${d.suitId?`<img class="mini-ico" src="assets/discs/${d.suitId}.png?v=2" alt="" onerror="this.remove()">`:""}${d.suitName || ("套装"+(d.suitId||""))}</div>
+      <div class="slot-suit">${d.suitId?`<img loading="lazy" decoding="async" class="mini-ico" src="assets/discs/${d.suitId}.png?v=2" alt="" onerror="this.remove()">`:""}${d.suitName || ("套装"+(d.suitId||""))}</div>
       <div class="slot-main-wrap"><span class="prop-tag">主</span><span class="slot-main">${main}</span></div>
       <div class="slot-subs"><span class="prop-tag prop-tag-sub">副</span>${subs || '<span class="hint">无副词条</span>'}</div>
       <div class="hint itemid">item ${d.itemId}</div>
@@ -3080,7 +3093,7 @@ function openRetrofitModal() {
     return `<div class="rf-row" data-slot="${slot}" data-suit="${d.suitId || 0}">
       <div class="rf-pos">${slot} 号位</div>
       <div class="rf-cur">
-        <img class="mini-ico" src="assets/discs/${d.suitId}.png?v=2" alt="" onerror="this.remove()">
+        <img loading="lazy" decoding="async" class="mini-ico" src="assets/discs/${d.suitId}.png?v=2" alt="" onerror="this.remove()">
         <span class="rf-cur-name">${cur ? cur.name : nameOf(d.suitId)}</span>
         <span class="rf-cur-main">${mainTxt}</span>
         <span class="rf-cur-subs">${subsTxt || "无副词条"}</span>
@@ -3828,6 +3841,16 @@ try {
   const ms = Math.round(performance.now());
   log("页面就绪 " + ms + " ms（含资源表/存档/编辑器首屏；双击到能用 = 这段 + 服务端启动那段）");
 } catch (_) {}
+// 撤掉首屏骨架：等这一轮渲染跑完再淡出；3 秒兜底强制撤，绝不挡操作。
+const _dropSplash = () => {
+  const el = document.getElementById("bootSplash");
+  if (!el) return;
+  el.classList.add("gone");
+  setTimeout(() => el.remove(), 220);
+};
+if (document.readyState === "complete") setTimeout(_dropSplash, 40);
+else window.addEventListener("load", () => setTimeout(_dropSplash, 40));
+setTimeout(_dropSplash, 2000);
 $("health").onclick = () => openPathsModal();
 updateHistUi(); // 载入时先同步一次撤销/重做按钮状态
 setInterval(refreshHealth, 20000);

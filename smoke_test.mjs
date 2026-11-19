@@ -2075,6 +2075,24 @@ ok("Esc 关闭面板", !$("#helpPop").classList.contains("show"));
   w.fetch = prevFetch;
 }
 
+// --- 首屏体感（2026-11-19）：骨架屏 + 图片懒加载 ---
+{
+  const imgTags = $$("img");
+  const lazyImgs = imgTags.filter(i => i.getAttribute("loading") === "lazy");
+  ok("首屏骨架屏写在 body 里（双击后立刻有内容，不是白屏）",
+     /id="bootSplash"/.test(html) && /正在加载资源表与存档/.test(html),
+     "还在 DOM 里=" + !!$("#bootSplash"));
+  ok("首屏渲染完骨架屏自动撤掉（不挡界面）", !$("#bootSplash"),
+     $("#bootSplash") ? "还挡着" : "已撤");
+  ok("生成的图片都带 loading=lazy / decoding=async（首屏不再一次拉 100 多张图）",
+     imgTags.length === 0 || lazyImgs.length === imgTags.length,
+     lazyImgs.length + "/" + imgTags.length);
+  const bs = $("#bootSplash");
+  ok("骨架屏是纯视觉（pointer-events:none），撤晚了也不挡点击",
+     !bs || w.getComputedStyle(bs).pointerEvents === "none",
+     bs ? w.getComputedStyle(bs).pointerEvents : "已撤掉");
+}
+
 console.log(results.join("\n"));
 console.log("\n运行期错误：" + (errs.length ? "\n" + errs.join("\n") : "无"));
 console.log("\n结果：" + results.filter(r => r.startsWith("PASS")).length + "/" + results.length + " 通过");
