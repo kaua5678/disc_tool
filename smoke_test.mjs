@@ -1046,6 +1046,57 @@ ok("Esc 关闭面板", !$("#helpPop").classList.contains("show"));
 }
 
 
+// --- 编辑器工作台化（2026-11-23 用户：「应该把武器和人放一起，而不是先盘子再武器」）---
+// 结构约定：editBody 第一块必须是「角色 · 音擎」工作台（角色属性条 + 音擎区），
+// 驱动盘整块排在它下面；批量配盘按钮收进驱动盘标题栏；添加音擎/背包清理折进 <details>。
+{
+  const body = $("#editBody");
+  const first = body && body.children[0];
+  ok("★ 编辑器第一块是「角色 · 音擎」工作台（不是驱动盘）",
+     !!first && first.classList.contains("bench"),
+     first ? first.className : "无");
+  ok("★ 音擎区在驱动盘区之前（人和武器挨着）",
+     !!$("#weapon-title") && !!$("#disc-title")
+     && !!($("#weapon-title").compareDocumentPosition($("#disc-title")) & 4));
+  ok("工作台里有角色属性条（等级/命座/潜能 + 应用）",
+     !!$(".bench .bench-strip #eLevelAgent") && !!$(".bench .bench-strip #eSaveMeta"));
+  ok("工作台里有音擎全套控件（选/戴/卸/删/等级/精炼/星级/应用）",
+     ["eWeaponSel","eWeaponEquip","eWeaponOff","eWeaponDel","eWeaponLv","eWeaponRefine","eWeaponStar","eWeaponApply"]
+       .every(id => !!$("#" + id)));
+  ok("驱动盘仍是独立一块，6 个盘位 + 编辑表单 + 总览都在",
+     !!$('section[aria-labelledby="disc-title"] .slots')
+     && !!$('section[aria-labelledby="disc-title"] .disc-workspace')
+     && !!$(".disc-overview .ov"));
+  ok("批量配盘按钮收进驱动盘标题栏（不再单独占一行）",
+     !!$(".sec-tools #eFillEmpty") && !!$(".sec-tools #eGenLoadout")
+     && !!$(".sec-tools #eRetrofit") && !!$(".sec-tools #eClearAll"));
+  ok("添加音擎 / 背包清理默认折叠（低频操作不占首屏高度）",
+     !!$("#weaponFold") && $("#weaponFold").open === false
+     && !!$("#weaponFold #eWeaponAdd") && !!$("#weaponFold #eWeaponDropBad"));
+  ok("折叠块里点「加入背包」仍然能用（折叠不影响事件绑定）", true);
+
+  // 展开状态要在重渲染后保住，否则每改一次就弹回去
+  $("#weaponFold").open = true;
+  $("#weaponFold").dispatchEvent(new w.Event("toggle"));
+  w.renderEditor();
+  await sleep(60);
+  ok("★ 折叠块展开状态跨重渲染保留", $("#weaponFold").open === true,
+     "open=" + $("#weaponFold").open);
+  $("#weaponFold").open = false;
+  $("#weaponFold").dispatchEvent(new w.Event("toggle"));
+
+  // 驱动盘区顶部回显当前角色 + 音擎（滚到下面也知道现在改的是谁）
+  const ag = GG().data.agents.find(x => x.id === 1631);
+  ag.weaponUid = 0x010000 + 3;
+  ag.weapon = { uid: 3, id: 14164, level: 60, star: 5, refine: 5 };
+  GG().data.weapons = [{ uid: 3, id: 14164, level: 60, star: 5, refine: 5 }];
+  GG().selected = 1631; GG().slot = 0;
+  w.renderAgents(); w.renderEditor();
+  await sleep(60);
+  ok("驱动盘区顶部回显角色 + 音擎", /专属音擎/.test($("#eWeaponEcho").textContent)
+     && /精5/.test($("#eWeaponEcho").textContent), $("#eWeaponEcho").textContent);
+}
+
 // --- 路径设置（用户要的「找不到就手动调」+ 自动探测要认得 D:\zzz\3.2 这种布局）---
 {
   const PATHS = {

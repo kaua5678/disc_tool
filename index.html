@@ -75,6 +75,46 @@ button:disabled{opacity:.5;cursor:not-allowed}
 .subsec{margin-top:12px;padding-top:10px;border-top:1px solid var(--line)}
 .subsec-title{font-size:13px;color:var(--text);margin:0 0 6px;font-weight:600}
 .status-strip{padding:7px 9px;border-radius:7px;background:var(--bg);color:var(--muted);overflow-wrap:anywhere}
+/* ===== 工作台（2026-11-23）：人和武器同一排，盘子在下 =====
+   用户的诉求是「武器和人放一起，别先盘子再武器」，所以角色属性 / 音擎并排成两个
+   等高的列（窄屏自动上下叠），驱动盘整块挪到下面。实用主义优先：常用控件全露在外面，
+   添加音擎 / 背包清理这种低频操作折进 <details>，不占首屏高度。 */
+.bench{margin-top:14px}
+/* 角色属性压成一横行（和音擎同一块）：宽度够时三档 + 按钮一行，窄屏自动换行。
+   原来「角色属性」独占一整块 4 个控件，占了半屏高度却只有 3 个输入。 */
+.bench-strip{display:flex;align-items:flex-end;flex-wrap:wrap;gap:8px;padding:8px 10px;
+  background:var(--bg);border:1px solid var(--line);border-radius:10px}
+.bench-strip>.subsec-title{margin:0 4px 6px 0;flex:0 0 auto;align-self:center;color:var(--muted)}
+.bench-strip .fields{flex:1 1 auto;gap:8px;margin:0}
+.bench-strip .field{flex:0 1 112px}
+.bench-weapon{min-width:0;background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:12px;margin-top:10px}
+.bench-h{display:flex;align-items:baseline;flex-wrap:wrap;gap:4px 10px;margin-bottom:8px}
+.bench-h .subsec-title{margin:0}
+/* 音擎工具条（2026-11-23）：一行放「选 + 戴/卸/删」和「等级/精炼/星级 + 应用修改」。
+   两行并一行，音擎区从 252px 压到 ~150px，省下的高度全留给驱动盘。 */
+.wbar{display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-top:8px}
+.wgrp{display:flex;align-items:center;gap:6px;flex:1 1 320px;min-width:0}
+.wgrp>select{flex:1 1 160px;min-width:0}
+.wgrp>button{flex:0 0 auto;width:auto;padding:5px 11px;white-space:nowrap}
+.wfld{display:flex;align-items:center;gap:6px;flex:0 1 132px;min-width:0}
+.wfld.fixed{flex:0 1 168px}
+.wfld>label{color:var(--muted);font-size:11px;margin:0;white-space:nowrap;flex:0 0 auto}
+.wfld>input,.wfld>select{width:100%}
+.wbar>button{flex:0 0 auto;width:auto;padding:5px 11px;white-space:nowrap}
+/* 低频块折叠：summary 当小标题用，展开后内部还是原来的 subsec 样式 */
+.fold{margin-top:12px;border-top:1px solid var(--line);padding-top:10px}
+.fold>summary{cursor:pointer;color:var(--acc2);font-size:12px;font-weight:600;user-select:none;list-style:none}
+.fold>summary::-webkit-details-marker{display:none}
+.fold>summary::before{content:"▸ ";color:var(--muted)}
+.fold[open]>summary::before{content:"▾ "}
+.fold>summary:hover{color:var(--text)}
+.fold[open]>summary{margin-bottom:8px}
+.fold .subsec:first-of-type{margin-top:0;padding-top:0;border-top:none}
+/* 驱动盘区标题栏右侧放批量按钮：原来单独一截「批量配盘」占了一整行 */
+.sec-tools{margin-left:auto;min-width:0}
+.sec-tools .action-row{gap:6px}
+.sec-tools .action-row>button{width:auto;padding:4px 10px;font-size:12px}
+@media(max-width:720px){.sec-tools{width:100%;margin-left:0}}
 .disc-workspace{display:grid;grid-template-columns:minmax(0,1fr);gap:12px;margin-top:12px;align-items:start}
 .disc-form,.disc-overview{min-width:0;background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:12px}
 .disc-overview{background:var(--bg)}
@@ -473,6 +513,7 @@ let API = "";
 const $ = (id) => document.getElementById(id);
 const S = { roster: [], suits: [], stats: [], suitEffects: null, weaponNames: null, buddyNames: {} };
 const G = {
+  _wFoldOpen: false, // 音擎区「添加/清理」折叠块是否展开（重建编辑器时沿用）
   data: null,
   selected: null,   // avatar id
   slot: 0,          // 0-5
@@ -1830,7 +1871,7 @@ function renderEditor() {
   const a = G.selected != null ? agentOf(G.selected) : null;
   if (!a) {
     $("editTitle").textContent = "未选择角色";
-    $("editBody").innerHTML = "<div class='hint'>从左侧选一个角色，单独改他的 6 个盘子位置。</div>";
+    $("editBody").innerHTML = "<div class='hint'>从左侧选一个角色：上面改人和音擎，下面配 6 个驱动盘。</div>";
     return;
   }
   const wid = a.weapon && a.weapon.id ? `武#${a.weapon.id}` : (a.weaponUid ? `武uid${a.weaponUid-0x10000}` : "无武");
@@ -1879,40 +1920,112 @@ function renderEditor() {
   }).join("");
 
   $("editBody").innerHTML = `
-    <section class="sec" aria-labelledby="agent-fields-title">
-      <div class="sec-head"><h3 id="agent-fields-title">角色属性</h3></div>
-      <div class="fields">
-        <div class="field">
-          <label for="eLevelAgent">等级 <span class="lbl-dim">1–60</span></label>
-          <input id="eLevelAgent" type="number" min="1" max="60" value="${a.level||60}"/>
+    <section class="sec bench" aria-labelledby="agent-fields-title">
+      <div class="sec-head">
+        <h3 id="agent-fields-title">角色 · 音擎</h3>
+        <span class="sec-sub">人和武器放一起：先定人、定音擎，再往下配 6 个驱动盘</span>
+      </div>
+      <div class="bench-strip">
+        <h4 class="subsec-title">角色属性</h4>
+        <div class="fields">
+          <div class="field short">
+            <label for="eLevelAgent">等级 <span class="lbl-dim">1–60</span></label>
+            <input id="eLevelAgent" type="number" min="1" max="60" value="${a.level||60}"/>
+          </div>
+          <div class="field short">
+            <label for="eTalents">命座/影画 <span class="lbl-dim">0–6</span></label>
+            <select id="eTalents">${[0,1,2,3,4,5,6].map(n=>`<option value="${n}" ${n===(a.talents!=null?a.talents:6)?"selected":""}>${n}</option>`).join("")}</select>
+          </div>
+          <div class="field short">
+            <label for="eAwaken">潜能激发 <span class="lbl-dim">0–6</span></label>
+            <select id="eAwaken">${[0,1,2,3,4,5,6].map(n=>`<option value="${n}" ${n===(a.awaken!=null?a.awaken:6)?"selected":""}>${n}</option>`).join("")}</select>
+          </div>
+          <div class="field-action">
+            <button id="eSaveMeta">应用角色属性</button>
+          </div>
         </div>
-        <div class="field">
-          <label for="eTalents">命座/影画 <span class="lbl-dim">0–6</span></label>
-          <select id="eTalents">${[0,1,2,3,4,5,6].map(n=>`<option value="${n}" ${n===(a.talents!=null?a.talents:6)?"selected":""}>${n}</option>`).join("")}</select>
+      </div>
+      <div class="bench-weapon" aria-labelledby="weapon-title">
+        <div class="bench-h">
+          <h4 class="subsec-title" id="weapon-title">音擎（武器）</h4>
+          <span class="sec-sub">选中一把就能改精炼 / 等级 / 星级；戴着的也能直接改</span>
         </div>
-        <div class="field">
-          <label for="eAwaken">潜能激发 <span class="lbl-dim">0–6</span></label>
-          <select id="eAwaken">${[0,1,2,3,4,5,6].map(n=>`<option value="${n}" ${n===(a.awaken!=null?a.awaken:6)?"selected":""}>${n}</option>`).join("")}</select>
+        <div class="status-strip" id="eWeaponCur"></div>
+
+        <div class="wbar">
+          <div class="wgrp">
+            <select aria-label="选择背包音擎" id="eWeaponSel"></select>
+            <button class="primary" id="eWeaponEquip">佩戴</button>
+            <button class="ghost" id="eWeaponOff">卸下</button>
+            <button class="ghost" id="eWeaponDel" title="从背包里彻底删掉这把音擎。表外 id（服务端读档会 panic 的那种）靠它清。">删除</button>
+          </div>
+          <div class="wfld ${isNewSave() ? "fixed" : ""}"><label for="eWeaponLv">等级</label>${isNewSave()
+            ? `<input value="60（新端固定）" disabled title="新端音擎只存 id + 精炼，pack.zig 写死 60 级。改这里没有意义。"/>`
+            : `<input id="eWeaponLv" type="number" min="1" max="60" step="1" title="音擎等级 1–60"/>`}</div>
+          <div class="wfld"><label for="eWeaponRefine">精炼</label><select id="eWeaponRefine" title="精炼 0–5（改的是上面选中的那把；戴着它的角色会一起生效）"></select></div>
+          <div class="wfld ${isNewSave() ? "fixed" : ""}"><label for="eWeaponStar">星级</label>${isNewSave()
+            ? `<input value="5（新端固定）" disabled title="新端音擎不存星级，pack.zig 写死 5。"/>`
+            : `<select id="eWeaponStar" title="星级 1–5"></select>`}</div>
+          <button class="primary" id="eWeaponApply" title="把${isNewSave() ? "精炼" : "等级/精炼/星级"}写到上面选中的音擎上（背包与佩戴是同一把，不会新建副本）">应用修改</button>
         </div>
-        <div class="field-action">
-          <button id="eSaveMeta">应用角色属性</button>
-        </div>
+        <div class="hint" id="eWeaponEditHint"></div>
+
+        <details class="fold" id="weaponFold" ${G._wFoldOpen ? "open" : ""}>
+          <summary>添加音擎 · 背包清理</summary>
+          <div class="subsec">
+            <h4 class="subsec-title">添加音擎</h4>
+            <div class="fields weapon-add">
+              <div class="field wide">
+                <label for="eWeaponAddSel">从资源表选择</label>
+                <select id="eWeaponAddSel"></select>
+              </div>
+              <div class="field">
+                <label for="eWeaponAddId">或手输 item_id</label>
+                <input id="eWeaponAddId" type="number" placeholder="例如 14164"/>
+              </div>
+              <div class="field short">
+                <label for="eWeaponAddRefine">精炼</label>
+                <select id="eWeaponAddRefine">${[1,2,3,4,5].map(n=>`<option value="${n}" ${n===5?"selected":""}>${n}</option>`).join("")}</select>
+              </div>
+              <div class="field short">
+                <label for="eWeaponAddStar">星级</label>
+                <select id="eWeaponAddStar">${[2,3,4,5].map(n=>`<option value="${n}" ${n===5?"selected":""}>${n}★</option>`).join("")}</select>
+              </div>
+              <div class="field-action">
+                <button id="eWeaponAdd">加入背包</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="subsec">
+            <h4 class="subsec-title">背包清理</h4>
+            <div class="hint" id="eWeaponMissing" style="margin:0 0 6px"></div>
+            <div class="action-row">
+              <button class="ghost" id="eWeaponDropBad" title="删掉所有「本机资源表里没有」的音擎 id —— 这类 id 可能是手输猜的，服务端读档会 panic: invalid enum value。点之前会列出清单让你确认。">清理表外</button>
+              <button class="ghost" id="eWeaponDropDup" title="同一个 id + 同一精炼的多余副本只留一把（优先保留有人戴着的、uid 小的）。会先列清单确认。">去重副本</button>
+              <button class="ghost" id="eWeaponDropDangling" title="角色 weaponUid 指向背包里已经不存在的音擎 → 把这些绑定清成「未佩戴」（不删任何东西）。">清理空绑定</button>
+            </div>
+          </div>
+        </details>
       </div>
     </section>
 
     <section class="sec" aria-labelledby="disc-title">
-      <div class="sec-head"><h3 id="disc-title">驱动盘</h3><span class="sec-sub">选择盘位查看或编辑</span></div>
-      <div class="slots">${slotHtml}</div>
-      <div class="dropzone" id="dropUnwear">把盘位卡片拖到这里 = 卸下并退回仓库</div>
-      <div class="subsec">
-        <h4 class="subsec-title">批量配盘</h4>
-        <div class="action-row">
-          <button type="button" class="ghost" id="eFillEmpty" title="按当前套装/等级/星级/副词条，补齐所有空位（主词条取该位置第一项）">补齐空位（同套装）</button>
-          <button type="button" class="primary" id="eGenLoadout" title="选 4 件套 + 2 件套 + 4/5/6 号位主词条 + 副词条与总词条数，自动分配到 6 个盘子">一键生成 6 件盘</button>
-          <button type="button" class="ghost" id="eRetrofit" title="以这个角色现在戴的盘为模板：① 换套装 ② 可选重配主词条 / 重排副词条（1/4/5/6 号位一次改完）。uid 与等级/星级沿用 → 背包数量不变">改当前盘子（套装/词条）</button>
-          <button type="button" class="ghost" id="eClearAll" style="color:var(--err)" title="清空 6 个盘位，盘子退回仓库">清空全部 6 位</button>
+      <div class="sec-head">
+        <h3 id="disc-title">驱动盘</h3>
+        <span class="sec-sub">选择盘位查看或编辑</span>
+        <div class="sec-tools">
+          <div class="action-row">
+            <button type="button" class="ghost" id="eFillEmpty" title="按当前套装/等级/星级/副词条，补齐所有空位（主词条取该位置第一项）">补齐空位（同套装）</button>
+            <button type="button" class="primary" id="eGenLoadout" title="选 4 件套 + 2 件套 + 4/5/6 号位主词条 + 副词条与总词条数，自动分配到 6 个盘子">一键生成 6 件盘</button>
+            <button type="button" class="ghost" id="eRetrofit" title="以这个角色现在戴的盘为模板：① 换套装 ② 可选重配主词条 / 重排副词条（1/4/5/6 号位一次改完）。uid 与等级/星级沿用 → 背包数量不变">改当前盘子（套装/词条）</button>
+            <button type="button" class="ghost" id="eClearAll" style="color:var(--err)" title="清空 6 个盘位，盘子退回仓库">清空全部 6 位</button>
+          </div>
         </div>
       </div>
+      <div class="slots">${slotHtml}</div>
+      <div class="dropzone" id="dropUnwear">把盘位卡片拖到这里 = 卸下并退回仓库</div>
+      <div class="hint" id="eWeaponEcho" style="margin:2px 0 0"></div>
       <div class="disc-workspace">
         <div class="disc-form">
           <h4 class="subsec-title">编辑位置 ${G.slot+1}</h4>
@@ -1985,68 +2098,6 @@ function renderEditor() {
 
     <div class="sec">
       <div class="sec-head">
-        <h3>音擎（武器）</h3>
-        <span class="sec-sub">选中任意一把即可改精炼 / 等级 / 星级（戴着的那把也能直接改）</span>
-      </div>
-      <div class="status-strip" id="eWeaponCur"></div>
-
-      <div class="wrow" style="margin-top:8px">
-        <select aria-label="选择背包音擎" id="eWeaponSel"></select>
-        <button class="primary" id="eWeaponEquip">佩戴</button>
-        <button class="ghost" id="eWeaponOff">卸下</button>
-        <button class="ghost" id="eWeaponDel" title="从背包里彻底删掉这把音擎。表外 id（服务端读档会 panic 的那种）靠它清。">删除</button>
-      </div>
-
-      <div class="ctl-line" style="margin-top:8px">
-        <div class="fld ${isNewSave() ? "fixed" : ""}"><label for="eWeaponLv">等级</label>${isNewSave()
-          ? `<input value="60（新端固定）" disabled title="新端音擎只存 id + 精炼，pack.zig 写死 60 级。改这里没有意义。"/>`
-          : `<input id="eWeaponLv" type="number" min="1" max="60" step="1" title="音擎等级 1–60"/>`}</div>
-        <div class="fld"><label for="eWeaponRefine">精炼</label><select id="eWeaponRefine" title="精炼 0–5（改的是上面选中的那把；戴着它的角色会一起生效）"></select></div>
-        <div class="fld ${isNewSave() ? "fixed" : ""}"><label for="eWeaponStar">星级</label>${isNewSave()
-          ? `<input value="5（新端固定）" disabled title="新端音擎不存星级，pack.zig 写死 5。"/>`
-          : `<select id="eWeaponStar" title="星级 1–5"></select>`}</div>
-        <div class="fld fld-act"><label>&nbsp;</label><button class="primary" id="eWeaponApply" title="把${isNewSave() ? "精炼" : "等级/精炼/星级"}写到上面选中的音擎上（背包与佩戴是同一把，不会新建副本）">应用修改</button></div>
-      </div>
-      <div class="hint" id="eWeaponEditHint"></div>
-
-      <div class="subsec">
-        <h4 class="subsec-title">添加音擎</h4>
-        <div class="fields weapon-add">
-          <div class="field wide">
-            <label for="eWeaponAddSel">从资源表选择</label>
-            <select id="eWeaponAddSel"></select>
-          </div>
-          <div class="field">
-            <label for="eWeaponAddId">或手输 item_id</label>
-            <input id="eWeaponAddId" type="number" placeholder="例如 14164"/>
-          </div>
-          <div class="field short">
-            <label for="eWeaponAddRefine">精炼</label>
-            <select id="eWeaponAddRefine">${[1,2,3,4,5].map(n=>`<option value="${n}" ${n===5?"selected":""}>${n}</option>`).join("")}</select>
-          </div>
-          <div class="field short">
-            <label for="eWeaponAddStar">星级</label>
-            <select id="eWeaponAddStar">${[2,3,4,5].map(n=>`<option value="${n}" ${n===5?"selected":""}>${n}★</option>`).join("")}</select>
-          </div>
-          <div class="field-action">
-            <button id="eWeaponAdd">加入背包</button>
-          </div>
-        </div>
-      </div>
-
-      <div class="subsec">
-        <h4 class="subsec-title">背包清理</h4>
-        <div class="hint" id="eWeaponMissing" style="margin:0 0 6px"></div>
-        <div class="action-row">
-          <button class="ghost" id="eWeaponDropBad" title="删掉所有「本机资源表里没有」的音擎 id —— 这类 id 可能是手输猜的，服务端读档会 panic: invalid enum value。点之前会列出清单让你确认。">清理表外</button>
-          <button class="ghost" id="eWeaponDropDup" title="同一个 id + 同一精炼的多余副本只留一把（优先保留有人戴着的、uid 小的）。会先列清单确认。">去重副本</button>
-          <button class="ghost" id="eWeaponDropDangling" title="角色 weaponUid 指向背包里已经不存在的音擎 → 把这些绑定清成「未佩戴」（不删任何东西）。">清理空绑定</button>
-        </div>
-      </div>
-    </div>
-
-    <div class="sec">
-      <div class="sec-head">
         <h3>邦布</h3>
         <span class="sec-sub">star 上限 5 · rank 上限 6（gamesv Buddy.zig）</span>
       </div>
@@ -2102,6 +2153,14 @@ function renderEditor() {
 
   // 邦布面板：DOM 刚渲染，这里绑定（不能放在脚本顶层，那时还没有 eBuddySel）
   if (typeof bindBuddyPanel === "function") bindBuddyPanel();
+  // 音擎折叠区（添加音擎 / 背包清理）：记住展开状态，重渲染后不要又收起来
+  {
+    const wf = $("weaponFold");
+    if (wf) {
+      wf.open = !!G._wFoldOpen;
+      wf.ontoggle = () => { G._wFoldOpen = wf.open; };
+    }
+  }
 
   const cur = slots[G.slot] || emptyDisc(G.slot + 1);
   fillFormFromDisc(cur);
@@ -2244,6 +2303,17 @@ function renderEditor() {
     $("eWeaponCur").textContent = w
       ? `当前佩戴：${weaponNameOf(w)} · item #${w.id} · 背包 uid ${bagUid}${_lvStar} · 精${w.refine}`
       : (wuid ? `当前 weaponUid=${wuid}（背包未匹配）` : "当前：未佩戴");
+
+    // 驱动盘区顶部也回显一下人和武器（盘子在最下面，滚下去还能看见戴的什么武器）
+    {
+      const echo = $("eWeaponEcho");
+      if (echo) {
+        const who = AGENT_CN[a.name] || a.name;
+        echo.textContent = w
+          ? `${who} · ${weaponNameOf(w)}（精${w.refine}）· 6 个盘位的属性会叠加在这把音擎上`
+          : `${who} · 未佩戴音擎`;
+      }
+    }
 
     // 保留用户手动选中的那把（重渲染后不要跳回「当前佩戴的那把」）
     const prev = $("eWeaponSel").value;

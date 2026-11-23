@@ -227,6 +227,12 @@ def plan_changes(files: dict[str, Path], cur: dict[str, str], prev: dict[str, st
     big_prefixes = tuple(f"assets/{d}/" for d in (BIG_ASSET_DIRS | DEAD_DIRS))
 
     def in_scope(rel: str) -> bool:
+        # 私人物件（AGENTS.md / docs/devlog / docs/RELEASE.md …）永远不进包，
+        # 也永远不该被客户端删：老 state.json 里可能残留它们的哈希
+        # （2026-11-23 真踩到：state.json 里躺着一堆 devlog，removed 把它们全列了，
+        #  客户端更新时会去 unlink 一堆本机根本没有的路径 —— 纯噪音）。
+        if is_private(rel):
+            return False
         if with_assets:
             return True
         return not rel.startswith(big_prefixes)
@@ -331,7 +337,8 @@ def main() -> int:
     merged = dict(cur)
     if not (args.full or args.with_assets):
         for rel, h in (state.get("files") or {}).items():
-            if rel not in merged:
+            # 私人物件不进 merged：否则下次它们永远算「上次有、这次没扫到」
+            if rel not in merged and not is_private(rel):
                 merged[rel] = h
     STATE_PATH.write_text(json.dumps(
         {"version": version, "files": merged, "removed": removed},

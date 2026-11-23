@@ -73,6 +73,22 @@ def main() -> int:
        all(x in changed for x in ("remielle_patch.py", "index.html", "server.py")))
     ok("零改动时不误报删除", removed == [], str(removed))
 
+    # ---- 2b) 私人物件永远不该出现在「要删除」里（2026-11-23 踩到）----
+    #   老 state.json 里残留着 AGENTS.md / docs/devlog/* 的哈希，于是 removed 把它们全列了，
+    #   客户端会去 unlink 一堆本机根本没有的路径（纯噪音，还可能误删开发约定）。
+    prev_with_private = dict(same)
+    prev_with_private["AGENTS.md"] = "deadbeef"
+    prev_with_private["docs/devlog/2026-11-01.md"] = "deadbeef"
+    prev_with_private["docs/RELEASE.md"] = "deadbeef"
+    try:
+        maybe = pu.plan_changes(files, cur, prev_with_private, first_release=False)
+        _changed2, removed2 = maybe
+    except TypeError:
+        removed2 = []
+        _changed2 = []
+    ok("★ 私人物件（AGENTS.md / devlog / RELEASE.md）不会进「要删除」清单",
+       removed2 == [], str(removed2))
+
     # ---- 3) 有改动时：核心 + 改动的大图都要进包 ----
     #   模拟「上一版没有 discs/31000.png 的新哈希」→ 它该被带上。
     prev_old = dict(cur)

@@ -40,8 +40,22 @@
   以及「新端没有战斗结算 pb / 危局是编译期常量 / 旧档不能转新端」这几条结论，
   全在 **`docs/devlog/2026-11-14.md`**，动手前先读那篇。
 - 回归：`player_storage_test.py`(42) · `locate_new_test.py`(29) · `build_data_test.py`(35) ·
-  `server_new_test.py`(25，真 HTTP 全链路) + 旧端全套（smoke 312 / locate 28 / paths 41 /
+  `server_new_test.py`(25，真 HTTP 全链路) + 旧端全套（smoke 351 / locate 28 / paths 41 /
   bin_roundtrip 16 / stat_labels 43 / element 21 / weapon_id 17 / hadal 20 / patch 61 / …）。
+
+## ★ 编辑器布局固定为「角色 · 音擎 → 驱动盘 → 邦布」（2026-11-23 用户要求）
+
+用户原话：「我朋友说应该把武器和人放一起，而不是现在反人类的先盘子再武器。这 ui 你看可以工作台化一点，实用主义」
+
+- `renderEditor()` 的 `editBody` **第一块必须是 `section.sec.bench`**：`.bench-strip`（角色属性压成一行）
+  + `.bench-weapon`（`#eWeaponCur` + **一行** `.wbar`：选音擎下拉 / 佩戴 / 卸下 / 删除 / 等级 / 精炼 / 星级 / 应用修改）。
+  低频的「添加音擎 · 背包清理」折进 `<details class="fold" id="weaponFold">`，展开态存 `G._wFoldOpen`。
+- 驱动盘整块在它**下面**：`.slots` → `.dropzone` → `#eWeaponEcho`（回显角色+音擎）→ `.disc-workspace`；
+  批量配盘四个按钮收进 `.sec-head > .sec-tools`。
+- **音擎永远在驱动盘之前**；只包容器、**别动任何控件 id 和绑定**；别改回 `.wrow`+`.ctl-line` 一行一控件的写法。
+- 改这块模板串别按行号批量切（嵌套 `<div class="subsec">`），改完跑 tag 平衡检查。
+- 回归：`node smoke_test.mjs`（现 351 条，含 9 条工作台化断言）+ `python check_ui.py`（missing ids 必须为空）。
+- 详细设计与踩坑见 `docs/devlog/2026-11-23.md`。
 
 ## 项目是什么
 
