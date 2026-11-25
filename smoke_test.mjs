@@ -1116,8 +1116,23 @@ ok("Esc 关闭面板", !$("#helpPop").classList.contains("show"));
        return /^原始装扮/.test(t[0]) && /^装扮 2/.test(t[1]);
      })(),
      $("#eSkin") ? [...$("#eSkin").options].map(o => o.textContent).join(" | ") : "无下拉");
-  ok("★ 一键换肤让一批角色穿上皮肤", withSkin.length >= 2 && after === 0,
-     `${withSkin.length} 个角色有皮肤（原来 ${before} 个没有 -> 现在 ${after} 个没有）`);
+  // ★ 2026-11-25 朋友报「皮肤完全没生效」：一键解锁以前写的是 list[0] = 原始装扮，
+  //   那本来就是默认那套，外观不变。现在必须换到**不是当前这套**的。
+  ok("★ 一键解锁换到的是「非原始装扮」（外观真的会变）",
+     withSkin.every(a => {
+       const list = (dataNow.skins || []).filter(s => s.avatarId === a.id).map(s => s.id).sort((x, y) => x - y);
+       if (list.length <= 1) return true;              // 单套角色不参与
+       return Number(a.skin) !== Number(list[0]);      // 不能是原始装扮
+     }),
+     withSkin.slice(0, 3).map(a => `${a.id}:${a.skin}`).join(" "));
+  ok("★ 只有一套装扮的角色不会被硬塞（保持原样并计数）",
+     GG().data.agents.filter(a => {
+       const list = (dataNow.skins || []).filter(s => s.avatarId === a.id);
+       return list.length === 1 && Number(a.skin || 0) !== 0 && Number(a.skin) !== Number(list[0].id);
+     }).length === 0);
+  ok("★ 一键解锁日志说清「只有一套的角色换了也没区别」",
+     /只有「?原始装扮」?一套|只有 1 套|只有一套/.test($("#log").textContent) || withSkin.length === GG().data.agents.length,
+     ($("#log").textContent || "").slice(-90));
   ok("★ 换上的都是该角色自己的皮肤（不会串角色）",
      withSkin.every(a => (dataNow.skins || []).some(s => s.id === a.skin && s.avatarId === a.id)),
      withSkin.slice(0, 3).map(a => `${a.id}:${a.skin}`).join(" "));

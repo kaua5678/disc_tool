@@ -53,12 +53,14 @@
 **③ 装扮（皮肤）独立一块**（`#dress-title`，别塞回属性条）→ ④ 邦布（仅旧端）。新端缺的东西换整块说明。
 **皮肤事实**：存档只有 `AvatarItemSave.skin_id`（field 9，当前穿哪套），无解锁列表；服务端不校验；
 资源表只有 `{id, avatar_id}`，**id 末位 = 变体号**（UI 只显示「装扮 N · #id」，不编名字）。
-**进游戏能改**（`AvatarSkinDressCsReq` cmd 7661，无解锁校验），所以「一键全部解锁」只需给每人写一套，
-剩下的进游戏自己挑。**别把 `AvatarItemSave` 的 field 17 `form_id` 弄丢**（多形态角色的当前形态；
+**进游戏能改**（`AvatarSkinDressCsReq` cmd 7661，无解锁校验）。
+★ **「一键全部解锁」绝不能写 `list[0]`** —— 那是「原始装扮」= 角色默认那套，写进去外观不变，
+用户会报「皮肤完全没生效」（2026-11-25 真踩）。必须排除 id 末位 0，挑「装扮 2」；
+119 套里 **42 个角色只有一套**（换了也没区别），要如实跳过并说明。**别把 `AvatarItemSave` 的 field 17 `form_id` 弄丢**（多形态角色的当前形态；
 `encode_avatar_item` 必须写回，否则重建后跳回本体）。
 细节见 `docs/devlog/2026-11-23.md`。
 
-**回归**：`smoke_test.mjs`(370) · `skin_test.py`(24) · `update_chain_test.py`(28) · `bin_roundtrip`(16) · `check_ui.py`。
+**回归**：`smoke_test.mjs`(372) · `skin_test.py`(24) · `update_chain_test.py`(28) · `bin_roundtrip`(16) · `check_ui.py`。
 
 ## 项目是什么
 

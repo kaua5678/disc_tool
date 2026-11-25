@@ -2133,7 +2133,7 @@ function renderEditor() {
     <div class="sec" aria-labelledby="dress-title">
       <div class="sec-head">
         <h3 id="dress-title">装扮（皮肤）</h3>
-        <span class="sec-sub">一键全部解锁 → 进游戏「角色 → 装扮」自己挑</span>
+        <span class="sec-sub">多套角色可换装；一键解锁会换到另一套</span>
       </div>
       <div class="dress-row">
         <div class="dress-pick">
@@ -2146,7 +2146,7 @@ function renderEditor() {
         </div>
       </div>
       <div class="hint" id="eSkinHint" style="margin:8px 0 0">
-        点「一键全部解锁」会给每个角色都写上装扮（原始装扮 / 装扮 2 / 3 / 4），进游戏就能随便换 —— 服务端不校验解锁，写进去就等于都有。名字游戏里有，这里不重复。
+        注意：「原始装扮」就是角色默认那套，穿它等于没换。多套角色点「一键全部解锁」会换到另一套；只有一套的角色换了肉眼也没区别。名字游戏里有，这里不重复。
       </div>
     </div>
     `}
@@ -2820,33 +2820,39 @@ function renderEditor() {
     log(`${a.name}：装扮 → ` + (a.skin ? `#${a.skin}（${skinLabel(a.skin)}）` : "未设置") + "（部署后生效）");
     toast(a.skin ? `已换 ${skinLabel(a.skin)}` : "已换回未设置");
   };
-  // 「一键全部解锁」= 给每个角色写上装扮（用它自己的原始装扮）。
-  //  ★ 为什么这样就等于「全解锁」：老端存档每个角色只有**一个** skin_id（当前穿哪套），
-  //    没有「已解锁列表」；服务端 avatarSkinDress（cmd 7661）也不校验解锁。
-  //    所以只要 skin_id 非 0，进游戏「角色 → 装扮」里就能自由换 —— 4 套都能选。
-  //    工具**不需要**逐个写 4 套，写一套就够，剩下的交给游戏。
+  // 「一键全部解锁」= 给每个角色写上一套**和现在不一样**的装扮。
+  //  ★ 关键坑（2026-11-25 朋友报「皮肤完全没生效」）：
+  //    最初这里取的是 list[0]（id 末位 0 = 该角色的**原始装扮**）—— 那本来就是它
+  //    默认穿的那套，写进去外观毫无变化，看起来就是"完全没生效"。
+  //    而 119 套里有 42 个角色**只有一套**（就是原始装扮），对它们来说穿什么都一样。
+  //    所以现在：有多套的角色跳到**第 2 套**（肉眼可见），单套角色维持原样并如实说。
   if ($("eSkinAll")) $("eSkinAll").onclick = () => {
     const agents = G.data.agents || [];
-    let changed = 0, skipped = 0, multi = 0;
+    let changed = 0, skipped = 0, single = 0;
     for (const ag of agents) {
       const list = skinsOf(ag.id);
       if (!list.length) { skipped++; continue; }
-      if (list.length > 1) multi++;
-      const target = Number(list[0].id);   // 末位 0 = 该角色的原始装扮
-      if (Number(ag.skin || 0) === target) continue;
-      ag.skin = target;
+      if (list.length === 1) { single++; continue; }   // 只有原始装扮，换不换都一样
+      // 多套：优先挑 id 末位 1 的那套（= 第 2 套，肉眼可见的换装）。
+      //  ★ 不能写 `list.find(sk => sk.id !== 当前值)` —— 当前值是 0（还没设）时，
+      //    它会挑到 list[0]（末位 0 = 原始装扮），等于没换。必须显式排除末位 0。
+      const cur = Number(ag.skin || 0);
+      const nonDefault = list.filter(sk => Number(String(sk.id).slice(-1)) !== 0);
+      const target = nonDefault.find(sk => Number(sk.id) !== cur) || nonDefault[0] || list[0];
+      if (Number(ag.skin || 0) === Number(target.id)) continue;
+      ag.skin = Number(target.id);
       changed++;
     }
-    if (!changed) { log("所有角色都已经有装扮了，没有需要解锁的。"); return; }
+    if (!changed) { log("没有可换的装扮（多套角色都已经穿着非原始装扮了）。"); return; }
     G.data.changedIds = [...new Set([...(G.data.changedIds || []),
       ...agents.filter(x => x.skin).map(x => x.id)])];
     setDirty(true, { label: "一键解锁装扮" });
     renderAgents(); renderEditor();
-    log(`已给 ${changed} 个角色写上装扮`
-      + (skipped ? `，${skipped} 个角色模板里没有装扮（跳过）` : "")
-      + (multi ? `；其中 ${multi} 个角色有多套，进游戏里都能挑` : "")
-      + " —— 部署到本机后，进游戏「角色 → 装扮」自己选");
-    toast(`已解锁 ${changed} 个角色的装扮`);
+    log(`已给 ${changed} 个多套角色换上新装扮`
+      + (single ? `；另有 ${single} 个角色只有「原始装扮」一套（换了外观也不变，已跳过）` : "")
+      + (skipped ? `；${skipped} 个角色模板里没有装扮` : "")
+      + " —— 保存后进游戏「角色 → 装扮」可见");
+    toast(`已换 ${changed} 个角色的装扮`);
   };
 
   // 装扮改完直接落盘：复用工具栏「部署到本机存档」那套（含服务端在跑/被别处改过的确认）。
