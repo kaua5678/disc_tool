@@ -118,7 +118,7 @@ button:disabled{opacity:.5;cursor:not-allowed}
 .dress-pick{flex:1 1 320px;min-width:0}
 .dress-pick>label{margin:0 0 4px}
 .dress-pick>select{width:100%}
-.dress-act{flex:0 0 auto}
+.dress-act{display:flex;gap:6px;flex-wrap:wrap}
 .dress-act>button{width:auto;padding:5px 12px;white-space:nowrap}
 .sec-tools{margin-left:auto;min-width:0}
 .sec-tools .action-row{gap:6px}
@@ -1885,12 +1885,12 @@ function skinsOf(avatarId) {
     .sort((x, y) => Number(x.id) - Number(y.id));
 }
 
-/** 装扮在 UI 里的显示名。老端模板只有 {id, avatar_id}，**没有任何名字/预览图** ——
- *  名字游戏里有，工具里不编（编了反而误导）。这里只给「编号 + id」，
- *  编号 = 变体号 + 1（第 1 套 / 第 2 套…），跟 id 末位一一对应，方便穿着穿错了自己回来改。 */
+/** 装扮在 UI 里的显示名。老端模板只有 {id, avatar_id}，**没有名字/预览图** ——
+ *  名字游戏里有，工具里不重复。
+ *  id 末位 = 变体号：0 = 原始装扮（叫得直白点，比「装扮 1」易懂），1/2/3 = 装扮 2/3/4。 */
 function skinLabel(id) {
   const n = Number(String(id).slice(-1));
-  return `装扮 ${n + 1}`;
+  return n === 0 ? "原始装扮" : `装扮 ${n + 1}`;
 }
 function renderEditor() {
   updateGearStat();
@@ -2133,7 +2133,7 @@ function renderEditor() {
     <div class="sec" aria-labelledby="dress-title">
       <div class="sec-head">
         <h3 id="dress-title">装扮（皮肤）</h3>
-        <span class="sec-sub">给每个角色选穿哪套；进游戏还能再换，穿错了回来重选</span>
+        <span class="sec-sub">一键全部解锁 → 进游戏「角色 → 装扮」自己挑</span>
       </div>
       <div class="dress-row">
         <div class="dress-pick">
@@ -2141,11 +2141,12 @@ function renderEditor() {
           <select id="eSkin" title="这个角色当前穿哪一套。资源表里能查到几套就列几套，选完存档里就记这个 skin_id。"></select>
         </div>
         <div class="dress-act">
-          <button type="button" class="ghost" id="eSkinAll" title="把存档里所有角色都换成它自己的首套装扮（模板里没有皮肤的角色保持原样）。">全部换首套</button>
+          <button type="button" class="primary" id="eSkinAll" title="给存档里每个角色都换上装扮（有皮肤的用它的原始装扮，没有的跳过）。进游戏还能再换 —— 等于全部解锁。">一键全部解锁</button>
+          <button type="button" id="eSkinSave" title="把当前工作集写进本机 USD_<uid>.bin（和工具栏「部署到本机存档」同一个动作，改完装扮点这个最直接）。">保存到本机存档</button>
         </div>
       </div>
       <div class="hint" id="eSkinHint" style="margin:8px 0 0">
-        编号就是「第几套」（跟 id 末位一致）。名字游戏里有，这里不重复；多套角色穿错了进游戏再换、或回来重选。
+        点「一键全部解锁」会给每个角色都写上装扮（原始装扮 / 装扮 2 / 3 / 4），进游戏就能随便换 —— 服务端不校验解锁，写进去就等于都有。名字游戏里有，这里不重复。
       </div>
     </div>
     `}
@@ -2819,10 +2820,11 @@ function renderEditor() {
     log(`${a.name}：装扮 → ` + (a.skin ? `#${a.skin}（${skinLabel(a.skin)}）` : "未设置") + "（部署后生效）");
     toast(a.skin ? `已换 ${skinLabel(a.skin)}` : "已换回未设置");
   };
-  // 「全部换首套」：每个角色换成它自己的第一套。
-  //  ★ 多皮肤角色的约束：老端存档**每个角色只有一个 skin_id**（当前穿哪套），
-  //    所以不可能「同时解锁 4 套」—— 想让 4 套都能选，只能在游戏里逐个换（服务端不校验解锁，
-  //    换过的会记在当前值上）。这里做的是「每人先换上一套」，等于把装扮位都点亮。
+  // 「一键全部解锁」= 给每个角色写上装扮（用它自己的原始装扮）。
+  //  ★ 为什么这样就等于「全解锁」：老端存档每个角色只有**一个** skin_id（当前穿哪套），
+  //    没有「已解锁列表」；服务端 avatarSkinDress（cmd 7661）也不校验解锁。
+  //    所以只要 skin_id 非 0，进游戏「角色 → 装扮」里就能自由换 —— 4 套都能选。
+  //    工具**不需要**逐个写 4 套，写一套就够，剩下的交给游戏。
   if ($("eSkinAll")) $("eSkinAll").onclick = () => {
     const agents = G.data.agents || [];
     let changed = 0, skipped = 0, multi = 0;
@@ -2835,16 +2837,23 @@ function renderEditor() {
       ag.skin = target;
       changed++;
     }
-    if (!changed) { log("所有角色都已经穿着装扮了，没有需要改的。"); return; }
+    if (!changed) { log("所有角色都已经有装扮了，没有需要解锁的。"); return; }
     G.data.changedIds = [...new Set([...(G.data.changedIds || []),
       ...agents.filter(x => x.skin).map(x => x.id)])];
-    setDirty(true, { label: "一键换装扮" });
+    setDirty(true, { label: "一键解锁装扮" });
     renderAgents(); renderEditor();
-    log(`已给 ${changed} 个角色换上装扮`
+    log(`已给 ${changed} 个角色写上装扮`
       + (skipped ? `，${skipped} 个角色模板里没有装扮（跳过）` : "")
-      + (multi ? `；其中 ${multi} 个角色有多套，进游戏里还能再换` : "")
-      + " —— 部署到本机后生效");
-    toast(`已换 ${changed} 个角色的装扮`);
+      + (multi ? `；其中 ${multi} 个角色有多套，进游戏里都能挑` : "")
+      + " —— 部署到本机后，进游戏「角色 → 装扮」自己选");
+    toast(`已解锁 ${changed} 个角色的装扮`);
+  };
+
+  // 装扮改完直接落盘：复用工具栏「部署到本机存档」那套（含服务端在跑/被别处改过的确认）。
+  //  ★ 不新写一条写盘路径 —— 那样迟早和 deployToLocal 的闸门漂移。
+  if ($("eSkinSave")) $("eSkinSave").onclick = () => {
+    saveWorkNow();                 // 先确保草稿落地（localStorage），再写 bin
+    deployToLocal();               // 内部有 health / 存档目录 / 服务端在线 / mtime 四道检查
   };
   $("eSaveMeta").onclick = () => {
     a.level = +$("eLevelAgent").value;

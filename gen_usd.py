@@ -202,6 +202,7 @@ def encode_avatar_item(
     equipment_uids: list[int],
     skin_id: int = 0,
     awaken_level: int = AWAKEN_MAX,
+    form_id: int = 0,
 ) -> bytes:
     """awaken_level: 潜能激发层数 0..6（0=未激发）。
 
@@ -234,6 +235,7 @@ def encode_avatar_item(
     body += f_varint(14, awake_id)
     body += f_varint(15, awaken_level)    # awake_material_count = 已激发层数
     body += f_varint(16, 0)  # show_weapon
+    body += f_varint(17, form_id)  # form_id（多形态角色的当前形态；0 = 本体）
     return body
 
 

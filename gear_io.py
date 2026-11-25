@@ -241,6 +241,9 @@ def load_gear(player_uid: int = 666, raw: bytes | None = None) -> dict:
                 #   老端存档里**只有「当前穿的是哪套」这一个值**，没有「已解锁列表」——
                 #   服务端 avatarSkinDress 里那句 `// TODO: check if it's unlocked.`
                 #   就是没有解锁校验的意思。读出来是为了写回时别把它抹成 0。
+                # form_id（field 17）：多形态角色的当前形态，0 = 本体。跟皮肤一样，
+                # 不读出来的话重建时会被写成 0（雷米艾尔/星见雅这类多形态角色会跳回本体）。
+                "form": int(im.get(17, [(0, 0)])[0][1] or 0),
                 "skin": int(im.get(9, [(0, 0)])[0][1] or 0),
                 "weaponUid": int(wu),
                 "weapon": weapon,
@@ -349,6 +352,7 @@ def save_gear(player_uid: int, updates: list[dict]) -> dict:
         # 潜能激发：优先 awake_material_count(15)，回退 awake_id(14)——与 load_gear 一致
         awake = g(15, 0)
         skin = g(9, 0)   # 皮肤：存档里已有的就用原值（不能默认 0 把皮肤抹了）
+        form_id_v = g(17, 0)   # 多形态当前形态，原值带回
         if not isinstance(awake, int) or awake == 0:
             aid14 = g(14, 0)
             if isinstance(aid14, int) and aid14 and isinstance(aid, int):
@@ -385,6 +389,7 @@ def save_gear(player_uid: int, updates: list[dict]) -> dict:
             weapon_uid=wu,
             equipment_uids=eq,
             skin_id=skin,
+            form_id=form_id_v,
             awaken_level=awake,
         ))
 
@@ -780,6 +785,7 @@ def build_bin_from_gear(payload: dict) -> bytes:
             # ★ 皮肤原样写回（0 = 默认装扮）。不传的话 encode_avatar_item 默认 0，
             #   只要在工具里动过这个角色，游戏里的皮肤就被抹掉。
             skin_id=int(a.get("skin") or 0),
+            form_id=int(a.get("form") or 0),
         ))
 
     # 只有显式要求时才补齐资源表里缺的角色（生成满配用）

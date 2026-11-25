@@ -163,6 +163,40 @@ def main() -> int:
     ok("★ 选非首套装扮不会被悄悄改回首套",
        next(int(x.get("skin") or 0) for x in back5["agents"] if int(x["id"]) == av3) == multi[av3][-1])
 
+    # ---- 3c) form_id（field 17）也要保真（多形态角色） ----
+    from gen_usd import f_varint as _fv, f_msg as _fm, tag as _tag, enc_varint as _ev, parse_message as _pm
+    def _set_field(raw, field, value):
+        msg = _pm(raw)
+        bodies = []
+        for _w, item in _pm(msg[2][0][1])[1]:
+            im = _pm(item)
+            new = bytearray()
+            for f2 in sorted(im):
+                for wire, v in im[f2]:
+                    if f2 == field:
+                        new += _fv(field, value)
+                    else:
+                        new += _tag(f2, wire) + (_ev(v) if wire == 0 else _ev(len(v)) + v)
+            bodies.append(bytes(new))
+        ordered = [_fm(1, msg[1][0][1]),
+                   _fm(2, b"".join(_fm(1, b) for b in bodies))]
+        for f3 in (3, 4, 5, 6, 8, 9, 10):
+            if f3 in msg:
+                for wire, v in msg[f3]:
+                    ordered.append(_tag(f3, wire) + (_ev(v) if wire == 0 else _ev(len(v)) + v))
+        return b"".join(ordered)
+
+    # 造一份 form_id=1582 的档，走一遍改角色流程，确认 form 不丢
+    patched_form = _set_field(base, 17, 1582)
+    gf = gear_io.load_gear(raw=patched_form)
+    ok("load_gear 读得到 form（field 17）", int(gf["agents"][0].get("form") or 0) == 1582,
+       str(gf["agents"][0].get("form")))
+    gf["changedIds"] = [gf["agents"][0]["id"]]
+    out_f = gear_io.build_bin_from_gear(gf)
+    fm0 = _pm(_pm(_pm(out_f)[2][0][1])[1][0][1])
+    ok("★ 改过角色之后 form_id 仍然在（不会被抹成 0）",
+       fm0.get(17, [(0, 0)])[0][1] == 1582, str(fm0.get(17)))
+
     # ---- 4) 写盘不破坏其它数据 ----
     ok("角色数不变", len(g3["agents"]) == len(g0["agents"]))
     ok("武器数不变", len(g3["weapons"]) == len(g0["weapons"]))

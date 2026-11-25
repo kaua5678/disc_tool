@@ -1064,8 +1064,8 @@ ok("Esc 关闭面板", !$("#helpPop").classList.contains("show"));
   const skinSel = $("#eSkin");
   ok("角色属性里有皮肤下拉", !!skinSel && !skinSel.disabled);
   const skinOpts = [...skinSel.options].map(o => o.textContent);
-  ok("皮肤下拉是「装扮 N + id」，编号从 1 开始",
-     /^装扮 1/.test(skinOpts[0]) && /装扮 2/.test(skinOpts[1]) && skinOpts.every(t => /#\d+/.test(t)),
+  ok("皮肤下拉是「原始装扮 + 装扮 N + id」",
+     /^原始装扮/.test(skinOpts[0]) && /装扮 2/.test(skinOpts[1]) && skinOpts.every(t => /#\d+/.test(t)),
      skinOpts.join(" | ").slice(0, 90));
   ok("皮肤下拉的 value 是模板 id", skinSel.options[0].value === "3116310", skinSel.options[0].value);
 
@@ -1108,12 +1108,12 @@ ok("Esc 关闭面板", !$("#helpPop").classList.contains("show"));
        const sel = $("#eSkin");
        return !!sel && sel.options.length === 2;
      })());
-  ok("装扮下拉编号连续（装扮 1 / 装扮 2）",
+  ok("装扮下拉命名一致（原始装扮 / 装扮 2）",
      (() => {
        const sel = $("#eSkin");
        if (!sel) return false;
        const t = [...sel.options].map(o => o.textContent);
-       return /^装扮 1/.test(t[0]) && /^装扮 2/.test(t[1]);
+       return /^原始装扮/.test(t[0]) && /^装扮 2/.test(t[1]);
      })(),
      $("#eSkin") ? [...$("#eSkin").options].map(o => o.textContent).join(" | ") : "无下拉");
   ok("★ 一键换肤让一批角色穿上皮肤", withSkin.length >= 2 && after === 0,
@@ -1128,6 +1128,12 @@ ok("Esc 关闭面板", !$("#helpPop").classList.contains("show"));
      `changedIds=${GG().data.changedIds.length}`);
   ok("一键换装扮写进日志", /装扮/.test($("#log").textContent),
      ($("#log").textContent || "").slice(-60));
+  ok("★ 装扮区有「一键全部解锁」按钮",
+     !!$("#eSkinAll") && /解锁/.test($("#eSkinAll").textContent),
+     $("#eSkinAll") ? $("#eSkinAll").textContent : "无");
+  ok("★ 装扮区有「保存到本机存档」按钮（改完直接落盘）",
+     !!$("#eSkinSave") && /保存/.test($("#eSkinSave").textContent),
+     $("#eSkinSave") ? $("#eSkinSave").textContent : "无");
 }
 
 // --- 编辑器工作台化（2026-11-23 用户：「应该把武器和人放一起，而不是先盘子再武器」）---
