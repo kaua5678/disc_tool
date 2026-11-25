@@ -196,6 +196,17 @@ def _build_from_zon(root: Path) -> dict:
     azon = (root / "AvatarSpecialAwakenTemplateTb.zon").read_text(encoding="utf-8", errors="replace")
     awaken_ids = sorted({int(m.group(1)) for m in re.finditer(r"\.avatar_id\s*=\s*(\d+)", azon)})
 
+    # 皮肤：AvatarSkinBaseTemplateTb.zon —— {皮肤id, avatar_id}。
+    #   老端存档里只有「当前穿哪套」（AvatarItemSave.skin_id / field 9），没有已解锁列表；
+    #   服务端 avatarSkinDress 也没有解锁校验（源码里就一句 TODO），所以这里只是「可选集合」。
+    skzon = root / "AvatarSkinBaseTemplateTb.zon"
+    skins: list[dict] = []
+    if skzon.is_file():
+        stxt = skzon.read_text(encoding="utf-8", errors="replace")
+        for m in re.finditer(r"\.id\s*=\s*(\d+)\s*,\s*\.avatar_id\s*=\s*(\d+)", stxt):
+            skins.append({"id": int(m.group(1)), "avatarId": int(m.group(2))})
+        skins.sort(key=lambda s: (s["avatarId"], s["id"]))
+
     # 邦布中文名：模板里的 id 全量 + 已知中文名（未知的留空，UI 回退成 #id）
     bzon = root / "BuddyBaseTemplateTb.zon"
     buddy_ids: list[int] = []
@@ -204,7 +215,8 @@ def _build_from_zon(root: Path) -> dict:
         buddy_ids = sorted({int(m.group(1)) for m in re.finditer(r"\.id\s*=\s*(\d+)", btxt)})
 
     return {"agents": agents, "suitIds": suit_ids, "itemIds": item_ids,
-            "weapons": weapons, "awakenIds": awaken_ids, "buddyIds": buddy_ids}
+            "weapons": weapons, "awakenIds": awaken_ids, "buddyIds": buddy_ids,
+            "skins": skins}
 
 
 def _build_from_tb(root: Path) -> dict:
@@ -234,7 +246,9 @@ def _build_from_tb(root: Path) -> dict:
     # 但**中文名表照样要留着**——data.json 是两代共用的；邦布 id 由 buddy_ids 决定，
     # 新端读不到模板就给空（前端会回退成 #id）。
     return {"agents": agents, "suitIds": suit_ids, "itemIds": item_ids,
-            "weapons": weapons, "awakenIds": awaken_ids, "buddyIds": []}
+            "weapons": weapons, "awakenIds": awaken_ids, "buddyIds": [],
+            # 新端（remielle2）存档结构里没有 skin 字段，这里恒为空，不影响老端
+            "skins": []}
 
 
 def build_data(assets: Path, out_path: Path, version: str | None = None) -> dict:
@@ -295,6 +309,7 @@ def build_data(assets: Path, out_path: Path, version: str | None = None) -> dict
         })
     suits.sort(key=lambda s: s["id"])
 
+    skin_rows = raw.get("skins") or []
     buddy_ids = raw["buddyIds"]
     buddy_names: dict[str, str] = {}
     if buddy_ids:
@@ -333,6 +348,9 @@ def build_data(assets: Path, out_path: Path, version: str | None = None) -> dict
         # 邦布：模板 id → 中文名（nanoka/gachabase 抓；模板里有但两边都没名字的保持空）
         # 为什么要进 data.json：editor 的邦布下拉以前只显示 "#54023"，认不出是哪个。
         "buddies": {k: buddy_names[k] for k in sorted(buddy_names, key=int)},
+        # 皮肤：{皮肤 id, 所属角色}。老端存档只有一个「当前穿哪套」，没有解锁列表；
+        # 服务端 avatarSkinDress 也没有解锁校验（源码里就一句 TODO），所以这里只是可选集合。
+        "skins": skin_rows,
     }
     Path(out_path).write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
     print("edition:", "remielle2(TemplateTb)" if new_edition else "legacy(filecfg)")

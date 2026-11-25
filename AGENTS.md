@@ -43,19 +43,18 @@
   `server_new_test.py`(25，真 HTTP 全链路) + 旧端全套（smoke 351 / locate 28 / paths 41 /
   bin_roundtrip 16 / stat_labels 43 / element 21 / weapon_id 17 / hadal 20 / patch 61 / …）。
 
-## ★ 编辑器布局固定为「角色 · 音擎 → 驱动盘 → 邦布」（2026-11-23 用户要求）
+## ★ 编辑器布局（2026-11-23 用户要求，改 UI 前先读）
 
-用户原话：「我朋友说应该把武器和人放一起，而不是现在反人类的先盘子再武器。这 ui 你看可以工作台化一点，实用主义」
+用户原话：「把武器和人放一起，而不是现在反人类的先盘子再武器，工作台化一点，实用主义」
+「这种算装扮，别和战斗 ui 混一起，放在下面都行」
 
-- `renderEditor()` 的 `editBody` **第一块必须是 `section.sec.bench`**：`.bench-strip`（角色属性压成一行）
-  + `.bench-weapon`（`#eWeaponCur` + **一行** `.wbar`：选音擎下拉 / 佩戴 / 卸下 / 删除 / 等级 / 精炼 / 星级 / 应用修改）。
-  低频的「添加音擎 · 背包清理」折进 `<details class="fold" id="weaponFold">`，展开态存 `G._wFoldOpen`。
-- 驱动盘整块在它**下面**：`.slots` → `.dropzone` → `#eWeaponEcho`（回显角色+音擎）→ `.disc-workspace`；
-  批量配盘四个按钮收进 `.sec-head > .sec-tools`。
-- **音擎永远在驱动盘之前**；只包容器、**别动任何控件 id 和绑定**；别改回 `.wrow`+`.ctl-line` 一行一控件的写法。
-- 改这块模板串别按行号批量切（嵌套 `<div class="subsec">`），改完跑 tag 平衡检查。
-- 回归：`node smoke_test.mjs`（现 351 条，含 9 条工作台化断言）+ `python check_ui.py`（missing ids 必须为空）。
-- 详细设计与踩坑见 `docs/devlog/2026-11-23.md`。
+`editBody` 顺序固定：**① 角色·音擎工作台**（`.bench-strip` 一行属性 + `.bench-weapon` 一行 `.wbar`
+音擎工具条；添加音擎/清理折进 `<details id="weaponFold">`）→ **② 驱动盘**（批量按钮进 `.sec-tools`）→
+**③ 装扮（皮肤）独立一块**（`#dress-title`，别塞回属性条）→ ④ 邦布（仅旧端）。新端缺的东西换整块说明。
+**皮肤事实**：存档只有 `AvatarItemSave.skin_id`（field 9，当前穿哪套），无解锁列表；服务端不校验；
+资源表只有 `{id, avatar_id}`，**id 末位 = 变体号**。细节见 `docs/devlog/2026-11-23.md`。
+
+**回归**：`smoke_test.mjs`(368) · `skin_test.py`(22) · `update_chain_test.py`(28) · `bin_roundtrip`(16) · `check_ui.py`。
 
 ## 项目是什么
 

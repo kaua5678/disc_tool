@@ -237,6 +237,11 @@ def load_gear(player_uid: int = 666, raw: bytes | None = None) -> dict:
                 # 潜能激发层数 0..6
                 "awaken": max(0, min(6, awake)),
                 "skills": unpack_u32_list(im.get(8, [])),
+                # ★ 皮肤：AvatarItemSave.skin_id = field 9（0 = 用默认装扮）。
+                #   老端存档里**只有「当前穿的是哪套」这一个值**，没有「已解锁列表」——
+                #   服务端 avatarSkinDress 里那句 `// TODO: check if it's unlocked.`
+                #   就是没有解锁校验的意思。读出来是为了写回时别把它抹成 0。
+                "skin": int(im.get(9, [(0, 0)])[0][1] or 0),
                 "weaponUid": int(wu),
                 "weapon": weapon,
                 "discs": worn,
@@ -343,6 +348,7 @@ def save_gear(player_uid: int, updates: list[dict]) -> dict:
         talents = g(5, 6)
         # 潜能激发：优先 awake_material_count(15)，回退 awake_id(14)——与 load_gear 一致
         awake = g(15, 0)
+        skin = g(9, 0)   # 皮肤：存档里已有的就用原值（不能默认 0 把皮肤抹了）
         if not isinstance(awake, int) or awake == 0:
             aid14 = g(14, 0)
             if isinstance(aid14, int) and aid14 and isinstance(aid, int):
@@ -368,6 +374,8 @@ def save_gear(player_uid: int, updates: list[dict]) -> dict:
                     skills.append(12)
             if up.get("awaken") is not None:
                 awake = max(0, min(AWAKEN_MAX, int(up["awaken"])))
+            if up.get("skin") is not None:
+                skin = max(0, int(up["skin"]))
         avatar_bodies.append(encode_avatar_item(
             avatar_id=aid,
             level=level,
@@ -376,7 +384,7 @@ def save_gear(player_uid: int, updates: list[dict]) -> dict:
             skill_levels=skills,
             weapon_uid=wu,
             equipment_uids=eq,
-            skin_id=g(9, 0),
+            skin_id=skin,
             awaken_level=awake,
         ))
 
@@ -549,6 +557,9 @@ def import_json(payload: dict, player_uid: int | None = None) -> dict:
             weapon_uid=int(a.get("weaponUid") or weapon_uid_for(aid)),
             equipment_uids=avatar_eq[aid],
             awaken_level=awaken_for(aid, a.get("awaken")),
+            # ★ 皮肤原样写回（0 = 默认装扮）。以前这里没传，encode_avatar_item 的
+            #   skin_id 默认 0 → 只要在工具里动过这个角色，游戏里的皮肤就被抹掉。
+            skin_id=int(a.get("skin") or 0),
         ))
 
     all_agents = load_agents(Path(DEFAULT_AVATARS))
@@ -766,6 +777,9 @@ def build_bin_from_gear(payload: dict) -> bytes:
             weapon_uid=int(a.get("weaponUid") or weapon_uid_for(aid)),
             equipment_uids=avatar_eq[aid],
             awaken_level=awaken_for(aid, a.get("awaken")),
+            # ★ 皮肤原样写回（0 = 默认装扮）。不传的话 encode_avatar_item 默认 0，
+            #   只要在工具里动过这个角色，游戏里的皮肤就被抹掉。
+            skin_id=int(a.get("skin") or 0),
         ))
 
     # 只有显式要求时才补齐资源表里缺的角色（生成满配用）

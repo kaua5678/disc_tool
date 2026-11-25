@@ -1046,6 +1046,90 @@ ok("Esc 关闭面板", !$("#helpPop").classList.contains("show"));
 }
 
 
+
+// --- 皮肤 / 一键解锁（2026-11-23 用户：「一键解锁所有皮肤」）---
+// 老端存档里只有一个 per-角色 的 skin_id（AvatarItemSave field 9），没有「已解锁列表」；
+// 服务端 avatarSkinDress 也不校验解锁（源码里就一句 TODO）。所以「解锁」= 给角色穿上。
+{
+  const dataNow = JSON.parse(dataJson);
+  ok("data.json 带皮肤表（AvatarSkinBaseTemplateTb）", Array.isArray(dataNow.skins) && dataNow.skins.length > 100,
+     `${(dataNow.skins || []).length} 条`);
+  const s1641 = (dataNow.skins || []).filter(s => s.avatarId === 1641);
+  ok("多套装角色 1641 有 3 套皮肤", s1641.length === 3, s1641.map(s => s.id).join(","));
+
+  GG().selected = 1631; GG().slot = 0;
+  GG().data.agents.find(a => a.id === 1631).skin = 0;
+  w.renderAgents(); w.renderEditor();
+  await sleep(40);
+  const skinSel = $("#eSkin");
+  ok("角色属性里有皮肤下拉", !!skinSel && !skinSel.disabled);
+  const skinOpts = [...skinSel.options].map(o => o.textContent);
+  ok("皮肤下拉里是「原始装扮 + 装扮 N」，不是光秃秃的 id",
+     /原始装扮/.test(skinOpts[0]) && skinOpts.every(t => !/^\d+$/.test(t.trim())),
+     skinOpts.join(" | ").slice(0, 90));
+  ok("皮肤下拉的 value 是模板 id", skinSel.options[0].value === "3116310", skinSel.options[0].value);
+
+  skinSel.value = "3116311";
+  skinSel.dispatchEvent(new w.Event("change", { bubbles: true }));
+  await sleep(30);
+  const agSkin = GG().data.agents.find(a => a.id === 1631);
+  ok("换皮肤写到角色上（skin=3116311）", agSkin.skin === 3116311, String(agSkin.skin));
+  ok("换皮肤会进 changedIds（否则写盘走原档字节）",
+     (GG().data.changedIds || []).includes(1631), JSON.stringify(GG().data.changedIds));
+
+  agSkin.skin = 3999999;
+  w.renderEditor();
+  await sleep(40);
+  const cur = $("#eSkin").selectedOptions[0];
+  ok("存档里的怪 skin_id 保留成「当前·资源表里没有」选项", /资源表里没有/.test(cur.textContent), cur.textContent);
+
+  agSkin.skin = 0;
+  GG().data.changedIds = [];
+  w.renderEditor();
+  await sleep(30);
+  const before = GG().data.agents.filter(a => Number(a.skin || 0) === 0).length;
+  $("#eSkinAll").click();
+  await sleep(80);
+  const after = GG().data.agents.filter(a => Number(a.skin || 0) === 0).length;
+  const withSkin = GG().data.agents.filter(a => Number(a.skin || 0) > 0);
+  ok("★ 装扮区独立成块，排在驱动盘之后、邦布之前（不和战斗数值混在一起）",
+     (() => {
+       const d = $("#dress-title"), disc = $("#disc-title"), buddy = [...$("#editBody").querySelectorAll("h3")].find(h => /邦布/.test(h.textContent));
+       if (!d || !disc) return false;
+       const afterDisc = !!(disc.compareDocumentPosition(d) & 4);
+       const beforeBuddy = buddy ? !!(d.compareDocumentPosition(buddy) & 4) : true;
+       return afterDisc && beforeBuddy;
+     })());
+  ok("★ 角色属性条里不再有皮肤下拉（已挪走）",
+     !$(".bench-strip #eSkin"), "bench-strip 里还有 #eSkin");
+  ok("多套装角色 1631 的下拉列出全部 2 套",
+     (() => {
+       GG().selected = 1631; GG().slot = 0; w.renderAgents(); w.renderEditor();
+       const sel = $("#eSkin");
+       return !!sel && sel.options.length === 2;
+     })());
+  ok("装扮下拉按变体号命名（原始装扮 / 装扮 2）",
+     (() => {
+       const sel = $("#eSkin");
+       if (!sel) return false;
+       const t = [...sel.options].map(o => o.textContent);
+       return /原始装扮/.test(t[0]) && /装扮 2/.test(t[1]);
+     })(),
+     $("#eSkin") ? [...$("#eSkin").options].map(o => o.textContent).join(" | ") : "无下拉");
+  ok("★ 一键换肤让一批角色穿上皮肤", withSkin.length >= 2 && after === 0,
+     `${withSkin.length} 个角色有皮肤（原来 ${before} 个没有 -> 现在 ${after} 个没有）`);
+  ok("★ 换上的都是该角色自己的皮肤（不会串角色）",
+     withSkin.every(a => (dataNow.skins || []).some(s => s.id === a.skin && s.avatarId === a.id)),
+     withSkin.slice(0, 3).map(a => `${a.id}:${a.skin}`).join(" "));
+  ok("没有任何皮肤的角色保持 0（不硬塞）",
+     GG().data.agents.filter(a => !(dataNow.skins || []).some(s => s.avatarId === a.id))
+       .every(a => Number(a.skin || 0) === 0));
+  ok("改过的角色都进了 changedIds", GG().data.changedIds.length >= withSkin.length,
+     `changedIds=${GG().data.changedIds.length}`);
+  ok("一键换装扮写进日志", /装扮/.test($("#log").textContent),
+     ($("#log").textContent || "").slice(-60));
+}
+
 // --- 编辑器工作台化（2026-11-23 用户：「应该把武器和人放一起，而不是先盘子再武器」）---
 // 结构约定：editBody 第一块必须是「角色 · 音擎」工作台（角色属性条 + 音擎区），
 // 驱动盘整块排在它下面；批量配盘按钮收进驱动盘标题栏；添加音擎/背包清理折进 <details>。
@@ -1622,11 +1706,11 @@ ok("Esc 关闭面板", !$("#helpPop").classList.contains("show"));
   w.fetch = realFetchUPD;
 }
 
-// --- 新角色 / 新邦布录入（2026-10-31 起；2026-11-07 跟到 3.4.3）---
+// --- 新角色 / 新邦布录入（2026-10-31 起；2026-11-07 跟到 3.4.3，2026-11-23 重生成到 3.4.5）---
 // 用户要求「最新邦布和最新角色 kafka 录入」。断言数据真的进表了、UI 认得出来。
 {
   const dataNow = JSON.parse(dataJson);
-  ok("data.json 版本跟到 3.4.3", dataNow.version === "CNBetaWin3.4.3", dataNow.version);
+  ok("data.json 版本跟到 3.4.5", dataNow.version === "CNBetaWin3.4.5", dataNow.version);
   const k = (dataNow.agents || []).find((a) => a.id === 1651);
   ok("新角色 kafka(1651) 进了 data.json", !!k && k.name === "kafka", JSON.stringify(k));
   ok("角色总数 65", (dataNow.agents || []).length === 65, String((dataNow.agents || []).length));

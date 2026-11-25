@@ -111,6 +111,15 @@ button:disabled{opacity:.5;cursor:not-allowed}
 .fold[open]>summary{margin-bottom:8px}
 .fold .subsec:first-of-type{margin-top:0;padding-top:0;border-top:none}
 /* 驱动盘区标题栏右侧放批量按钮：原来单独一截「批量配盘」占了一整行 */
+/* ===== 装扮（皮肤）区 ===== */
+/* 放在驱动盘下面、邦布上面：装扮不是战斗数值，不该和等级/命座/潜能挤在一行。 */
+#dress-title{color:var(--acc2)}
+.dress-row{display:flex;align-items:flex-end;gap:8px;flex-wrap:wrap}
+.dress-pick{flex:1 1 320px;min-width:0}
+.dress-pick>label{margin:0 0 4px}
+.dress-pick>select{width:100%}
+.dress-act{flex:0 0 auto}
+.dress-act>button{width:auto;padding:5px 12px;white-space:nowrap}
 .sec-tools{margin-left:auto;min-width:0}
 .sec-tools .action-row{gap:6px}
 .sec-tools .action-row>button{width:auto;padding:4px 10px;font-size:12px}
@@ -1866,6 +1875,23 @@ function weaponCleanupInfo() {
   return { bad, dups, dangling, wearers };
 }
 
+/** 这个角色可选的皮肤（没有皮肤的返回空数组）。数据来自 data.json 的 skins 表。 */
+function skinsOf(avatarId) {
+  // 按 id 升序：末位就是变体号（0 = 该角色的原始装扮，1/2/3 = 第 2/3/4 套），
+  // 所以排好序之后「第 i 项」和「末位 i」是一一对应的。
+  return (S.skins || [])
+    .filter(s => Number(s.avatarId) === Number(avatarId))
+    .slice()
+    .sort((x, y) => Number(x.id) - Number(y.id));
+}
+
+/** 装扮在 UI 里的显示名。老端模板只有 {id, avatar_id} 两个字段，**没有任何名字/预览图**，
+ *  所以这里只按变体号叫「装扮 2 / 3 / 4」，不编造官方名（编了反而误导）。
+ *  变体号 = id 末位：0 = 原始装扮，1/2/3 = 第 2/3/4 套。 */
+function skinLabel(id) {
+  const n = Number(String(id).slice(-1));
+  return n === 0 ? "原始装扮" : `装扮 ${n + 1}`;
+}
 function renderEditor() {
   updateGearStat();
   const a = G.selected != null ? agentOf(G.selected) : null;
@@ -2095,6 +2121,35 @@ function renderEditor() {
         </aside>
       </div>
     </section>
+
+    ${isNewSave() ? `
+    <div class="sec" aria-labelledby="dress-title">
+      <div class="sec-head"><h3 id="dress-title">装扮（皮肤）</h3></div>
+      <div class="hint" style="color:var(--warn);line-height:1.7">
+        当前连的是<b>新端</b>（remielle2）：它的存档结构里<b>没有 skin 字段</b>（只有 bits / id / weapon_uid / dressed），
+        所以这里没有可改的东西。要改装扮请连旧端（remielle-legacy）。
+      </div>
+    </div>` : `
+    <div class="sec" aria-labelledby="dress-title">
+      <div class="sec-head">
+        <h3 id="dress-title">装扮（皮肤）</h3>
+        <span class="sec-sub">老端存档只记「每个角色当前穿着哪一套」；服务端换装不校验解锁</span>
+      </div>
+      <div class="dress-row">
+        <div class="dress-pick">
+          <label for="eSkin">当前角色的装扮</label>
+          <select id="eSkin" title="这个角色当前穿哪一套。资源表里能查到几套就列几套，选完存档里就记这个 skin_id。"></select>
+        </div>
+        <div class="dress-act">
+          <button type="button" class="ghost" id="eSkinAll" title="把存档里所有角色都换成它自己的首套装扮（模板里没有皮肤的角色保持原样）。">全部换首套</button>
+        </div>
+      </div>
+      <div class="hint" id="eSkinHint" style="margin:8px 0 0">
+        这是「装扮」，不是战斗数值 —— 老端没有单独的解锁列表，选上就等于解锁（服务端那边也只有一句 TODO 没做校验）。
+      </div>
+    </div>
+    `}
+
 
     <div class="sec">
       <div class="sec-head">
@@ -2721,6 +2776,77 @@ function renderEditor() {
   $("eLevelAgent").onchange = () => { a.level = +$("eLevelAgent").value; setDirty(true, { agentId: a.id, label: "改等级" }); };
   $("eTalents").onchange = () => { a.talents = +$("eTalents").value; setDirty(true, { agentId: a.id, label: "改命座" }); };
   $("eAwaken").onchange = () => { a.awaken = +$("eAwaken").value; setDirty(true, { agentId: a.id, label: "改潜能激发" }); };
+  // --- 皮肤（装扮）--------------------------------------------------------
+  //  ★ 老端存档里只有一个 per-角色 的 skin_id（AvatarItemSave field 9），
+  //    没有「已解锁皮肤列表」；服务端 avatarSkinDress 也不校验解锁（源码就一句 TODO）。
+  //    所以「解锁全部皮肤」= 把每个角色都换成它有皮肤里的某一套，客户端就都能看到。
+  function fillSkinSel() {
+    const el = $("eSkin");
+    const hint = $("eSkinHint");
+    if (!el) return;                       // 新端：整块装扮区换成说明了
+    const list = skinsOf(a.id);
+    const cur = Number(a.skin || 0);
+    if (!list.length) {
+      // 这个角色模板里没有任何装扮：禁用下拉并说明，别让人以为坏了
+      el.innerHTML = `<option value="0">原始装扮</option>`;
+      el.disabled = true;
+      el.title = "资源表里没有这个角色的装扮（AvatarSkinBaseTemplateTb 里没有它的条目）";
+      if (hint) hint.textContent = `${AGENT_CN[a.name] || a.name}：资源表里没有这个角色的装扮条目。`;
+      return;
+    }
+    el.disabled = false;
+    el.title = `这个角色有 ${list.length} 套装扮可选`;
+    el.innerHTML = list.map(sk =>
+      `<option value="${sk.id}" ${Number(sk.id) === cur ? "selected" : ""}>`
+      + `${skinLabel(sk.id)} · #${sk.id}</option>`).join("");
+    // 存档里的 skin_id 不在模板里（资源表旧了 / 手改过）：补一个选项保留它，别静默改成第一项
+    if (cur && !list.some(sk => Number(sk.id) === cur)) {
+      el.insertAdjacentHTML("afterbegin",
+        `<option value="${cur}" selected>装扮 #${cur}（当前·资源表里没有）</option>`);
+    }
+    el.value = String(cur);
+    if (hint) {
+      const extra = list.length > 1
+        ? `（这个角色有 ${list.length} 套；存档每人只记当前穿的那套，换哪套都行）`
+        : "（这个角色只有一套）";
+      hint.textContent = "装扮不是战斗数值：老端没有解锁列表，选上就等于解锁" + extra + "。";
+    }
+  }
+  fillSkinSel();
+  // ★ 新端（remielle2）没有 skin 字段，装扮区整块换成说明 → 这两个控件不存在
+  if ($("eSkin")) $("eSkin").onchange = () => {
+    a.skin = Number($("eSkin").value) || 0;
+    setDirty(true, { agentId: a.id, label: "换皮肤" });
+    log(`${a.name}：装扮 → ${a.skin ? "#" + a.skin : "默认装扮"}（部署后生效）`);
+    toast(a.skin ? `已换装扮 #${a.skin}` : "已换回默认装扮");
+  };
+  // 「全部换首套」：每个角色换成它自己的第一套。
+  //  ★ 多皮肤角色的约束：老端存档**每个角色只有一个 skin_id**（当前穿哪套），
+  //    所以不可能「同时解锁 4 套」—— 想让 4 套都能选，只能在游戏里逐个换（服务端不校验解锁，
+  //    换过的会记在当前值上）。这里做的是「每人先换上一套」，等于把装扮位都点亮。
+  if ($("eSkinAll")) $("eSkinAll").onclick = () => {
+    const agents = G.data.agents || [];
+    let changed = 0, skipped = 0, multi = 0;
+    for (const ag of agents) {
+      const list = skinsOf(ag.id);
+      if (!list.length) { skipped++; continue; }
+      if (list.length > 1) multi++;
+      const target = Number(list[0].id);   // 末位 0 = 该角色的原始装扮
+      if (Number(ag.skin || 0) === target) continue;
+      ag.skin = target;
+      changed++;
+    }
+    if (!changed) { log("所有角色都已经穿着装扮了，没有需要改的。"); return; }
+    G.data.changedIds = [...new Set([...(G.data.changedIds || []),
+      ...agents.filter(x => x.skin).map(x => x.id)])];
+    setDirty(true, { label: "一键换装扮" });
+    renderAgents(); renderEditor();
+    log(`已给 ${changed} 个角色换上装扮`
+      + (skipped ? `，${skipped} 个角色模板里没有装扮（跳过）` : "")
+      + (multi ? `；其中 ${multi} 个角色有多套，想让它们都「可选」得在游戏里逐个换（存档每人只存当前一套）` : "")
+      + " —— 部署到本机后生效");
+    toast(`已换 ${changed} 个角色的装扮`);
+  };
   $("eSaveMeta").onclick = () => {
     a.level = +$("eLevelAgent").value;
     a.talents = +$("eTalents").value;
@@ -4015,6 +4141,7 @@ async function loadData() {
     S.stats = d.stats || [];
     S.templateWeapons = d.weapons || [];
     S.buddyNames = d.buddies || {};   // 邦布 id → 中文名（data.json 的 buddies）
+    S.skins = d.skins || [];        // 皮肤表：{id, avatarId}（老端才有）
     S.dataVersion = d.version || "";
     await loadSuitEffects();
     await loadWeaponNames();
