@@ -1885,12 +1885,12 @@ function skinsOf(avatarId) {
     .sort((x, y) => Number(x.id) - Number(y.id));
 }
 
-/** 装扮在 UI 里的显示名。老端模板只有 {id, avatar_id} 两个字段，**没有任何名字/预览图**，
- *  所以这里只按变体号叫「装扮 2 / 3 / 4」，不编造官方名（编了反而误导）。
- *  变体号 = id 末位：0 = 原始装扮，1/2/3 = 第 2/3/4 套。 */
+/** 装扮在 UI 里的显示名。老端模板只有 {id, avatar_id}，**没有任何名字/预览图** ——
+ *  名字游戏里有，工具里不编（编了反而误导）。这里只给「编号 + id」，
+ *  编号 = 变体号 + 1（第 1 套 / 第 2 套…），跟 id 末位一一对应，方便穿着穿错了自己回来改。 */
 function skinLabel(id) {
   const n = Number(String(id).slice(-1));
-  return n === 0 ? "原始装扮" : `装扮 ${n + 1}`;
+  return `装扮 ${n + 1}`;
 }
 function renderEditor() {
   updateGearStat();
@@ -2133,7 +2133,7 @@ function renderEditor() {
     <div class="sec" aria-labelledby="dress-title">
       <div class="sec-head">
         <h3 id="dress-title">装扮（皮肤）</h3>
-        <span class="sec-sub">老端存档只记「每个角色当前穿着哪一套」；服务端换装不校验解锁</span>
+        <span class="sec-sub">给每个角色选穿哪套；进游戏还能再换，穿错了回来重选</span>
       </div>
       <div class="dress-row">
         <div class="dress-pick">
@@ -2145,7 +2145,7 @@ function renderEditor() {
         </div>
       </div>
       <div class="hint" id="eSkinHint" style="margin:8px 0 0">
-        这是「装扮」，不是战斗数值 —— 老端没有单独的解锁列表，选上就等于解锁（服务端那边也只有一句 TODO 没做校验）。
+        编号就是「第几套」（跟 id 末位一致）。名字游戏里有，这里不重复；多套角色穿错了进游戏再换、或回来重选。
       </div>
     </div>
     `}
@@ -2787,29 +2787,28 @@ function renderEditor() {
     const list = skinsOf(a.id);
     const cur = Number(a.skin || 0);
     if (!list.length) {
-      // 这个角色模板里没有任何装扮：禁用下拉并说明，别让人以为坏了
-      el.innerHTML = `<option value="0">原始装扮</option>`;
+      el.innerHTML = `<option value="0">装扮 1</option>`;
       el.disabled = true;
       el.title = "资源表里没有这个角色的装扮（AvatarSkinBaseTemplateTb 里没有它的条目）";
       if (hint) hint.textContent = `${AGENT_CN[a.name] || a.name}：资源表里没有这个角色的装扮条目。`;
       return;
     }
     el.disabled = false;
-    el.title = `这个角色有 ${list.length} 套装扮可选`;
+    el.title = `这个角色有 ${list.length} 套装扮`;
+    // 编号 + id 一起给：编号认「第几套」，id 方便对存档/对截图
     el.innerHTML = list.map(sk =>
       `<option value="${sk.id}" ${Number(sk.id) === cur ? "selected" : ""}>`
       + `${skinLabel(sk.id)} · #${sk.id}</option>`).join("");
     // 存档里的 skin_id 不在模板里（资源表旧了 / 手改过）：补一个选项保留它，别静默改成第一项
     if (cur && !list.some(sk => Number(sk.id) === cur)) {
       el.insertAdjacentHTML("afterbegin",
-        `<option value="${cur}" selected>装扮 #${cur}（当前·资源表里没有）</option>`);
+        `<option value="${cur}" selected>未知编号 · #${cur}（资源表里没有）</option>`);
     }
     el.value = String(cur);
     if (hint) {
-      const extra = list.length > 1
-        ? `（这个角色有 ${list.length} 套；存档每人只记当前穿的那套，换哪套都行）`
-        : "（这个角色只有一套）";
-      hint.textContent = "装扮不是战斗数值：老端没有解锁列表，选上就等于解锁" + extra + "。";
+      hint.textContent = list.length > 1
+        ? `这个角色有 ${list.length} 套装扮。工具只是先把存档里的值改成你选的那套 —— 进游戏还能再换（按 C 打开角色 → 装扮），穿错了回来重选就行。`
+        : `这个角色只有 1 套装扮。`;
     }
   }
   fillSkinSel();
@@ -2817,8 +2816,8 @@ function renderEditor() {
   if ($("eSkin")) $("eSkin").onchange = () => {
     a.skin = Number($("eSkin").value) || 0;
     setDirty(true, { agentId: a.id, label: "换皮肤" });
-    log(`${a.name}：装扮 → ${a.skin ? "#" + a.skin : "默认装扮"}（部署后生效）`);
-    toast(a.skin ? `已换装扮 #${a.skin}` : "已换回默认装扮");
+    log(`${a.name}：装扮 → ` + (a.skin ? `#${a.skin}（${skinLabel(a.skin)}）` : "未设置") + "（部署后生效）");
+    toast(a.skin ? `已换 ${skinLabel(a.skin)}` : "已换回未设置");
   };
   // 「全部换首套」：每个角色换成它自己的第一套。
   //  ★ 多皮肤角色的约束：老端存档**每个角色只有一个 skin_id**（当前穿哪套），
@@ -2843,7 +2842,7 @@ function renderEditor() {
     renderAgents(); renderEditor();
     log(`已给 ${changed} 个角色换上装扮`
       + (skipped ? `，${skipped} 个角色模板里没有装扮（跳过）` : "")
-      + (multi ? `；其中 ${multi} 个角色有多套，想让它们都「可选」得在游戏里逐个换（存档每人只存当前一套）` : "")
+      + (multi ? `；其中 ${multi} 个角色有多套，进游戏里还能再换` : "")
       + " —— 部署到本机后生效");
     toast(`已换 ${changed} 个角色的装扮`);
   };

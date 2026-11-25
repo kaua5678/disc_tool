@@ -1064,8 +1064,8 @@ ok("Esc 关闭面板", !$("#helpPop").classList.contains("show"));
   const skinSel = $("#eSkin");
   ok("角色属性里有皮肤下拉", !!skinSel && !skinSel.disabled);
   const skinOpts = [...skinSel.options].map(o => o.textContent);
-  ok("皮肤下拉里是「原始装扮 + 装扮 N」，不是光秃秃的 id",
-     /原始装扮/.test(skinOpts[0]) && skinOpts.every(t => !/^\d+$/.test(t.trim())),
+  ok("皮肤下拉是「装扮 N + id」，编号从 1 开始",
+     /^装扮 1/.test(skinOpts[0]) && /装扮 2/.test(skinOpts[1]) && skinOpts.every(t => /#\d+/.test(t)),
      skinOpts.join(" | ").slice(0, 90));
   ok("皮肤下拉的 value 是模板 id", skinSel.options[0].value === "3116310", skinSel.options[0].value);
 
@@ -1108,12 +1108,12 @@ ok("Esc 关闭面板", !$("#helpPop").classList.contains("show"));
        const sel = $("#eSkin");
        return !!sel && sel.options.length === 2;
      })());
-  ok("装扮下拉按变体号命名（原始装扮 / 装扮 2）",
+  ok("装扮下拉编号连续（装扮 1 / 装扮 2）",
      (() => {
        const sel = $("#eSkin");
        if (!sel) return false;
        const t = [...sel.options].map(o => o.textContent);
-       return /原始装扮/.test(t[0]) && /装扮 2/.test(t[1]);
+       return /^装扮 1/.test(t[0]) && /^装扮 2/.test(t[1]);
      })(),
      $("#eSkin") ? [...$("#eSkin").options].map(o => o.textContent).join(" | ") : "无下拉");
   ok("★ 一键换肤让一批角色穿上皮肤", withSkin.length >= 2 && after === 0,

@@ -52,7 +52,9 @@
 音擎工具条；添加音擎/清理折进 `<details id="weaponFold">`）→ **② 驱动盘**（批量按钮进 `.sec-tools`）→
 **③ 装扮（皮肤）独立一块**（`#dress-title`，别塞回属性条）→ ④ 邦布（仅旧端）。新端缺的东西换整块说明。
 **皮肤事实**：存档只有 `AvatarItemSave.skin_id`（field 9，当前穿哪套），无解锁列表；服务端不校验；
-资源表只有 `{id, avatar_id}`，**id 末位 = 变体号**。细节见 `docs/devlog/2026-11-23.md`。
+资源表只有 `{id, avatar_id}`，**id 末位 = 变体号**（UI 只显示「装扮 N · #id」，不编名字）。
+**进游戏能改**（`AvatarSkinDressCsReq` cmd 7661，无解锁校验），工具里选的只是初始穿着。
+细节见 `docs/devlog/2026-11-23.md`。
 
 **回归**：`smoke_test.mjs`(368) · `skin_test.py`(22) · `update_chain_test.py`(28) · `bin_roundtrip`(16) · `check_ui.py`。
 
