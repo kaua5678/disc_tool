@@ -39,6 +39,70 @@ UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
 PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
 
 
+def get_bytes(url: str, tries: int = 3) -> bytes | None:
+    """取原始字节（get() 在 dest=None 时会把正文当 utf-8 文本返回，图片不能走那条路）。"""
+    tmp = ROOT / ".dl.tmp"
+    for i in range(tries):
+        try:
+            # ★ 立绘动辄 3 MB，-m 40 会**截断**（PIL 报 "image file is truncated"，
+            #   而 curl 退出码仍是 0）→ 给 120 秒，并校验 PNG 结尾的 IEND 块。
+            subprocess.run(["curl", "-sL", "-m", "120", "-A", UA, "-o", str(tmp), url],
+                           capture_output=True, text=True)
+            if tmp.exists() and tmp.stat().st_size > 500:
+                data = tmp.read_bytes()
+                if data[:8] == PNG_MAGIC and not data.rstrip().endswith(b"IEND\xaeB`\x82"):
+                    time.sleep(2 + 2 * i)
+                    continue
+                tmp.unlink(missing_ok=True)
+                return data
+        except Exception as e:
+            print(f"    [err] {url}: {e}", flush=True)
+        time.sleep(2 + 2 * i)
+    tmp.unlink(missing_ok=True)
+    return None
+
+
+def crop_square(url: str, dest: Path, src_desc: str = "") -> str | None:
+    """把任意一张竖版立绘裁成 512×512 头像（PIL 可选依赖，缺了就退回下载原图）。
+
+    ★ 只在「gachabase 没给 square_icon 的映射」时用（新角色上线初期）。
+      裁切口径按官方 square 的观感：以**头部**为中心取方形，边长 ≈ 立绘宽度 × 0.72。
+      头部位置用 alpha 通道估：从顶部往下找第一段"中部列有明显覆盖"的行。
+    """
+    try:
+        from PIL import Image  # noqa: F401
+    except Exception:
+        return None
+    raw = get_bytes(url)
+    if not raw:
+        return None
+    try:
+        from PIL import Image
+        import io as _io
+        im = Image.open(_io.BytesIO(raw)).convert("RGBA")
+        w, h = im.size
+        alpha = im.split()[-1]
+        px = alpha.load()
+        # 找头部：中部 1/3 列里，第一次出现 >25% 覆盖的行
+        x0, x1 = int(w * 0.35), int(w * 0.65)
+        top = 0
+        for y in range(0, min(h, int(w * 1.2)), 4):
+            n = sum(1 for x in range(x0, x1, 4) if px[x, y] > 64)
+            if n > (x1 - x0) / 4 * 0.25:
+                top = y
+                break
+        side = int(min(w, h) * 0.72)
+        left = max(0, min(w - side, w // 2 - side // 2))
+        box_top = max(0, min(h - side, top - int(side * 0.12)))
+        crop = im.crop((left, box_top, left + side, box_top + side)).resize((512, 512), Image.LANCZOS)
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        crop.save(dest, "PNG", optimize=True)
+        return "ok"
+    except Exception as e:
+        print(f"    [err] 裁切 {src_desc}: {e}", flush=True)
+        return None
+
+
 def is_png(p: Path) -> bool:
     return p.exists() and p.stat().st_size > 500 and p.read_bytes()[:8] == PNG_MAGIC
 
@@ -67,7 +131,11 @@ def get(url: str, dest: Path | None = None, tries: int = 3) -> str | None:
 
 # ---------- 解析 ----------
 RE_SQUARE = re.compile(r'assets:\{square_icon_path_hash:"(\d+)"')
-RE_MAP = re.compile(r'"(\d{15,25})":\{id:"\1",url:"(https://cdn\.gachabase\.net/[^"]+)"')
+# ★ 2026-11-28 修：映射表条目中间多了 name（和 file_size/width/height），
+#   旧正则写死 `{id:"\1",url:` 紧挨着 → 一条都匹配不到 → 所有头像下载都报「映射表缺 hash」。
+#   现在允许 id 与 url 之间有任意属性；name 可选地抓出来（方便挑 square_icon 以外的图）。
+RE_MAP = re.compile(
+    r'"(\d{15,25})":\{id:"\1",(?:name:"([^"]*)",)?url:"(https://cdn\.gachabase\.net/[^"]+)"')
 RE_AGENT = re.compile(r'\{id:(\d+),hash:"[^"]*",asset_hashes:"[^"]*",locale_hash:"[^"]*",'
                       r'slug:"([^"]*)",complete:\w+,internal_name:"([^"]*)"')
 RE_NAME = re.compile(r'internal_name:"([^"]*)",name:\{key:"[^"]*",text:"([^"]*)"')
@@ -115,7 +183,8 @@ def main():
         # 详情页里可能夹着别的 agent 的数据块，先用 id 定位到本角色再取 square_icon
         m = re.search(r'id:%d,.*?assets:\{square_icon_path_hash:"(\d+)"' % aid, page, re.S) \
             or RE_SQUARE.search(page)
-        mapping = {k: v for k, v in RE_MAP.findall(page)}
+        # RE_MAP 现在有 3 组（hash / name? / url），只取 hash→url
+        mapping = {m[0]: m[2] for m in RE_MAP.findall(page)}
         if not m:
             fail.append((code, aid, "页面没找到 square_icon"))
             print(f"  {code}({aid}) 无 square_icon", flush=True)
@@ -124,8 +193,23 @@ def main():
         h = m.group(1)
         url = mapping.get(h)
         if not url:
-            fail.append((code, aid, f"映射表缺 {h}"))
-            print(f"  {code}({aid}) 映射表缺 {h}", flush=True)
+            # ★ 2026-11-28（3.5.0 新角色 1671）：gachabase 对**刚上线的新角色**
+            #   只给了 refs.assets 里的一部分图，square_icon_path_hash 指向的那张
+            #   （17997054395380648968）**还没进映射表** → 以前直接判"映射表缺 hash"失败，
+            #   角色头像就一直缺口。兜底：用同名立绘 IconRole<id>（1776×2496）裁 512 方图。
+            #   裁切口径按官方 square 的观感：取头部为中心、边长 ≈ 立绘宽 0.7~0.8。
+            by_name = {n: u for h2, n, u in RE_MAP.findall(page) if n}
+            url = by_name.get(f"IconRole{aid}")
+            if not url:
+                fail.append((code, aid, f"映射表缺 {h}（也没有 IconRole{aid} 可裁）"))
+                print(f"  {code}({aid}) 映射表缺 {h}", flush=True)
+                time.sleep(args.sleep)
+                continue
+            if crop_square(url, dest, src_desc=f"IconRole{aid}") == "ok":
+                ok += 1
+                print(f"  {code}({aid}) OK（square 缺失，用立绘裁切）", flush=True)
+            else:
+                fail.append((code, aid, "立绘裁切失败"))
             time.sleep(args.sleep)
             continue
         if get(url, dest) == "ok":
@@ -173,8 +257,8 @@ def do_discs(args):
     icons = {}
     for sid, ih in re.findall(r'\{id:(\d{4,6}),hash:".*?assets:\{icon_path_hash:"(\d+)"', page, re.S):
         icons.setdefault(int(sid), ih)
-    refs = {m[0]: m[1] for m in re.findall(
-        r'"(\d{10,25})":\{id:"\1",url:"(https://cdn\.gachabase\.net/[^"]+)"', page)}
+    # 同 RE_MAP：条目中间可能有 name/file_size/width/height
+    refs = {m[0]: m[2] for m in RE_MAP.findall(page)}
     print(f"  解析到 {len(icons)} 个套装 / {len(refs)} 条资源映射", flush=True)
 
     data = json.load(open(DATA, encoding="utf-8"))

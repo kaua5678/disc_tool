@@ -1,7 +1,7 @@
 /* 自动生成（analytics/gen_agent_names.mjs）——别手改。
  * 英文名 ↔ 角色 id ↕ 内部代号 ↕ 中文名；外加邦布表
  * 来源：站点 data/agents_registry.json + data.json + index.html 的 AGENT_CN + bangboos.json
- * 共 64 个角色 / 41 个邦布
+ * 共 65 个角色 / 44 个邦布
  */
 (function (g) {
   var T = {
@@ -517,6 +517,14 @@
         "cn": "知更鸟",
         "element": "Ether",
         "role": "Defense"
+      },
+      "Kafka": {
+        "id": 1651,
+        "en": "Kafka",
+        "code": "kafka",
+        "cn": "卡芙卡",
+        "element": "Electric",
+        "role": "Anomaly"
       }
     },
     byId: {
@@ -1024,6 +1032,14 @@
         "element": "Fire",
         "role": "Anomaly"
       },
+      "1651": {
+        "id": 1651,
+        "en": "Kafka",
+        "code": "kafka",
+        "cn": "卡芙卡",
+        "element": "Electric",
+        "role": "Anomaly"
+      },
       "1661": {
         "id": 1661,
         "en": "Robin",
@@ -1074,7 +1090,10 @@
       "54020": "Birkblick",
       "54021": "Sprout",
       "54022": "Ultra Jake",
-      "54023": "Ariel"
+      "54023": "Ariel",
+      "54024": "Sleepwalkerboo",
+      "54025": "Pom-Pom",
+      "55098": "Eous"
     }
   };
   T.lookup = function (name) {

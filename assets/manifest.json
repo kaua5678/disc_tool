@@ -23,6 +23,7 @@
     "hugovlad": "avatars/hugovlad.png",
     "janedoe": "avatars/janedoe.png",
     "jufufu": "avatars/jufufu.png",
+    "kafka": "avatars/kafka.png",
     "koleda": "avatars/koleda.png",
     "lighter": "avatars/lighter.png",
     "lisa": "avatars/lisa.png",
@@ -43,6 +44,8 @@
     "qingyi": "avatars/qingyi.png",
     "remielle": "avatars/remielle.png",
     "rina": "avatars/rina.png",
+    "robin": "avatars/robin.png",
+    "secilia": "avatars/secilia.png",
     "seed": "avatars/seed.png",
     "seth": "avatars/seth.png",
     "severian": "avatars/severian.png",
@@ -50,6 +53,7 @@
     "silveranby": "avatars/silveranby.png",
     "spbilly": "avatars/spbilly.png",
     "summer": "avatars/summer.png",
+    "sunbringer": "avatars/sunbringer.png",
     "trigger": "avatars/trigger.png",
     "tsubaki": "avatars/tsubaki.png",
     "unagi": "avatars/unagi.png",
@@ -93,6 +97,8 @@
     "33900": "discs/33900.png",
     "34000": "discs/34000.png",
     "34100": "discs/34100.png",
-    "34200": "discs/34200.png"
+    "34200": "discs/34200.png",
+    "34300": "discs/34300.png",
+    "34400": "discs/34400.png"
   }
 }

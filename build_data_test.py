@@ -95,11 +95,27 @@ def main() -> int:  # noqa: C901
             l_out = Path(td) / "legacy.json"
             dn = build_data.build_data(NEW, n_out, version="TEST")
             dl = build_data.build_data(LEGACY, l_out, version="TEST")
-            for key in ("agents", "suits", "stats", "weapons", "awakenAgentIds", "slots"):
+            # ★ 2026-11-28 改口径（3.5.0）：**新端会落后于老端**。
+            #   老端（remielle-legacy）的 assets/filecfg 跟着上游 3.5.0 更新了，
+            #   新端（remielle2 / CovenantOfDayat）的 TemplateTb 还停在 3.4.5
+            #   （实测 new=65 角色 / 106 音擎，legacy=66 / 108）。
+            #   以前这里写死"两代完全一致"，于是上游一滞后就整片 FAIL —— 那不是我们的 bug，
+            #   但也不能把它当绿：现在断言的是**真正的方向性不变量**：
+            #   新端可以有更少的条目，但**绝不能出现老端没有的 id**（那才说明解析错位）。
+            for key in ("agents", "weapons"):
+                new_ids = {x["id"] for x in dn[key]}
+                old_ids = {x["id"] for x in dl[key]}
+                extra = sorted(new_ids - old_ids)
+                ok(f"新端的 {key} 是老的子集（新端只会落后，不会多出来）", not extra,
+                   f"新端多出 {extra}（new={len(new_ids)} legacy={len(old_ids)}）")
+            for key in ("suits", "stats", "awakenAgentIds", "slots"):
                 ok(f"两代生成的 {key} 完全一致", dn[key] == dl[key],
                    "" if dn[key] == dl[key] else
                    f"new={len(dn[key])} legacy={len(dl[key])}")
-            ok("agents 条数相同且 > 60", len(dn["agents"]) == len(dl["agents"]) and len(dn["agents"]) > 60,
+            lag = len(dl["agents"]) - len(dn["agents"])
+            print(f"  [note] 新端资源表落后 {lag} 个角色 / "
+                  f"{len(dl['weapons']) - len(dn['weapons'])} 把音擎（上游还没跟到同一版本，属预期）")
+            ok("agents 条数至少 60（新端自己那份也要够用）", len(dn["agents"]) >= 60,
                f"{len(dn['agents'])}")
 
     # ---- 4. 新端没有邦布模板时，不许把邦布名表清空 ----
@@ -126,14 +142,18 @@ def main() -> int:  # noqa: C901
     # ---- 5. 仓库里的 data.json 本身要能对上新端资源表 ----
     cur = json.loads((Path(__file__).with_name("data.json")).read_text(encoding="utf-8-sig"))
     if NEW.is_dir():
-        ids = {a["id"] for a in tb.avatar_base(NEW) if 1000 <= a["id"] < 2000}
-        ok("data.json 的角色 id 都在新端模板里",
-           {a["id"] for a in cur["agents"]} <= ids,
-           str(sorted({a["id"] for a in cur["agents"]} - ids))[:80])
+        # ★ 口径同上：data.json 跟**老端**（客户端真实版本）走，新端落后是正常状态。
+        #   要断言的是「新端认识的 id，data.json 里都得有」（不能漏掉新端的条目）。
+        # 只取「真角色」：1xxx 段 + id % 10 == 1（1502/1582/1602 这类是多形态变体，不是角色）
+        ids = {a["id"] for a in tb.avatar_base(NEW)
+               if 1000 <= a["id"] < 2000 and a["id"] % 10 == 1}
+        ok("新端认识的每个角色 id 都在 data.json 里",
+           ids <= {a["id"] for a in cur["agents"]},
+           str(sorted(ids - {a["id"] for a in cur["agents"]}))[:80])
         wids = {w["id"] for w in tb.weapon(NEW)}
-        ok("data.json 的音擎 id 都在新端模板里",
-           {w["id"] for w in cur["weapons"]} <= wids,
-           str(sorted({w["id"] for w in cur["weapons"]} - wids))[:80])
+        ok("新端认识的每个音擎 id 都在 data.json 里",
+           wids <= {w["id"] for w in cur["weapons"]},
+           str(sorted(wids - {w["id"] for w in cur["weapons"]}))[:80])
         sids = {s["id"] for s in tb.equipment_suit(NEW)}
         ok("data.json 的套装 id 都在新端模板里",
            {s["id"] for s in cur["suits"]} <= sids,

@@ -912,8 +912,8 @@ ok("Esc 关闭面板", !$("#helpPop").classList.contains("show"));
   // ★ 3.4.3 起 14165（卡夫卡专武 Weapon_S_1651）**已经在资源表里了**
   ok("卡夫卡专武 14165 在资源表里（3.4.3）", tplIds.has(14165), `模板 ${tplIds.size} 把`);
   ok("14164 / 14166 也都在（相邻 id 不能误报）", tplIds.has(14164) && tplIds.has(14166));
-  ok("data.json 武器数 106（3.4.3 比 3.4.2 多 14165 这一把）",
-     (JSON.parse(dataJson).weapons || []).length === 106,
+  ok("data.json 武器数 108（3.5.0 比 3.4.5 多 13024 满分观众 / 14167 沧心遗珠）",
+     (JSON.parse(dataJson).weapons || []).length === 108,
      String((JSON.parse(dataJson).weapons || []).length));
 
   GG().data.weapons = [
@@ -1727,14 +1727,15 @@ ok("Esc 关闭面板", !$("#helpPop").classList.contains("show"));
   w.fetch = realFetchUPD;
 }
 
-// --- 新角色 / 新邦布录入（2026-10-31 起；2026-11-07 跟到 3.4.3，2026-11-23 重生成到 3.4.5）---
+// --- 新角色 / 新邦布录入（2026-10-31 起；2026-11-07 跟到 3.4.3，2026-11-23 重生成到 3.4.5，
+//     2026-11-28 跟到 3.5.0：新角色 secilia(1671) + 13024/14167 两把音擎 + 6 个无名邦布槽位）---
 // 用户要求「最新邦布和最新角色 kafka 录入」。断言数据真的进表了、UI 认得出来。
 {
   const dataNow = JSON.parse(dataJson);
-  ok("data.json 版本跟到 3.4.5", dataNow.version === "CNBetaWin3.4.5", dataNow.version);
+  ok("data.json 版本跟到 3.5.0", dataNow.version === "CNBetaWin3.5.0", dataNow.version);
   const k = (dataNow.agents || []).find((a) => a.id === 1651);
   ok("新角色 kafka(1651) 进了 data.json", !!k && k.name === "kafka", JSON.stringify(k));
-  ok("角色总数 65", (dataNow.agents || []).length === 65, String((dataNow.agents || []).length));
+  ok("角色总数 66", (dataNow.agents || []).length === 66, String((dataNow.agents || []).length));
 
   // 卡夫卡专武（3.4.3 才进模板）
   const w1651 = (dataNow.weapons || []).find((x) => x.id === 14165);
@@ -1751,13 +1752,34 @@ ok("Esc 关闭面板", !$("#helpPop").classList.contains("show"));
 
   // 邦布中文名（data.json 的 buddies）
   const bn = dataNow.buddies || {};
-  ok("邦布名进了 data.json（49 个模板全量）", Object.keys(bn).length === 49, String(Object.keys(bn).length));
+  ok("邦布名进了 data.json（55 个模板全量）", Object.keys(bn).length === 55, String(Object.keys(bn).length));
   ok("新邦布 54025 = 「帕姆」（3.4.3，书名号是官方写法）", bn["54025"] === "「帕姆」", String(bn["54025"]));
   ok("新邦布 54024 = 梦游布", bn["54024"] === "梦游布", String(bn["54024"]));
   ok("邦布 54023 = 艾瑞儿（老数据没丢）", bn["54023"] === "艾瑞儿", String(bn["54023"]));
   ok("邦布 54020 = 比克布利克", bn["54020"] === "比克布利克", String(bn["54020"]));
   ok("没有名字的占位邦布不编造（50001/55001 留空）",
      !bn["50001"] && !bn["55001"], JSON.stringify({ "50001": bn["50001"], "55001": bn["55001"] }));
+
+  // ★ 3.5.0（2026-11-28）：新角色 secilia(1671)、两把新音擎、6 个无名邦布槽位
+  const sec = (dataNow.agents || []).find((a) => a.id === 1671);
+  ok("新角色 secilia(1671) 进了 data.json", !!sec && sec.name === "secilia", JSON.stringify(sec));
+  ok("AGENT_CN 有 secilia → 塞西莉亚（官方名去 (Test1) 前缀）",
+     w.eval('AGENT_CN.secilia') === "塞西莉亚", w.eval('AGENT_CN.secilia'));
+  const w14167 = (dataNow.weapons || []).find((x) => x.id === 14167);
+  ok("3.5 新专武 14167 属于 1671（Weapon_S_1671）",
+     !!w14167 && w14167.avatarId === 1671, JSON.stringify(w14167));
+  ok("塞西莉亚专武显示成「专属音擎·塞西莉亚」",
+     w.weaponNameOf({ id: 14167 }) === "专属音擎·塞西莉亚", w.weaponNameOf({ id: 14167 }));
+  const w13024 = (dataNow.weapons || []).find((x) => x.id === 13024);
+  ok("3.5 新 A 级音擎 13024 在表里（无归属）", !!w13024 && w13024.avatarId === 0, JSON.stringify(w13024));
+  ok("A 级音擎 13024 显示真名「满分观众」（不是编的）",
+     w.weaponNameOf({ id: 13024 }) === "满分观众", w.weaponNameOf({ id: 13024 }));
+  ok("3.5 新邦布槽位 55010~55015 都进表且**不编名字**",
+     ["55010", "55011", "55012", "55013", "55014", "55015"].every((k) => k in bn && !bn[k]),
+     JSON.stringify(["55010", "55011", "55012", "55013", "55014", "55015"].map((k) => bn[k])));
+  const sk1671 = (dataNow.skins || []).filter((s) => s.avatarId === 1671);
+  ok("3.5 新角色 1671 只有 1 套装扮（3116710）",
+     sk1671.length === 1 && sk1671[0].id === 3116710, JSON.stringify(sk1671));
 }
 
 // --- 邦布下拉要显示中文名（2026-10-31 加的 data.json.buddies）---

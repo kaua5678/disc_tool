@@ -115,10 +115,14 @@ def main() -> int:
     zones = h3.zones_by_entrance()
     ent1 = {z["id"]: z for z in zones.get(1, [])}
     z_old = ent1.get(620011)     # 6 位 id 的 7 间变体：不能因为它编号大就当新式舆
-    z_new = ent1.get(620631)     # 3.4.x 的新式舆：8 行 / 5 关
+    # ★ 新式舆的 id **每期都换**（3.4.x=620631/641/651 → 3.5.0=620661/671/681），
+    #   写死 id 的话上游一更新这条就假红。改成按 style 现取：入口 1 里唯一/最新的那个 new。
+    news = [v for v in ent1.values() if v.get("style") == "new"]
+    z_new = max(news, key=lambda v: v["id"]) if news else None
+    z_name = z_new["id"] if z_new else "(入口 1 里没有新式舆)"
     ok("老式舆 620011 判为 7 关 / old", bool(z_old) and z_old["stages"] == 7 and z_old["style"] == "old",
        f"{z_old}")
-    ok("新式舆 620631 判为 5 关 / new，行数 8", bool(z_new) and z_new["stages"] == 5
+    ok(f"新式舆 {z_name} 判为 5 关 / new，行数 8", bool(z_new) and z_new["stages"] == 5
        and z_new["style"] == "new" and z_new["layers"] == 8, f"{z_new}")
     ok("新式舆关数 ≠ 行数（不能把 8 行说成 8 关）",
        bool(z_new) and z_new["stages"] != z_new["layers"])

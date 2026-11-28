@@ -108,9 +108,21 @@ def main() -> int:
         after = q.read_text(encoding="utf-8")
         ok("quest.zig 里有 saveBattleLog", "saveBattleLog" in after)
 
-        # ---- 4) 关键：只删 endBattle 的 `_ = message;`（别误删别人的）----
+        # ---- 4) 关键：别误删**别人**的 `_ = message;` ----
+        #   ★ 2026-11-28 改口径：上游 2026-11-08 起 endBattle 已经在读 message
+        #     （签名多了 changes 参数），**本来就没有** `_ = message;` 这行。
+        #     所以「打完后剩 2 个」只对老版本成立；现在的正确断言是
+        #     「打完补丁后，其它函数里的 `_ = message;` 一个都没少」。
+        before_discards = before_bytes.decode("utf-8").count("_ = message;")
         n_discard = after.count("_ = message;")
-        ok("只删掉了 endBattle 里那处 `_ = message;`（3 → 2）", n_discard == 2, f"还剩 {n_discard}")
+        endb_before = before_bytes.decode("utf-8")
+        _i = endb_before.find("pub fn endBattle")
+        _j = endb_before.find("\n}\n", _i)
+        had_in_endbattle = "_ = message;" in endb_before[_i:_j]
+        expect = before_discards - (1 if had_in_endbattle else 0)
+        ok(f"只删掉了 endBattle 里那处 `_ = message;`（{before_discards} → {expect}）",
+           n_discard == expect,
+           f"打完剩 {n_discard}（上游 endBattle 里" + ("有" if had_in_endbattle else "没有") + "这行）")
         # getHollowData 的那处必须还在
         gh = after.find("pub fn getHollowData")
         gh_end = after.find("pub fn getArchiveData")

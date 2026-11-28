@@ -43,6 +43,35 @@
   `server_new_test.py`(25，真 HTTP 全链路) + 旧端全套（smoke 351 / locate 28 / paths 41 /
   bin_roundtrip 16 / stat_labels 43 / element 21 / weapon_id 17 / hadal 20 / patch 61 / …）。
 
+## ★ 跟到 3.5.0（2026-11-28，下次升版本先读这条）
+
+客户端 `CNBetaWin3.5.0`，`data.json` 已重生成。**结论先给：pb 结构没变，`gear_io`/`gen_usd`/`pb.py` 一行没改**。
+
+- 新增：角色 **1651→1661 之后又一个 `1671 secilia`（塞西莉亚）**、音擎 `13024`（满分观众，A 级无归属）/
+  `14167`（沧心遗珠，1671 专武）、皮肤 `3116710`（只有 1 套）。套装/词条/盘位**零变化**。
+- 邦布模板新出 `55010~55015` 六个 id，**gachabase 和 nanoka 都没有名字** → 留空、UI 回退 `#id`，
+  **别按顺序编名字**（和 50001/55001 同类占位）。
+- 中文名 `(Test1)塞西莉亚` → 去掉前缀显示「塞西莉亚」；两处 `AGENT_CN` 必须同步。
+- ★★ **`endBattle` 签名在 3.4.2 就变了**（多了 `changes: Changes.Builder(...)`）。`remielle_patch.py` 的
+  `END_BATTLE_SIG` 曾经写死旧两行 → 干净源码一律报「找不到 endBattle 的签名」。现在只钉函数头 +
+  message 那行，`frame` 参数插在**签名最后那个 `)` 之前**。同理 `_unpatch_quest_zig` 不能无条件补回
+  `_ = message;` —— 新版本上游本来就没这行，补回去会让 revert 与 HEAD 差 17 字节。
+- ★★ **三个抓取脚本都会「静默失败」**（不报错、只是不出活），改站点结构必复查：
+  ① `fetch_weapon_names.py` 的正则依赖页面对象形状（`hash` 从开头挪到了末尾）；
+  ② `fetch_gachabase.py` 的 `RE_MAP` 条目中间多了 `name`/`file_size`/`width`/`height`；
+  ③ 新角色的 `square_icon` 可能**还没进 refs 映射** → 走 `crop_square()` 用 `IconRole<id>` 立绘裁切。
+  踩坑：`get(url, None)` 返回 **str**（不是 bytes，图片要走 `get_bytes()`）；`curl -m 40` 会把 3 MB 立绘**截断**
+  而退出码仍是 0（PIL 报 image file is truncated）→ 现在 120 秒 + 校验 PNG 尾部 IEND。
+- ★ **上线初期 `square_icon` 缺失是正常的**，别把它当失败；也**别用立绘直接当头像**（长宽比不对）。
+- 测试口径：`build_data_test` 允许**新端资源表落后于老端**（断言方向改成「新端 id ⊆ 老端 id」，
+  并打印落后数量）；`hadal_calendar_test` 的新式舆 zone_id **每期都换**（3.5 是 620661/671/681），
+  不要写死 id。
+- 跑 `remielle_patch_test.py` 要带 `APPDATA`/`LOCALAPPDATA`/`USERPROFILE`，否则 `zig build` 报
+  `AppDataDirUnavailable`（测试环境问题，不是补丁问题）。
+
+细节见 `docs/devlog/2026-11-28.md`。
+
+
 ## ★ 编辑器布局（2026-11-23 用户要求，改 UI 前先读）
 
 用户原话：「把武器和人放一起，而不是现在反人类的先盘子再武器，工作台化一点，实用主义」

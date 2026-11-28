@@ -194,9 +194,15 @@ def status(root: Path | None = None) -> dict:
 
 # ------------------------------------------------------------------ 补丁内容
 
+# ★ 2026-11-28 修（3.5.0 上线后暴露的真 bug）：上游 2026-11-08 的
+#   `feat(gamesv): Show avatars at battle end...` 给 endBattle 加了个
+#   `changes: Changes.Builder(...)` 参数，签名从两行变六行。
+#   以前这里写死**旧两行签名**，于是干净源码 / 别人机器上一律报
+#   「找不到 endBattle 的签名（版本差异太大）」，补丁根本打不上。
+#   现在改成**宽松锚点**：只钉 `pub fn endBattle(` + 第一行 message 参数，
+#   反正插入点在"整个签名结束的 )"之前，中间有什么参数都不影响。
 END_BATTLE_SIG = """pub fn endBattle(
-    message: Message(pb.EndBattleCsReq),
-    response: Response(pb.EndBattleScRsp),"""
+    message: Message(pb.EndBattleCsReq),"""
 
 SAVE_FN = """/// Persist the end-battle pb to `Persistent/LocalStorage/endbattle_<timestamp>.pb`
 /// **and** to `logs/endbattle_<seq>.pb` (both).
@@ -278,16 +284,21 @@ fn saveBattleLog(frame: *const Server.Frame, arena: std.mem.Allocator, fight_res
 """
 
 def _insert_frame_param(text: str) -> str:
-    """endBattle 签名里补 `frame: *const Server.Frame,`。"""
+    """endBattle 签名里补 `frame: *const Server.Frame,`（插在 ")" 之前）。
+
+    ★ 必须插在**整个签名**的最后，不能紧跟在 message 那行后面：
+      上游 3.4.2+ 的签名是 message / changes / response 三个参数，
+      跟着 message 插会变成「参数后面还有一个参数」→ 编译不过。
+    """
     if "frame: *const Server.Frame" in text:
         return text
     if END_BATTLE_SIG not in text:
         raise PatchError("找不到 endBattle 的签名（版本差异太大）")
-    return text.replace(
-        END_BATTLE_SIG,
-        END_BATTLE_SIG + "\n    frame: *const Server.Frame,",
-        1,
-    )
+    m = re.search(r"pub fn endBattle\([\s\S]{0,600}?\n\) !void \{", text)
+    if not m:
+        raise PatchError("找不到 endBattle 的签名结尾（版本差异太大）")
+    head = m.group(0)
+    return text[:m.start()] + head.replace("\n) !void {", "\n    frame: *const Server.Frame,\n) !void {") + text[m.end():]
 
 
 def _insert_save_call(text: str) -> str:
@@ -571,10 +582,20 @@ def _unpatch_quest_zig(text: str) -> str:
         if m_fn:
             text = text[: m_fn.start()] + text[m_fn.end():]
     # ★ 补丁把 endBattle 里的 `_ = message;` 删了（因为要用 message）。
-    #   反剔除时必须补回去，否则编译报 unused function parameter。
-    m = re.search(r"(pub fn endBattle\([\s\S]{0,400}?\) !void \{\n)", text)
-    if m and "_ = message;" not in text[m.end():m.end() + 120]:
-        text = text[:m.end()] + "    _ = message;\n" + text[m.end():]
+    #   反剔除时该不该补回去，要看**上游这个版本到底有没有这行**：
+    #   - 3.4.1 及更早：endBattle 不读 message → 有 `_ = message;` → 要补回
+    #   - 3.4.2+（上游 2026-11-08 `feat(gamesv): Show avatars at battle end` 之后）：
+    #     签名多了 changes 参数、函数体已经在读 message → **上游本来就没有这行**，
+    #     补回去会让「还原」和 HEAD 差一行（真踩：revert 后 quest.zig +17 字节）。
+    #   判据：函数体里还有没有别的地方用 message（有 = 上游不需要那行）。
+    m = re.search(r"(pub fn endBattle\([\s\S]{0,600}?\) !void \{\n)", text)
+    if m:
+        body_start = m.end()
+        body_end = text.find("\n}\n", body_start)
+        body = text[body_start:body_end if body_end > 0 else len(text)]
+        uses_message = re.search(r"\bmessage\b", body) is not None
+        if not uses_message and "_ = message;" not in body:
+            text = text[:body_start] + "    _ = message;\n" + text[body_start:]
     return text
 
 
