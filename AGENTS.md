@@ -89,7 +89,7 @@
 `encode_avatar_item` 必须写回，否则重建后跳回本体）。
 细节见 `docs/devlog/2026-11-23.md`。
 
-**回归**：`smoke_test.mjs`(372) · `skin_test.py`(24) · `update_chain_test.py`(28) · `bin_roundtrip`(16) · `check_ui.py`。
+**回归**：`smoke_test.mjs`(380) · `skin_test.py`(24) · `update_chain_test.py`(32) · `bin_roundtrip`(16) · `check_ui.py`。
 
 ## 项目是什么
 
