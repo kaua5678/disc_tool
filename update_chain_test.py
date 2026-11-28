@@ -89,6 +89,26 @@ def main() -> int:
     ok("★ 私人物件（AGENTS.md / devlog / RELEASE.md）不会进「要删除」清单",
        removed2 == [], str(removed2))
 
+    # ---- 2c) ★ 新增角色头像必须随包发（2026-11-28）----
+    #   以前 collect() 在增量模式直接跳过 assets/avatars，于是「新角色头像」永远进不去包，
+    #   用户装完新版看到的是首字占位，还以为图没抓到。
+    ok("增量模式也会扫描 assets/avatars（否则新头像进不了包）",
+       any(r.startswith("assets/avatars/") for r in files),
+       f"扫描到 {sum(1 for r in files if r.startswith('assets/avatars/'))} 张头像")
+    ok("avatars 不算核心文件（不能每次重发 24MB）",
+       not any(r.startswith("assets/avatars/") for r in core))
+    # 模拟「上一版没有这张图」→ 它必须进 changed
+    fake_prev = dict(cur)
+    some_avatar = next((r for r in files if r.startswith("assets/avatars/")), "")
+    if some_avatar:
+        fake_prev[some_avatar] = "0" * 64
+        ch_av, _ = pu.plan_changes(files, cur, fake_prev, first_release=False)
+        ok("★ 新增/改动过的头像会进增量包（新角色能显示头像）",
+           some_avatar in ch_av, some_avatar)
+        un_changed, _ = pu.plan_changes(files, cur, dict(cur), first_release=False)
+        ok("没变过的头像不会进包（不然每次 24MB）",
+           not any(r.startswith("assets/avatars/") for r in un_changed))
+
     # ---- 3) 有改动时：核心 + 改动的大图都要进包 ----
     #   模拟「上一版没有 discs/31000.png 的新哈希」→ 它该被带上。
     prev_old = dict(cur)

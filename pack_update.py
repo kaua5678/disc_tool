@@ -151,7 +151,10 @@ def is_private(rel: str) -> bool:
 #   现在：核心文件（除大图之外的**全部代码 + 资源表**）每次整包重发（实测约 380 KB），
 #   和 46 MB 的完整包比仍是零头，但换来「装完一定是同一个版本」。
 #   大图（assets/discs）和 docs/devlog 仍走增量，它们不影响运行逻辑。
-CORE_EXCLUDE_PREFIXES = ("assets/discs/", "docs/")
+# ★ 2026-11-28 补 assets/avatars/：新角色头像**必须**发出去（否则新角色显示成首字占位），
+#   但 24MB 的旧头像不能每次重发。现在的规则是「大图只发**变过的**」：
+#   collect() 照样扫（要算哈希才知道变没变），plan_changes() 里靠 core 排除掉未变的那批。
+CORE_EXCLUDE_PREFIXES = ("assets/discs/", "assets/avatars/", "docs/")
 
 
 # 用户本机的私有文件：更新时绝不能碰（也不参与哈希比较）
@@ -169,7 +172,11 @@ def sha256(p: Path) -> str:
 def collect(with_assets: bool = True) -> dict[str, Path]:
     """要发布的文件 → {相对路径: 绝对路径}
 
-    with_assets=False 时跳过 BIG_ASSET_DIRS（增量包用）。
+    ★ 2026-11-28：**大图（assets/avatars）总是扫描**，只是增量模式最终只把
+      「相对上一版变过的」打进包（见 plan_changes）。以前这里直接跳过整个目录，
+      于是「新增角色头像」这种**必须随包发**的东西永远进不去，
+      用户装完新版看不到新角色头像（显示成首字占位），还以为图没抓到。
+    with_assets=True 时连**没变过的**大图也带上（发完整包 / 换图用）。
     """
     out: dict[str, Path] = {}
     for name in INCLUDE_FILES:
@@ -192,8 +199,6 @@ def collect(with_assets: bool = True) -> dict[str, Path]:
                 continue
             if any(part in DEAD_DIRS for part in rel.parts):
                 continue      # 旧图备份，永不打包
-            if not with_assets and any(part in BIG_ASSET_DIRS for part in rel.parts):
-                continue
             if item.suffix.lower() in SKIP_SUFFIX:
                 continue
             out[str(rel).replace("\\", "/")] = item
