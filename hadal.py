@@ -255,6 +255,81 @@ def _zone_style(ent: int, stages: int) -> str:
     return ""
 
 
+def all_zones(remielle: Path | None = None) -> dict[int, list[dict]]:
+    """**全部** zone（不按入口过滤）：{zone_id: [{entranceId, layers, names}]}。
+
+    ★ 为什么需要它（2026-11-28 用户报「危局更新了，但我们没对应选项」）：
+      工具的下拉只列「本入口下的 zone」，而服务端 `modHadalZoneSchedule` 只校验
+      `zone 在 ZoneInfoTemplateTb 里有层`，**根本不校验它属于哪个 entrance**
+      （gamesv/src/control/calendar.zig 里那两个条件：entrance 合法 + layer_count > 0）。
+      所以官服新一期出来、而 CNBeta 资源表还没跟上的时候，
+      用户只能眼看着「表里其实有这个 zone（挂在别的入口下）」却选不到。
+      这个函数给前端做「手填 zone_id」的合法性参考：能查到就是服务端会接受的。
+    """
+    remielle = remielle or _remielle_root()
+    if not remielle:
+        return {}
+    zon = remielle / "assets" / "filecfg" / "ZoneInfoTemplateTb.zon"
+    try:
+        text = zon.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return {}
+
+    out: dict[int, dict] = {}
+    for chunk in re.split(r"\n\s*\.\{", text)[1:]:
+        z = re.search(r"\.zone_id\s*=\s*(\d+)", chunk)
+        if not z:
+            continue
+        zone_id = int(z.group(1))
+        e = re.search(r"\.entrance_id\s*=\s*(\d+)", chunk)
+        n = re.search(r'\.name\s*=\s*"([^"]+)"', chunk)
+        li = re.search(r"\.layer_index\s*=\s*(\d+)", chunk)
+        slot = out.setdefault(zone_id, {"id": zone_id, "layers": 0,
+                                        "entrances": set(), "names": [], "indexes": set()})
+        slot["layers"] += 1
+        if e:
+            slot["entrances"].add(int(e.group(1)))
+        if li:
+            slot["indexes"].add(int(li.group(1)))
+        name = n.group(1) if n else ""
+        if name and name not in slot["names"] and len(slot["names"]) < 3:
+            slot["names"].append(name)
+
+    for v in out.values():
+        v["entrances"] = sorted(v["entrances"])
+        v["stages"] = len(v["indexes"]) or v["layers"]
+        v.pop("indexes", None)
+        v["names"] = [re.sub(r"^OfficialName_", "", re.sub(r"^Monster_", "", nm))
+                      for nm in v["names"]
+                      if not re.fullmatch(r"\d+_(Impact)?LayerName_?\d+", nm)]
+    return out
+
+
+def entrance_names_for_zone(zone_id: int, remielle: Path | None = None) -> list[str]:
+    """这个 zone 挂在**哪些入口**下（返回入口名，如 hadal_zone_scheduled_1）。
+
+    ★ 别用 `entrance_ids()` 反查（2026-11-28 踩到）：那个函数只返回**特例**
+      （现在只有 free_training → 901），默认恒等的那十几个入口不在里面，
+      于是反查出来全是「未知入口」。正确的做法是拿 `entrance_names()`（下标 → 名）
+      逐个比 zone 上记的 entrance_id。
+    """
+    info = zone_known(zone_id, remielle)
+    if not info:
+        return []
+    names = entrance_names(remielle)
+    to_id = entrance_ids(remielle)
+    out = []
+    for idx, name in sorted(names.items()):
+        if to_id.get(name, idx) in (info.get("entrances") or []):
+            out.append(name)
+    return out
+
+
+def zone_known(zone_id: int, remielle: Path | None = None) -> dict | None:
+    """这个 zone 在本机服务端表里存在吗？存在则返回它的信息（层数 / 挂在哪几个入口）。"""
+    return all_zones(remielle).get(int(zone_id))
+
+
 def zones_by_entrance(remielle: Path | None = None) -> dict[int, list[dict]]:
     """从 ZoneInfoTemplateTb.zon 按入口列出所有可选 zone。
 

@@ -356,7 +356,11 @@ button:active:not(:disabled){transform:translateY(1px)}
 .hd-tag{font-size:10px;color:var(--warn);border:1px solid var(--warn);border-radius:99px;
   padding:0 5px;margin-left:4px;font-weight:400}
 .hd-cur{color:var(--muted);overflow-wrap:anywhere}
-.hd-sel,.hd-sel select{min-width:0}
+.hd-sel{display:grid;grid-template-columns:minmax(0,1fr) 118px;gap:6px;align-items:center;min-width:0}
+.hd-sel select{min-width:0}
+.hd-manual{min-width:0;font-family:var(--mono,monospace);font-size:12px}
+.hd-manual:placeholder-shown{border-color:var(--line);opacity:.85}
+@media(max-width:600px){.hd-sel{grid-template-columns:minmax(0,1fr)}}
 .hd-ok{color:var(--ok)}
 .hd-err{color:var(--err)}
 @media(max-width:600px){.hd-row{grid-template-columns:minmax(0,1fr)}}
@@ -5003,7 +5007,11 @@ async function openHadalModal() {
           <div class="hd-name" title="${esc(e.name)}">${esc(entryLabel(e.name))}</div>
           <div class="hd-cur">${diskTxt}</div>
         </div>
-        <div class="hd-sel"><select class="hd-suit" aria-label="${esc(entryLabel(e.name))} · 目标期数" ${opts.length ? "" : "disabled"}>${sel}</select></div>
+        <div class="hd-sel">
+          <select class="hd-suit" aria-label="${esc(entryLabel(e.name))} · 目标期数">${sel}</select>
+          <input class="hd-manual" type="number" inputmode="numeric" placeholder="手填 zone_id"
+                 aria-label="${esc(entryLabel(e.name))} · 手填 zone_id" title="资源表里还没有的期数可以在这里直接填 zone_id（6/7 位数字）。填了就优先用它。">
+        </div>
       </div>`;
     }).join("")}
   `).join("");
@@ -5035,6 +5043,15 @@ async function openHadalModal() {
         <code>3.3.x = 620601/620611/620621</code>（其中 620611 就是官服 62061 那期）→
         <code>3.4.1 起 = 620631/620641/620651</code>。所以点开看不到 62061 是正常的。
         <b>危局（boss_challenge）不一样</b>：它是累积的，历史期全在表里，所以能挑老版本。
+      </div>
+      <div class="hint" style="line-height:1.6;margin-top:4px">
+        <b>下拉里没有？直接在右边手填 zone_id</b>——资源表更新总比官服慢一步，这一栏就是给那段时间用的。
+        你自己查到的期数（比如官服 62061 对应 CNBeta 的 <code>620611</code>）填进去就行，不用等我们发版。<br>
+        后端会先确认「这个 zone 在本机 <b>服务端</b>表里有没有层」：<br>
+        · <b>有层</b> → 照常下发（服务端只校验这一条，不校验它挂在哪个入口；不属于本入口的会给你一条黄色提醒）<br>
+        · <b>没层</b> → 直接拒（服务端一定会 Nak），提示你改表重编或换 id<br>
+        <span style="color:var(--muted)">⚠ 但「服务端收下了」不等于「进副本能看到东西」——客户端有自己的一份 zone 表，
+        查不到就渲染空白。这一点改服务端源码也解决不了（2026-11-13 实测过两轮）。</span>
       </div>
       <div class="hint" style="margin-top:6px">
         ${info.rmctlOk === false ? `
@@ -5084,22 +5101,38 @@ async function openHadalModal() {
     };
   }
 
+  // ★ 2026-11-28：一行有两个输入源 —— 下拉（本入口已有的期数）+ 手填（资源表里还没有的）。
+  //   手填优先，因为用户手填就是为了绕开「下拉里没有」。
   const readChanged = () => [...mask.querySelectorAll(".hd-row")].map(r => {
     const idx = +r.dataset.index;
-    const e = entries.find(x => x.index === idx);
-    const v = r.querySelector(".hd-suit").value;
-    return { index: idx, name: e.name, to: v === "" ? null : +v, sel: r.querySelector(".hd-suit") };
-  }).filter(x => x.to !== null);
+    const e = entries.find((x) => x.index === idx);
+    const selEl = r.querySelector(".hd-suit");
+    const manEl = r.querySelector(".hd-manual");
+    const manRaw = (manEl ? manEl.value : "").trim();
+    const manual = manRaw === "" ? null : Number(manRaw);
+    const selVal = selEl.value === "" ? null : +selEl.value;
+    const to = manual !== null && !Number.isNaN(manual) ? manual : selVal;
+    return { index: idx, name: e.name, to, manual: manual !== null, sel: selEl, man: manEl };
+  }).filter((x) => x.to !== null);
 
   const preview = () => {
     const changed = readChanged();
-    $("hdPreview").textContent = changed.length
-      ? changed.map(c => `${c.name} → ${c.to}`).join("\n") +
-        `\n\n共 ${changed.length} 项（其余不动）`
-      : "还没选任何要改的入口 —— 在要改的那一行选一个目标期数即可，没选的不会动。";
-    $("hdGo").disabled = !info.serverRunning || changed.length === 0;
+    const bad = changed.filter((c) => !Number.isInteger(c.to) || c.to <= 0 || c.to > 99999999);
+    $("hdPreview").textContent = bad.length
+      ? "这些 zone_id 看着不对（要正整数）：\n" + bad.map((c) => `${c.name} → ${c.to}`).join("\n")
+      : changed.length
+      ? changed.map((c) => `${c.name} → ${c.to}${c.manual ? "（手填）" : ""}`).join("\n") +
+        `\n\n共 ${changed.length} 项（其余不动）` +
+        (changed.some((c) => c.manual)
+          ? `\n\n手填的 zone_id 会先问后端「资源表里有没有这一期」，没有的话服务端一定会拒绝。`
+          : "")
+      : "还没选任何要改的入口 —— 在要改的那一行选一个目标期数，或直接在右边手填 zone_id；没填的不会动。";
+    $("hdGo").disabled = !info.serverRunning || changed.length === 0 || bad.length > 0;
   };
-  mask.querySelectorAll("select").forEach(el => { el.onchange = preview; });
+  mask.querySelectorAll("select,.hd-manual").forEach((el) => {
+    el.onchange = preview;
+    el.oninput = preview;
+  });
   $("hdCancel").onclick = () => mask.remove();
   mask.onclick = (e) => { if (e.target === mask) mask.remove(); };
   preview();
@@ -5121,6 +5154,8 @@ async function openHadalModal() {
           okN++;
           log(`危局期数：${c.name} → ${c.to}` +
               (r.persisted ? `（已写入 CALENDAR.bin，重启后保留）` : `（只改了内存：${r.persistError || "未写盘"}）`));
+          // 软提醒：zone 存在但不属于这个入口 —— 服务端照样收，但进副本可能空白
+          for (const w of (r.warnings || [])) log(w, "warn");
         } else {
           // ★ 失败原因必须能落到「可执行」上（2026-11-02 真事故）：
           //   以前这里只拼 `r.error || r.rmctl.stderr || r.rmctl.stdout || "失败"`，

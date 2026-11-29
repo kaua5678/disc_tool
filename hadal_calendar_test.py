@@ -135,6 +135,30 @@ def main() -> int:
        all("LayerName" not in n for v in zones.values() for z in v for n in z["names"]),
        str([n for v in zones.values() for z in v for n in z["names"]][:3]))
 
+    # --- 4c) ★ 2026-11-28：「下拉里没有的期数」要能手填 ---
+    #   用户报「危局更新了，但我们没对应选项」，朋友要求「自己填写代码，便于最新的时候总能使用」。
+    #   服务端 `modHadalZoneSchedule` 只校验两件事：entrance 合法 + zone 在表里有层，
+    #   **不校验 zone 属于哪个 entrance** —— 所以「表里有、但不属于本入口」必须放行。
+    a_z = h3.all_zones()
+    ok("all_zones 覆盖全部 zone（不只本入口）", len(a_z) >= len({z["id"] for v in zones.values() for z in v}),
+       f"{len(a_z)} 个")
+    ok("all_zones 带入口归属（给软提醒用）",
+       690532 in a_z and a_z[690532]["entrances"] == [16], str(a_z.get(690532)))
+    ok("zone_known 认得表里的 zone", h3.zone_known(690502) is not None)
+    ok("zone_known 对表外的 zone 返回 None（后端据此硬拦）", h3.zone_known(999999) is None)
+    ok("all_zones 的层数与分区视图一致",
+       a_z[620661]["layers"] == 8 and a_z[620661]["stages"] == 5,
+       str({k: a_z[620661][k] for k in ("layers", "stages")}))
+    # ★ 反查入口名不能用 entrance_ids()（它只返回特例 free_training→901），
+    #   否则软提醒里会全写成「未知入口」（2026-11-28 踩到并修）。
+    ok("能反查 zone 挂在哪个入口（690532 → boss_challenge_adversity_1）",
+       h3.entrance_names_for_zone(690532) == ["boss_challenge_adversity_1"],
+       str(h3.entrance_names_for_zone(690532)))
+    ok("zone 反查不会写成「未知入口」（恒等入口也要认得）",
+       h3.entrance_names_for_zone(620661) == ["hadal_zone_scheduled_1"],
+       str(h3.entrance_names_for_zone(620661)))
+    ok("表外 zone 反查返回空（不是报错）", h3.entrance_names_for_zone(999999) == [])
+
     # --- 5) ★★ 2026-11-02 真事故：判据要求 rmctl 打印 "ok:" ---
     #   上游 HEAD 的 rmctl 成功时**什么都不打印**（"ok: {s}" 是本机未提交的改动）。
     #   旧判据 `rc==0 and "ok:" in out` 会把「真的成功」判成失败，前端只剩两个字「失败」，

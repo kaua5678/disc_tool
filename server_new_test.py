@@ -22,8 +22,25 @@ import urllib.request
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
-PORT = 8815
 results = []
+
+
+def _free_port() -> int:
+    """挑一个**空闲**端口。
+
+    ★ 以前这里写死 8815（= config.json 的默认端口），于是用户自己开着配盘工具时，
+      本测试起的 server 绑不上端口 → 测试连到的是**用户那个实例**（legacy 路径），
+      整片 FAIL 且看起来像"新端支持坏了"（2026-11-29 真踩到）。
+      现在绑 0 让系统分配，绝不和真实例撞。
+    """
+    import socket
+
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+PORT = _free_port()
 
 
 def ok(name, cond, extra=""):

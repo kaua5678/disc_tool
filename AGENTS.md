@@ -43,6 +43,28 @@
   `server_new_test.py`(25，真 HTTP 全链路) + 旧端全套（smoke 351 / locate 28 / paths 41 /
   bin_roundtrip 16 / stat_labels 43 / element 21 / weapon_id 17 / hadal 20 / patch 61 / …）。
 
+## ★ 危局期数可以手填 zone_id（2026-11-29，改 hadal 前先读这条）
+
+用户原话：「危局更新了，但是我们没对应选项。朋友说他要自己填写代码，便于最新的时候总能使用」
+
+- **服务端 `modHadalZoneSchedule` 只校验两件事**：entrance 合法 + zone 在
+  `ZoneInfoTemplateTb` 里 `layer_count > 0`。**它不校验 zone 属于哪个 entrance。**
+  所以「表里有、但不属于本入口」是**服务端会接受的**，工具不该拦。
+- 现在的判据（**别改回按入口硬拦**）：
+  - 表里有层 → 放行；不属于本入口只给 `warnings` 软提醒（前端黄字日志）
+  - 表里没有层 → **仍然硬拦**（400）。这条不是「我们可能旧了」，是能当场确定服务端会 Nak。
+- 前端每行有 `input.hd-manual`（手填 zone_id），**手填优先于下拉**。
+- ★ 反查「这个 zone 挂在哪个入口」**必须用 `hadal.entrance_names_for_zone()`**，
+  不能用 `entrance_ids()` —— 那个只返回**特例**（`free_training -> 901`），
+  恒等入口不在里面，会全报「未知入口」（2026-11-29 踩到）。
+- ★★ **「服务端收下」≠「客户端能渲染」**：客户端有自己的一份 zone 表，查不到就空白。
+  这条 2026-11-13 用两轮实测钉死，改服务端源码永远解决不了。弹窗里的这段说明**别删**。
+- 上游目前就 3.5.0（`2c45ce6`），没有更新的分支；`origin/prod` 官服表也只有 690501/690502。
+  **下一期出来时先手填，别等我们发版**。
+
+细节见 `docs/devlog/2026-11-29.md`。
+
+
 ## ★ 跟到 3.5.0（2026-11-28，下次升版本先读这条）
 
 客户端 `CNBetaWin3.5.0`，`data.json` 已重生成。**结论先给：pb 结构没变，`gear_io`/`gen_usd`/`pb.py` 一行没改**。
@@ -89,7 +111,7 @@
 `encode_avatar_item` 必须写回，否则重建后跳回本体）。
 细节见 `docs/devlog/2026-11-23.md`。
 
-**回归**：`smoke_test.mjs`(380) · `skin_test.py`(24) · `update_chain_test.py`(32) · `bin_roundtrip`(16) · `check_ui.py`。
+**回归**：`smoke_test.mjs`(390) · `skin_test.py`(24) · `update_chain_test.py`(32) · `hadal_calendar_test.py`(28) · `bin_roundtrip`(16) · `check_ui.py`。
 
 ## 项目是什么
 
@@ -570,10 +592,10 @@
       `ok=True`；rc=1 有 stderr → 必须 `ok=False` 且把原文带出来）。
       ★ 假 rmctl 要用 `.bat`，用 `.py` 会 `WinError 193`（`rmctl_ready()` 只查 `is_file()`，
       但 Windows 不认无扩展名脚本）。
-  - 回归：`node smoke_test.mjs` 有 26 条危局/式舆断言（分组、不预选、空选项、磁盘记录标注、
+  - 回归：`node smoke_test.mjs` 有 36 条危局/式舆断言（分组、不预选、空选项、磁盘记录标注、
     canReadLive 提示、只提交选中项、禁用态、日志、失败必带退出码/命令/排查步骤、
     **老式舆显示 7 关 / 新式舆显示「5 关（表里 8 条）」**）；
-    `python hadal_calendar_test.py` 有 20 条（沙箱写盘、84 字节格式、报错不造目录、
+    `python hadal_calendar_test.py` 有 28 条（沙箱写盘、84 字节格式、报错不造目录、
     rmctl 失败不写盘、静默成功判成功、真失败带原始报错、修好后照常写、
     **stages 与 layers 分离 / old-new 按关数判 / 占位层名已过滤**）。
 
@@ -641,6 +663,10 @@
   最后 `verify_bin` + 与干净基准逐盘位比对（应为 0 漂移）。注意：服务启动会把**实际端口写回 config.json**，
   验证完记得把 port 改回 8765。
 - 改 `index.html` 后跑冒烟测试，全部须绿、运行期错误为空。
+- ★ **跑全量回归前先确认没有 `pythonw.exe server.py` 在跑**（用户自己的实例会占 8815）。
+  2026-11-29 真踩到：`server_new_test.py` 写死 8815 → 测试起的 server 绑不上 → 连到了用户那个
+  legacy 实例 → 整片 FAIL，看着像「新端支持坏了」。已改成 `PORT = _free_port()`，
+  但其它脚本要沿用这个做法，别写死端口。
 - **改了 `gear_io.py` / `server.py` 要重启 `python server.py` 才生效**（`server.py` 在请求里
   `from gear_io import …`，模块已进 `sys.modules` 就不会重读）。`index.html` 是静态文件，刷新页面即可。
 - **批量按行号替换 `setDirty` 会踩坑**：曾经把 `xxx.onchange = …` 这类 one-liner 整行冲掉。

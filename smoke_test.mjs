@@ -697,6 +697,41 @@ ok("Esc 关闭面板", !$("#helpPop").classList.contains("show"));
   ok("没改任何项时「改期数」按钮禁用", $("#hdGo").disabled === true);
   ok("未改时预览提示怎么用", /还没选任何要改的入口/.test($("#hdPreview").textContent));
 
+  // ★ 2026-11-28：资源表还没有的期数 → 每行右侧手填 zone_id（用户朋友要求「自己填写」）
+  //   服务端只校验「zone 有层」，不校验它挂在哪个入口，所以手填是有意义的。
+  ok("每一行都有「手填 zone_id」输入框",
+     $$("#hdMask .hd-row").every((r) => !!r.querySelector(".hd-manual")),
+     `${$("#hdMask .hd-manual").length} 个输入框`);
+  ok("手填框有说明（placeholder 能看懂）",
+     /手填 zone_id/.test($("#hdMask .hd-row[data-index='16'] .hd-manual").placeholder));
+  ok("弹窗里说明了「下拉里没有可以手填」",
+     /直接在右边手填 zone_id/.test($("#hdMask").textContent));
+  ok("弹窗里说明手填的两种后果（有层就下发 / 没层直接拒）",
+     /有层/.test($("#hdMask").textContent) && /没层/.test($("#hdMask").textContent));
+  ok("弹窗如实说「服务端收下 ≠ 客户端能渲染」",
+     /客户端有自己的一份 zone 表/.test($("#hdMask").textContent));
+  ok("手填框默认是空的（不预填、不冒充现状）",
+     $$("#hdMask .hd-manual").every((el) => el.value === ""));
+
+  const man16 = $("#hdMask .hd-row[data-index='16'] .hd-manual");
+  man16.value = "6909999";
+  man16.dispatchEvent(new w.Event("input", { bubbles: true }));
+  await sleep(20);
+  ok("手填后预览标出「（手填）」", /6909999（手填）/.test($("#hdPreview").textContent),
+     $("#hdPreview").textContent.split("\n")[0]);
+  ok("手填优先于下拉（下拉还是空的也能提交）", $("#hdGo").disabled === false);
+  man16.value = "-5";
+  man16.dispatchEvent(new w.Event("input", { bubbles: true }));
+  await sleep(20);
+  ok("手填非法值 → 按钮禁用并提示",
+     $("#hdGo").disabled === true && /看着不对/.test($("#hdPreview").textContent),
+     $("#hdPreview").textContent.split("\n")[0]);
+  man16.value = "";
+  man16.dispatchEvent(new w.Event("input", { bubbles: true }));
+  await sleep(20);
+  ok("清空手填后回到「不改」",
+     /还没选任何要改的入口/.test($("#hdPreview").textContent) && $("#hdGo").disabled === true);
+
   // 选成 690532（用户例子里的那个）
   sel16.value = "690532";
   sel16.dispatchEvent(new w.Event("change", { bubbles: true }));

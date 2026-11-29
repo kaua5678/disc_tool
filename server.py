@@ -2077,13 +2077,36 @@ class Handler(SimpleHTTPRequestHandler):
                 if not entrance:
                     self._json(400, {"ok": False, "error": f"没有 index={index} 这个入口"})
                     return
-                allowed = {z["id"] for z in hadal.zones_by_entrance().get(index, [])}
-                if allowed and zone_id not in allowed:
+                # ★★ 2026-11-28 放宽（用户：「危局更新了，但我们没对应选项」，朋友要能自己填）：
+                #   以前只认「本入口下的 zone」，而服务端 `modHadalZoneSchedule` 校验的是
+                #   **两件事**：① entrance 是合法枚举 ② 这个 zone 在 ZoneInfoTemplateTb 里有层。
+                #   **它根本不校验 zone 属于哪个 entrance**（gamesv/src/control/calendar.zig）。
+                #   于是官服新一期出来、CNBeta 资源表还没跟上时，用户选不到也填不了。
+                #   现在的口径和音擎那条一致：**表里有的 zone 就放行**，
+                #   不属于本入口的只给软提醒（warnings），绝不拦。
+                known = hadal.zone_known(zone_id)
+                warnings: list[str] = []
+                if known is None:
+                    # 表里完全没有 → 服务端必定 Nak。这条仍然硬拦：
+                    # 音擎那条放软是因为「我们可能只是旧了」，而这个能当场确定服务端会拒。
                     self._json(400, {
                         "ok": False,
-                        "error": f"zone {zone_id} 不属于 {entrance}（可选：{sorted(allowed)}）",
+                        "error": f"zone {zone_id} 在本机 ZoneInfoTemplateTb 里没有层，"
+                                 f"服务端一定会拒绝（Nak: invalid_parameter）。"
+                                 f"要么改资源表重新编译 remielle，要么换一个 id。",
                     })
                     return
+                allowed = {z["id"] for z in hadal.zones_by_entrance().get(index, [])}
+                if allowed and zone_id not in allowed:
+                    # ★ 别用 entrance_ids() 反查：那个函数只返回特例（free_training→901），
+                    #   其余恒等入口不在里面，会全报「未知入口」（2026-11-28 踩到）。
+                    others = hadal.entrance_names_for_zone(zone_id)
+                    warnings.append(
+                        f"zone {zone_id} 在表里存在（{known['layers']} 层），但不属于 {entrance}"
+                        f"（它挂在 {'、'.join(others) or '未知入口'} 下）。"
+                        f"服务端只校验「该 zone 有层」，所以大概率能改成功；"
+                        f"如果进副本是空白，那是客户端不认这个 zone，不是服务端的问题。"
+                    )
 
                 rm = run_rmctl(["mod-hadal-entrance", entrance, str(zone_id)])
                 persisted = None
@@ -2105,6 +2128,8 @@ class Handler(SimpleHTTPRequestHandler):
                     "entrance": entrance,
                     "index": index,
                     "zoneId": zone_id,
+                    "warnings": warnings,
+                    "zoneKnown": known,
                     "rmctl": rm,
                     "persisted": persisted,
                     "persistError": perr,
