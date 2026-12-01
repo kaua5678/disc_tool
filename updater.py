@@ -307,16 +307,44 @@ def _skip_count(cur: str, remote: str) -> int:
 
 
 def _newer(remote: str, cur: str) -> bool:
-    """版本比较：按数字段比，段数不同也能比（2026.11.1 vs 2026.11）。"""
+    """有比当前更新的版本吗。
+
+    ## 版本号方案换了（2026-12-01 用户定）
+
+    旧：`<年>.<月>.<序号>`（2026.11.36）
+    新：`<游戏版本>.<更新次数>`（3.5.0.0、3.5.0.1 …；游戏升到 3.6.0 就重成 3.6.0.0）
+    用户原话：「我们这个版本号按照游戏的来，游戏最新 3.5.0 我们就 3.5.0，后面写更新次数」。
+
+    ★★ **跨方案必须单独判**，不能硬比：
+      `[3,5,0,1] < [2026,11,36,0]` —— 只看数字的话，装了 2026.11.x 的人
+      会认为 3.5.0.x「更旧」，**永远收不到更新**（这是迁移期最大的坑）。
+    判据：第一段 ≥ 1000 = 旧方案（年份），否则是新方案（游戏主版本号，个位数）。
+
+    跨方案时怎么判「谁新」：
+      · 旧 → 新：**有新方案就提示**（不然老用户卡死在旧方案上）
+      · 新 → 旧：不提示（别让老 tag 把人拉回去）
+    这条只在迁移期起作用；等所有人都换到新方案后，两种方案不会同时出现。
+    """
     def norm(v: str) -> list[int]:
         out = []
-        for part in v.split("."):
+        for part in str(v).split("."):
             try:
                 out.append(int(part))
             except ValueError:
                 out.append(0)
         return out
+
+    def is_legacy(v: str) -> bool:
+        """旧方案 = 年.月.序号，第一段是四位年份（2026.11.36）。"""
+        try:
+            return int(str(v).split(".")[0]) >= 1000
+        except (ValueError, IndexError):
+            return False
+
     a, b = norm(remote), norm(cur)
+    if is_legacy(remote) != is_legacy(cur):
+        return is_legacy(cur) and not is_legacy(remote)   # 旧 → 新：算有新版
+
     n = max(len(a), len(b))
     a += [0] * (n - len(a))
     b += [0] * (n - len(b))

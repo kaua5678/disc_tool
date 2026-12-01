@@ -45,6 +45,7 @@ import hashlib
 import io
 import json
 import os
+import re
 import subprocess
 import sys
 import time
@@ -206,14 +207,59 @@ def collect(with_assets: bool = True) -> dict[str, Path]:
     return out
 
 
-def bump(ver: str) -> str:
-    """2026.11.0 → 2026.11.1（只动最后一段）"""
-    parts = ver.split(".")
+# ---------------------------------------------------------------- 版本号
+#
+# ★★ 2026-12-01 用户定的新口径：「我们这个版本号按照游戏的来，游戏最新 3.5.0
+#   我们就 3.5.0，后面写更新次数」。
+#   即 <游戏版本>.<更新次数>：第一个版本是 3.5.0.0，之后 3.5.0.1、3.5.0.2 …
+#   游戏升到 3.6.0 时重置成 3.6.0.0。
+#
+#   旧方案是 <年>.<月>.<序号>（2026.11.36）。**从旧方案迁到新方案有个坑（已实测）**：
+#   老 updater 的 _newer() 逐段比数字 —— `[3,5,0,1] < [2026,11,36,0]` ——
+#   所以**已经装着 2026.11.x 的机器会认为 3.5.0.x 更旧，永远收不到更新**。
+#
+#   处理办法（两件事都做了）：
+#   1. 新 updater 的 _newer() 加了「跨方案」判定：旧→新算有新版，新→旧不提示。
+#      以后的版本切换全都自动。
+#   2. **但已经装出去的老 updater 改不了**，它们看不到 3.5.0.0。所以这一版要求
+#      每台机器**手动覆盖一次**（把 update_<版本>.zip 解压到工具目录，或重装便携包）。
+#      覆盖一次之后，updater 就是新版，后续全自动。
+#   命令行的兜底：`python updater.py --check` 会打印它自己的判断，排障先看这个。
+
+
+def game_version() -> str:
+    """当前资源表对应的游戏版本（data.json 的 version），如 CNBetaWin3.5.0 → 3.5.0。"""
     try:
-        parts[-1] = str(int(parts[-1]) + 1)
-    except ValueError:
-        parts.append("1")
-    return ".".join(parts)
+        raw = json.loads((ROOT / "data.json").read_text(encoding="utf-8-sig")).get("version") or ""
+    except (json.JSONDecodeError, UnicodeDecodeError, OSError):
+        raw = ""
+    m = re.search(r"(\d+(?:\.\d+)+)", str(raw))
+    return m.group(1) if m else "0.0.0"
+
+
+def bump(ver: str) -> str:
+    """<游戏版本>.<次数>：3.5.0.0 → 3.5.0.1。
+
+    老版本号（2026.11.36 这种年.月.序号）不算「游戏版本」——传进来时按
+    game_version() 重新起一版 3.5.0.0。判断办法：第一段 ≥ 1000 就是老方案。
+    """
+    gv = game_version()
+    parts = str(ver).split(".")
+    is_legacy = False
+    try:
+        is_legacy = int(parts[0]) >= 1000
+    except (ValueError, IndexError):
+        is_legacy = True
+    if is_legacy:
+        return gv + ".0"
+    head = ".".join(parts[:-1])
+    # 游戏版本变了（3.5.0.x → 3.6.0）就从头计数
+    if head != gv:
+        return gv + ".0"
+    try:
+        return head + "." + str(int(parts[-1]) + 1)
+    except (ValueError, IndexError):
+        return gv + ".1"
 
 
 def plan_changes(files: dict[str, Path], cur: dict[str, str], prev: dict[str, str],
