@@ -447,7 +447,7 @@ button:active:not(:disabled){transform:translateY(1px)}
   <span style="flex:1" data-page-node-id="pUV9eZl44jZk2GH8Me7X3S"></span>
   <span class="hint" id="histEcho"></span>
   <span class="hint" id="dirtyEcho" data-page-node-id="rHwiXrxQoutkVWRCv12YZF"></span>
-  <button type="button" class="hbtn ghost" id="btnAutoSave">自动保存 开</button>
+  <button type="button" class="hbtn ghost" id="btnAutoSave">自动保存 关</button>
   <button type="button" class="hbtn ghost" id="btnHelp" title="快捷键说明（?）">⌨ 快捷键</button>
   <button type="button" class="hbtn ghost" id="btnCheckUpd" title="检查有没有新版本">⟳ 检查更新</button>
 </header>
@@ -476,7 +476,7 @@ button:active:not(:disabled){transform:translateY(1px)}
     </div>
     <div class="sidebar-group">
       <h3>存档状态</h3>
-      <div class="hint" id="localSaveEcho">本地存档：空</div>
+      <div class="hint" id="localSaveEcho" title="这是浏览器 localStorage 里的草稿，不是游戏存档。启动时优先读磁盘上的 USD_<uid>.bin；只有磁盘读不到时才回退到这份草稿。">浏览器草稿（刷新不丢，不是游戏存档）：空</div>
       <input type="file" id="fileBin" accept=".bin,application/octet-stream,*/*" style="display:none" data-page-node-id="FmVNP9eMgqyJ5THxElBsHY"/>
       <div class="hint" data-page-node-id="r9WYyE92bQR3CRDAz8ygQr">
         导入 = 选文件；导出 = 浏览器下载（不会写进任何游戏目录）。<br data-page-node-id="TyjeGgPiU0M78uABIL7OJV"/>
@@ -789,7 +789,11 @@ function restoreWork() {
 function updateLocalSaveEcho(savedAt) {
   const el = $("localSaveEcho");
   if (!el) return;
-  el.textContent = savedAt ? "本地存档：" + new Date(savedAt).toLocaleString() : "本地存档：空";
+  // ★ 别写成「本地存档」：它只是 browser localStorage 的草稿，和本机 USD_<uid>.bin 是两回事。
+  //   启动顺序是「磁盘存档优先 → 读不到才回退这份草稿 → 再没有才用种子档」。
+  el.textContent = savedAt
+    ? "浏览器草稿（刷新不丢，不是游戏存档）：" + new Date(savedAt).toLocaleString()
+    : "浏览器草稿（刷新不丢，不是游戏存档）：空";
 }
 // 首次启动默认档（项目内的 USD_666 种子）：解析不写盘，仅载入编辑器
 async function loadDefaultSeed() {
@@ -835,15 +839,21 @@ async function deployToLocal() {
       + "（点右上角「📁 路径」指定 remielle / 存档目录，或先「导出 bin」手动部署）", "err");
     return;
   }
-  // ★ 2026-11-17：服务端把玩家属性留在内存里，登录不读盘、下线反而把内存档写回磁盘。
-  //   服务端在跑的时候部署 = 白改（下一次下线就被覆盖）。Pam 邦布就是这么丢的。
+  // ★ 2026-12-01 订正（原话是错的，别再改回去）：
+  //   旧文案说「服务端只在第一次见到玩家时读档」—— 查 gamesv/src/app.zig:245-257 不成立：
+  //     · 只有 getOrCreate.created（账号第一次出现）才 setDefaults + savePlayer
+  //     · 已有玩家**每次登录**都 loadPlayerProperties 重新读盘
+  //   真正会覆盖文件的是「玩家下线 / 被踢 / 服务端退出」时的 savePlayer（把内存档写回盘）。
+  //   所以：服务端开着但角色**不在线** → 部署直接生效，不用停服、不用重启。
+  //   只有角色在线（或还挂着会话）时才必须先把人踢下线。
   if (h.serverRunning) {
     const go = confirm("检测到游戏服务端正在运行。\n\n"
-      + "服务端只在「第一次见到这个玩家」时读档；之后一直用内存里的属性，"
-      + "玩家下线时再把内存档写回磁盘。所以现在部署会被覆盖（Pam 邦布就是这样丢的）。\n\n"
-      + "正确顺序：关掉标题含「remielle 服务端」的窗口 → 部署 → 重新启动服务端 → 登录。\n\n"
-      + "仍要强行写入吗？（不推荐）");
-    if (!go) { log("部署已取消：先停服务端再部署，否则会被内存档覆盖", "err"); return; }
+      + "只要角色不在线，部署就是直接生效的 —— 不用停服、不用重启。\n"
+      + "服务端在「登录时」读盘；会覆盖文件的是「玩家下线 / 被踢 / 服务端退出」。\n\n"
+      + "但如果游戏客户端还开着（角色在线或停在标题界面），下线那一刻它会用内存档把文件盖回去。\n"
+      + "那种情况请先在客户端里退出登录 / 关掉客户端，再部署。\n\n"
+      + "现在继续写入吗？");
+    if (!go) { log("部署已取消：先把角色退出登录（或关客户端）再部署", "err"); return; }
   }
   const uid = +$("saveUid").value || 666;
   const elsewhere = await diskChangedElsewhere();
@@ -852,9 +862,10 @@ async function deployToLocal() {
     + `（这个页面载入的是 ${new Date(G.diskMtime * 1000).toLocaleString()} 那份）。\n`
     + `继续会用**当前页面**的工作集覆盖它，别处的改动会丢。确定要覆盖吗？`)) return;
   if (!confirm(`把当前工作集写入本机 USD_${uid}.bin？会覆盖该 UID 的现有存档。\n\n`
-    + `提醒：必须先停掉游戏服务端（不是只要角色下线）。gamesv 只在第一次见到玩家时读档，`
-    + `之后一直用内存属性，下线时会把内存档写回磁盘 —— 服务端在跑时写入会被覆盖。`
-    + `正确顺序：停服务端 → 部署 → 重开服务端 → 登录。`)) return;
+    + `前提：这个角色现在必须不在线（客户端已退出登录 / 已关掉）。\n`
+    + `gamesv 在登录时读盘，在下线 / 被踢 / 服务端退出时用内存档把文件盖回去 —— `
+    + `角色在线时写入会被覆盖。\n`
+    + `角色不在线时：部署完直接登录就能看到，不用重启服务端。`)) return;
   const payload = buildExportPayload();
   if (!payload) return;
   let data = await api("/api/bin/build", { ...payload, write: true });
@@ -908,18 +919,25 @@ function setDirty(v, mark) {
   if (v) {
     pushHistory(mark && mark.label); // 每次改动记一步，可 Ctrl+Z 回滚
     scheduleSaveWork();              // 任何改动都自动落本地存档（草稿）
-    scheduleAutoDeploy();            // 顺便自动写回本机 USD_<uid>.bin（可关）
+    scheduleAutoDeploy();            // 只有手动开了「自动保存」才会写盘（默认关，见下面的说明）
   }
 }
 
-/* ===== 自动保存 =====
- * 改完不用手动点「部署到本机」：停手 1.2s 后自动写回 USD_<uid>.bin。
- * 安全性：write_bin 每次写盘前都会备份（.bak2 + backups/ 保留最近 20 份），
- *        且撤销栈照常记录，Ctrl+Z 能回滚（回滚本身也是一次改动，会再触发自动保存）。
- * 只在「本机存档目录可用」时才写；目录不可用就只留 localStorage 草稿。
+/* ===== 自动保存（写盘）=====
+ * 停手 1.2s 后自动把整份工作集写回 USD_<uid>.bin。
+ *
+ * ★★ 2026-12-01 起**默认关**（用户决定，别改回默认开）：
+ *   这条链路只认「存档目录能不能写」，不知道角色在不在线。而 gamesv 的规矩是
+ *   「登录时读盘、下线/被踢时把**内存档**写回盘」，所以角色在线时自动保存写进去的东西
+ *   一定会被下一次下线覆盖 —— 可界面照样打「已自动写入 hh:mm:ss」，造成「保存成功了、
+ *   游戏里却没变、还得再点一次部署」的错觉，备份目录那 20 个槽位也会被这种假写入占掉。
+ *
+ * 关掉之后：改动照样进撤销栈 + localStorage 草稿（scheduleSaveWork，永远开），
+ *          写盘只走用户亲手点的「部署到本机」（那里有在线 / 被别处改过两道确认）。
+ * 想开回来：点右上角「自动保存 关」→ 开。开关状态存在 localStorage。
  */
 const AUTOSAVE_KEY = "discTool.autosave";
-G.autosave = localStorage.getItem(AUTOSAVE_KEY) !== "0"; // 默认开
+G.autosave = localStorage.getItem(AUTOSAVE_KEY) === "1";  // 默认关：只有明确存过 "1" 才开
 let autoTimer = null, autoBusy = false, autoPending = false, autoCount = 0;
 
 function scheduleAutoDeploy() {
@@ -1014,8 +1032,14 @@ function toggleAutoSave() {
   G.autosave = !G.autosave;
   localStorage.setItem(AUTOSAVE_KEY, G.autosave ? "1" : "0");
   renderAutoSaveBtn();
-  if (G.autosave) { scheduleAutoDeploy(); log("自动保存：开"); }
-  else { clearTimeout(autoTimer); log("自动保存：关（需手动点「部署到本机」）"); }
+  if (G.autosave) {
+    scheduleAutoDeploy();
+    log("自动保存：开 —— 改动会直接写回本机存档。"
+      + "注意角色必须不在线，否则下线那一刻会被内存档覆盖；不放心就还是手动点「部署到本机」。", "warn");
+  } else {
+    clearTimeout(autoTimer);
+    log("自动保存：关 —— 改动只在页面里，要点「部署到本机存档」才会写盘（推荐）");
+  }
 }
 
 function renderAutoSaveBtn() {
@@ -1025,8 +1049,11 @@ function renderAutoSaveBtn() {
   b.classList.toggle("primary", !!G.autosave);
   b.classList.toggle("ghost", !G.autosave);
   b.title = G.autosave
-    ? "改动后自动写回本机 USD_<uid>.bin（写盘前自动备份，可用 Ctrl+Z 撤销）。\n注意：改盘前先让游戏角色下线 —— gamesv 只在下线时把内存档写回文件、只在登录时读档。"
-    : "关闭后需手动点「部署到本机」才会写入";
+    ? "开着：停手 1.2 秒后自动把改动写回本机 USD_<uid>.bin（写盘前自动备份）。\n"
+      + "只适合「角色不在线」时改盘 —— gamesv 在登录时读盘、在下线/被踢时把内存档写回文件，"
+      + "在线时自动写入的会被盖回去。\n点一下可以关掉。"
+    : "关着（推荐）：改动只留在页面里，点「部署到本机存档」才写盘。\n"
+      + "点一下可以打开自动写盘（角色必须不在线）。";
 }
 
 async function api(path, body) {
@@ -2118,9 +2145,9 @@ function renderEditor() {
             <div class="narrow"><button class="ghost" id="eClear">清空该位置</button></div>
           </div>
           <div class="hint">改任意下拉会自动记住；切换位置/角色会先保存再切换。点「导出 bin」下载。</div>
-          <div class="hint" style="color:var(--warn)">⚠ 改盘前先让角色<b>下线</b>（退到登录界面 / 关客户端），改完再登录才生效：
-            gamesv 只在<b>登录时</b>读 USD_&lt;uid&gt;.bin，而角色<b>下线/被踢的那一刻会把内存档写回文件</b>，
-            在线时改的文件会被盖回去（见 README「改存档：角色下线 → 改 → 重启 gamesv → 再登录」）。</div>
+          <div class="hint" style="color:var(--warn)">⚠ 改盘前先让角色<b>退出登录</b>（退回标题 / 关客户端），改完点「部署到本机存档」，再登录就生效：
+            gamesv 在<b>登录时</b>读 USD_&lt;uid&gt;.bin，而角色<b>下线 / 被踢 / 服务端退出时会把内存档写回文件</b> ——
+            在线时改的文件会被盖回去。<b>角色不在线的话不用重启服务端</b>。</div>
         </div>
         <aside class="disc-overview" aria-labelledby="disc-overview-title">
           <div class="sec-head"><h3 id="disc-overview-title">装备总览</h3></div>
@@ -4896,7 +4923,7 @@ $("btnPaths").onclick = openPathsModal;
  * 走 remielle 的 `zig build ctl -- mod-hadal-entrance <入口> <zone_id>`。
  *
  * 和改盘的区别（很重要，别混）：
- *  - 改盘写 USD_<uid>.bin，角色下线那一刻 gamesv 用内存档覆盖文件 —— 所以必须下线再改。
+ *  - 改盘写 USD_<uid>.bin，角色下线 / 被踢那一刻 gamesv 用内存档覆盖文件 —— 所以要退出登录再改。
  *  - 改期数只动 gamesv **内存里的 calendar**（+ 我们额外写的 CALENDAR.bin），
  *    和 USD_*.bin 完全无关，所以角色退出**不会**把它盖回去（不是因为管理员权限，
  *    纯粹是两条独立的持久化路径）。但要求服务端在跑，否则 rmctl 连不上 15810/udp。

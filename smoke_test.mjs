@@ -2119,6 +2119,85 @@ ok("Esc 关闭面板", !$("#helpPop").classList.contains("show"));
     w.fetch = realFetch8;
   }
 
+  // --- 自动保存默认关（2026-12-01 用户决定 A）---
+  // 这条链路不知道角色在不在线，写进去会被「下线时内存档回写」覆盖，界面却打「已自动写入」。
+  // 所以默认关、写盘只走用户亲手点的「部署到本机」。别改回默认开。
+  {
+    ok("自动保存默认关（localStorage 里没存过就是关）", GG().autosave === false, "autosave=" + GG().autosave);
+    ok("按钮文案是「自动保存 关」",
+       ($("#btnAutoSave").textContent || "").trim() === "自动保存 关", $("#btnAutoSave").textContent);
+    ok("按钮 title 说明默认关是推荐、且要先退出登录",
+       /推荐/.test($("#btnAutoSave").title) && /不在线|退出登录/.test($("#btnAutoSave").title),
+       $("#btnAutoSave").title.slice(0, 30));
+    // 关着的时候 scheduleAutoDeploy 不能排定时器（= 不会偷偷写盘）
+    w.eval("autoTimer = null");
+    w.eval("scheduleAutoDeploy()");
+    ok("关着时 scheduleAutoDeploy 不排定时器（不会偷偷写盘）", w.eval("autoTimer") === null);
+    // 点开 → 状态进 localStorage、"1"
+    $("#btnAutoSave").click();
+    ok("点一下能开，且状态写进 localStorage",
+       GG().autosave === true && w.localStorage.getItem("discTool.autosave") === "1",
+       "autosave=" + GG().autosave + " ls=" + w.localStorage.getItem("discTool.autosave"));
+    // 开着才排定时器
+    w.eval("autoTimer = null");
+    w.eval("scheduleAutoDeploy()");
+    const armed = w.eval("autoTimer");
+    ok("开着时 scheduleAutoDeploy 会排定时器", armed !== null && armed !== undefined);
+    w.eval("clearTimeout(autoTimer); autoTimer = null");
+    // 点回去 → "0"
+    $("#btnAutoSave").click();
+    ok("再点一下关回去，localStorage 记 \"0\"",
+       GG().autosave === false && w.localStorage.getItem("discTool.autosave") === "0");
+    ok("按钮 title 关着时给出正确的下一步（点「部署到本机存档」）",
+       /部署到本机存档/.test($("#btnAutoSave").title), $("#btnAutoSave").title.slice(0, 30));
+  }
+
+  // --- 本地草稿 ≠ 游戏存档（2026-12-01 之前叫「本地存档」，用户误以为改完就在前端保存好了）---
+  {
+    const txt = $("#localSaveEcho").textContent;
+    ok("★ 浏览器草稿的标签不再叫「本地存档」（避免和 USD_<uid>.bin 混淆）",
+       /浏览器草稿/.test(txt) && !/^本地存档/.test(txt), txt);
+    ok("草稿标签说明它不是游戏存档",
+       /不是游戏存档/.test(txt) || /不是游戏存档/.test($("#localSaveEcho").title || ""),
+       txt);
+  }
+
+  // --- 部署确认框文案：2026-12-01 订正「只在第一次见到玩家时读档」这句错话 ---
+  // 真源码 gamesv/src/app.zig:245-257：只有账号第一次出现才 setDefaults；
+  // 已有玩家**每次登录**都 loadPlayerProperties 重新读盘。会覆盖文件的是下线/被踢时的 savePlayer。
+  // 所以角色不在线时部署直接生效，不用停服、不用重启。
+  {
+    const said = [];
+    const realConfirm = w.confirm;
+    const realFetchC = w.fetch;
+    let built = 0;
+    w.confirm = (msg) => { said.push(String(msg)); return true; };
+    w.fetch = async (url, opts) => {
+      const u = String(url);
+      if (u.includes("/api/health")) return { ok: true, status: 200, json: async () => ({
+        ok: true, rmctl: true, saveDirOk: true, saveDir: "D:/x", serverRunning: true, version: "test" }) };
+      if (u.includes("/api/bin/build")) { built++; return { ok: true, status: 200,
+        json: async () => ({ ok: true, written: true, bytes: 100, check: { ok: true }, mtime: 1 }) }; }
+      if (u.includes("/api/save/meta")) return { ok: true, status: 200, json: async () => ({ ok: true, exists: false }) };
+      return realFetchC(url, opts);
+    };
+    const Gc = GG();
+    Gc.data = Gc.data || { agents: [], weapons: [], bagDiscs: [], buddies: [] };
+    Gc.diskMtime = null;
+    await w.deployToLocal();
+    const all = said.join("\n---\n");
+    ok("服务端在跑时部署仍然会先问一句（不静默覆盖）", said.length >= 1, `弹了 ${said.length} 次`);
+    ok("★ 不再说「只在第一次见到这个玩家时读档」（那句是错的）",
+       !/第一次见到这个玩家/.test(all), all.slice(0, 60));
+    ok("★ 明确告诉用户：角色不在线就不用停服/重启",
+       /不用停服|不用重启/.test(all), all.slice(0, 60));
+    ok("★ 说清服务端在跑时也会被覆盖的时机（下线 / 被踢 / 服务端退出）",
+       /下线/.test(all) && /被踢/.test(all), all.slice(0, 60));
+    ok("确认后照常写入（文案改动不影响部署本身）", built === 1, "build 调用 " + built + " 次");
+    w.confirm = realConfirm;
+    w.fetch = realFetchC;
+  }
+
   w.fetch = realFetch7;
 }
 

@@ -20,8 +20,9 @@
     python fix_weapon.py --fix --uid 666
     python fix_weapon.py --save-dir "D:\\zzz\\3.2\\remielle\\Persistent\\LocalStorage"
 
-★ 动手前必须让角色下线（游戏侧没有热更：USD_*.bin 只在登录时读、断线时被内存档覆盖）。
-   顺序：下线 → 跑本脚本 → 重启 gamesv → 再登录。
+★ 动手前必须让角色退出登录（游戏侧没有热更：USD_*.bin 在登录时读，
+   下线 / 被踢时用内存档覆盖文件）。
+   顺序：退出登录 → 跑本脚本 → 再登录。（角色不在线时不用重启 gamesv）
 """
 
 from __future__ import annotations

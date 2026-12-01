@@ -40,7 +40,7 @@
   以及「新端没有战斗结算 pb / 危局是编译期常量 / 旧档不能转新端」这几条结论，
   全在 **`docs/devlog/2026-11-14.md`**，动手前先读那篇。
 - 回归：`player_storage_test.py`(42) · `locate_new_test.py`(29) · `build_data_test.py`(35) ·
-  `server_new_test.py`(25，真 HTTP 全链路) + 旧端全套（smoke 351 / locate 28 / paths 41 /
+  `server_new_test.py`(25，真 HTTP 全链路) + 旧端全套（smoke 405 / locate 28 / paths 41 /
   bin_roundtrip 16 / stat_labels 43 / element 21 / weapon_id 17 / hadal 20 / patch 61 / …）。
 
 ## ★ 危局期数可以手填 zone_id（2026-11-29，改 hadal 前先读这条）
@@ -111,7 +111,7 @@
 `encode_avatar_item` 必须写回，否则重建后跳回本体）。
 细节见 `docs/devlog/2026-11-23.md`。
 
-**回归**：`smoke_test.mjs`(390) · `skin_test.py`(24) · `update_chain_test.py`(32) · `hadal_calendar_test.py`(28) · `bin_roundtrip`(16) · `check_ui.py`。
+**回归**：`smoke_test.mjs`(405) · `skin_test.py`(24) · `update_chain_test.py`(32) · `hadal_calendar_test.py`(28) · `bin_roundtrip`(16) · `check_ui.py`。
 
 ## 项目是什么
 
@@ -390,14 +390,20 @@
   - `planLoadout()` 收到 `o.unlimited` 时才放开「副词条不与主词条同 key」和 1/2/3 号位主词条自选
     （冒烟测试断言的就是**默认**口径，别把默认口径改掉）。
 
-- **游戏侧没有热更（很重要）**：remielle 的 `gamesv` 只在**登录时**读
-  `Persistent/LocalStorage/USD_<uid>.bin`（`Server.loadPlayerProperties` ← 登录分支），
-  而写盘 `savePlayer` 只在**客户端断线**和**被踢**时触发
-  —— 也就是**角色下线那一刻用内存档覆盖文件**（README：「在线退出会把内存档盖回去」）。
-  所以正确姿势是：**角色下线 → 工具改+部署 → （建议）重启 gamesv → 再登录**。
-  在线时改文件 = 白改；改完不重新登录 = 不生效。工具 UI 里这条已经写成红字提示（编辑器底部 + 部署确认框 +
-  自动保存按钮 title），**别删**。源码在 `F:\3.2\remielle\gamesv\src\{app.zig,Server.zig,Persistent.zig}`，
-  要复核就搜 `savePlayer(` / `loadPlayerProperties(` 的调用点。
+- **改盘什么时候生效（2026-12-01 订正，旧版这段写错了一句）**：
+  - `gamesv` **登录时读盘**（`app.zig:245-257`：只有账号**第一次出现**才 `setDefaults`，
+    已有玩家**每次登录**都 `loadPlayerProperties` 重新读 `USD_<uid>.bin`）。
+    ★ 旧版这里写的是「只在第一次见到这个玩家时读档」——**错的**，害得用户每次部署都白停一次服务端。
+  - 会**覆盖文件**的是 `savePlayer`：玩家**下线 / 被踢 / 服务端退出**时把内存档写回盘。
+  - 所以正确姿势：**角色退出登录（退回标题 / 关客户端）→ 工具改 + 点「部署到本机存档」→ 再登录**。
+    **角色不在线时不用停服、不用重启 gamesv**，部署直接生效。
+  - 在线时改文件 = 白改（下一次下线被内存档盖回去）。
+  - ★★ **自动保存（写盘）默认关**（2026-12-01 用户选的 A）：它只认「存档目录能写」，
+    不知道角色在不在线，在线时会打出「已自动写入」的假成功，还把 `backups/` 的 20 个槽位占掉。
+    改动照样进撤销栈 + localStorage 草稿（`scheduleSaveWork` 永不关）；写盘只走用户亲手点的部署。
+    `G.autosave = localStorage.getItem(AUTOSAVE_KEY) === "1"` —— **别改回默认开**。
+  - 源码在 `F:\3.2\remielle\gamesv\src\{app.zig,Server.zig,Persistent.zig}`，
+    要复核就搜 `savePlayer(` / `loadPlayerProperties(` 的调用点。
 - **盘位操作对背包的影响**（用户会盯着顶部「穿着 / 背包」数）：
   - 拖到虚线区卸下 → 背包 +1；「清空该位置」→ 背包 +1；「一键生成」覆盖 → 旧盘全部退回背包（+N）。
   - 「从仓库穿戴」到某位置 → 背包 -1，原来那件退回背包（净 0 或 -1）。
