@@ -94,6 +94,29 @@ def main() -> int:
     log.write_text(LOG_LOGIN + "\n" + LOG_DISC + "\n" + LOG_LOGIN + "\n", encoding="utf-8")
     ok("断开后又登录 → 又算在线", server.online_uids() == {666}, str(server.online_uids()))
 
+    # --- 1b) ★★ "假在线"（2026-12-01 用户报「我说你这个不让改啊」）---
+    # 日志里出现过：error(...::control): kick-player: player uid 666 is not online
+    # 服务端明确说这人不在线，旧逻辑照样判在线 → 每次部署白弹踢人确认，
+    # 踢完复核又判定还在线 → 永远改不了。现在把这条 error 当成"服务端亲口说没有会话"。
+    K = "error(remielle-gamesv::control): kick-player: player uid 666 is not online"
+    L2 = "debug(remielle-gamesv): player from 127.0.0.1:22222 has logged in into account with uid 666"
+
+    log.write_text(LOG_LOGIN + "\n" + K + "\n", encoding="utf-8")
+    ok("★★ 服务端说「kick-player ... is not online」→ 必须判离线（别假在线）",
+       server.online_uids() == set(), str(server.online_uids()))
+
+    log.write_text(LOG_LOGIN + "\n" + K + "\n" + L2 + "\n", encoding="utf-8")
+    ok("★★ 踢失败之后又登录 → 必须重新判在线（不能把后面的登录一起抹掉）",
+       server.online_uids() == {666}, str(server.online_uids()))
+
+    log.write_text(LOG_LOGIN + "\n" + LOG_DISC + "\n" + K + "\n" + L2 + "\n", encoding="utf-8")
+    ok("断开→kick失败→重连 的序列仍然判在线", server.online_uids() == {666},
+       str(server.online_uids()))
+
+    log.write_text(LOG_LOGIN + "\n" + LOG_OTHER_LOGIN + "\n" + K + "\n", encoding="utf-8")
+    ok("kick 只影响它点名的 uid（777 不受牵连）",
+       server.online_uids() == {777}, str(server.online_uids()))
+
     # --- 2) online_state 的三态 ---
     log.write_text(LOG_LOGIN + "\n", encoding="utf-8")
     st = server.online_state(666)
