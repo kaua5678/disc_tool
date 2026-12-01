@@ -40,8 +40,23 @@
   以及「新端没有战斗结算 pb / 危局是编译期常量 / 旧档不能转新端」这几条结论，
   全在 **`docs/devlog/2026-11-14.md`**，动手前先读那篇。
 - 回归：`player_storage_test.py`(42) · `locate_new_test.py`(29) · `build_data_test.py`(35) ·
-  `server_new_test.py`(25，真 HTTP 全链路) + 旧端全套（smoke 411 / locate 28 / paths 41 /
+  `server_new_test.py`(25，真 HTTP 全链路) + 旧端全套（smoke 414 / locate 28 / paths 41 /
   bin_roundtrip 16 / stat_labels 43 / element 21 / weapon_id 17 / hadal 20 / patch 61 / …）。
+
+## ★ 版本号用 2026.x，别再改（2026-12-01 折腾过一次，撤回了）
+
+用户原话：「实在不行撤回版本号，继续用我们的2026版本算了」。
+
+- **现行口径**：`<年>.<月>.<序号>` → `2026.11.38`。`pack_update.py` 的 `bump()` 只动最后一段。
+- **试过并撤回的方案**：「按游戏版本号」`3.5.0.0 / 3.5.0.1`。撤回原因（**别再试**）：
+  老 updater 的 `_newer()` 逐段比数字，`[3,5,0,1] < [2026,11,36,0]` —— 已经装着 2026.11.x
+  的机器会认为新方案「更旧」，**永远收不到更新**。要迁移必须「先发过渡版 → 等所有用户
+  确认装上 → 再切」，三步缺一不可。我第一次就是两个 release 连着发，过渡版当 latest 的
+  时间窗口只有 4 分钟，谁都没看到 → 用户报「这个踢人更新说不能更」。
+- 那个 `v3.5.0.0` release 已经删掉了。`updater._newer()` 里还留了一条**最小兼容**：
+  第一段 < 1000（= 误发的游戏版本号）永远算旧，好让误装过的机器自动回到 2026.x 主线。
+- `_release/state.json` 的 `version` 是打包的基准，**不要手改成别的方案**
+  （改错了 `bump()` 会推出奇怪的值；它的分支会参考 state 里的上一个版本来续号）。
 
 ## ★ 危局期数可以手填 zone_id（2026-11-29，改 hadal 前先读这条）
 
@@ -111,7 +126,7 @@
 `encode_avatar_item` 必须写回，否则重建后跳回本体）。
 细节见 `docs/devlog/2026-11-23.md`。
 
-**回归**：`smoke_test.mjs`(411) · `skin_test.py`(24) · `update_chain_test.py`(32) · `hadal_calendar_test.py`(28) · `bin_roundtrip`(16) · `check_ui.py`。
+**回归**：`smoke_test.mjs`(414) · `skin_test.py`(24) · `update_chain_test.py`(32) · `hadal_calendar_test.py`(28) · `bin_roundtrip`(16) · `check_ui.py`。
 
 ## 项目是什么
 
@@ -422,10 +437,30 @@
     读不到日志 → `known=False`，**不许**据此断言「没人在线」（前端如实提醒）。
   - ★ **`/api/health` 以前漏了 `serverRunning` 字段**，而 `deployToLocal` 一直在读它
     —— 那个「服务端在跑」的确认框**从来没弹过**。别删这个字段（`online_kick_test.py` 守着）。
-  - 回归：`python online_kick_test.py`（22 条：日志解析三态 / known=False / no_entry 不算失败 /
-    health 带 serverRunning / 两个接口真 HTTP）+ `node smoke_test.mjs` 里 10 条
-    （在线→踢→写 的调用顺序、弹窗必须说「会踢下线」、取消时既不踢也不写、
-    不在线时不踢直接写、判断不了时如实提醒、**弹窗里不许出现「正在战斗」**）。
+  - ★★ **坑 A：「假在线」导致永远改不了（2026-12-01 用户报「我说你这个不让改啊」）**：
+    日志里出现 `error(remielle-gamesv::control): kick-player: player uid 666 is not online`
+    —— 服务端亲口说这人不在线，可我们靠 login/disconnect 推出来的集合还认为他在线，
+    于是「踢完复核 → 仍在线 → 中止」。两条原因：① `Server.kick()` **完全不写日志**，
+    踢成功后日志里没有任何痕迹；② 「登录过、没看到 disconnect」≠「现在还在线」
+    （异常退出 / 旧会话残留都会留下假象）。
+    → 现在把那条 `kick-player ... is not online` 当成**服务端亲口说的反证**，见到就地划掉该 uid；
+    → **并且彻底删掉了「踢完再用日志复核」那道闸**：rmctl 的返回值才是权威
+      （rc=0 = 踢成功；no_entry = 本来就不在线）。日志只用于「要不要提示你踢人」，
+      **绝不拿它当写盘前的硬闸**。
+  - ★★ **坑 B：kick 之后服务端还在写盘（2026-12-01 用户问「踢人后服务器还要写回磁盘吗」）**：
+    `control/player.zig` 的顺序是 `sendEvent(Ack)` **在前**、`server.kick(...)` 在后，
+    而 `kick()` 第一件事就是 `savePlayer()`。所以 **rmctl 拿到 ACK 时服务端可能还在写盘**，
+    固定 sleep 一个值是在赌 —— 赌输了就是「我们写完 → 服务端又盖回去」。
+    → `deployToLocal` 现在调 `waitDiskSettled(uid, {quietMs:900, maxMs:6000})`：
+      轮询 `/api/save/meta` 直到 **mtime+size 连续 900ms 不变** 才继续；
+      到 maxMs 还在变就**放弃本次写入**（写了也会被盖），让用户过几秒再点。
+    → 落定之后要**把 `G.diskMtime` 基线跟过去**，否则 `diskChangedElsewhere()` 会把
+      服务端这次写盘误判成「别处改过」，多弹一个莫名其妙的覆盖确认。
+  - 回归：`python online_kick_test.py`（26 条：日志解析 / **假在线反证** / 顺序敏感 /
+    known=False / no_entry 不算失败 / health 带 serverRunning / 两个接口真 HTTP）
+    + `node smoke_test.mjs` 里 14 条（online→kick→**meta* 等落定**→build 的完整顺序、
+    弹窗必须说「会踢下线」、取消时既不踢也不写、不在线时不踢直接写、判断不了时如实提醒、
+    **弹窗里不许出现「正在战斗」**、踢完不许再用日志复核）。
 - **盘位操作对背包的影响**（用户会盯着顶部「穿着 / 背包」数）：
   - 拖到虚线区卸下 → 背包 +1；「清空该位置」→ 背包 +1；「一键生成」覆盖 → 旧盘全部退回背包（+N）。
   - 「从仓库穿戴」到某位置 → 背包 -1，原来那件退回背包（净 0 或 -1）。

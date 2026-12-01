@@ -2182,7 +2182,7 @@ ok("Esc 关闭面板", !$("#helpPop").classList.contains("show"));
     const run = async (onlineResp, opts = {}) => {
       const said = [];
       const calls = [];
-      let built = 0, kicked = 0;
+      let built = 0, kicked = 0, metaSeq = 0;
       w.confirm = (msg) => { said.push(String(msg)); return opts.answer !== false; };
       w.fetch = async (url, o) => {
         const u = String(url);
@@ -2197,7 +2197,13 @@ ok("Esc 关闭面板", !$("#helpPop").classList.contains("show"));
           return { ok: true, status: 200, json: async () => (opts.kickResp || { ok: true, kicked: true, detail: "已踢掉 uid 666 的在线会话（客户端会掉线，重新登录即可）" }) }; }
         if (u.includes("/api/bin/build")) { built++; calls.push("build"); return { ok: true, status: 200,
           json: async () => ({ ok: true, written: true, bytes: 100, check: { ok: true }, mtime: 1 }) }; }
-        if (u.includes("/api/save/meta")) return { ok: true, status: 200, json: async () => ({ ok: true, exists: false }) };
+        if (u.includes("/api/save/meta")) {
+          calls.push("meta");
+          // 模拟「服务端踢完在写盘」：前两次 mtime 变，之后稳定 —— waitDiskSettled 应该等到稳定再走
+          metaSeq++;
+          const mt = metaSeq <= 2 ? (1000 + metaSeq) : 1003;
+          return { ok: true, status: 200, json: async () => ({ ok: true, exists: true, size: 100, mtime: mt }) };
+        }
         return realFetchC(url, o);
       };
       const Gc = GG();
@@ -2213,12 +2219,31 @@ ok("Esc 关闭面板", !$("#helpPop").classList.contains("show"));
       return { said, calls, built, kicked, all: said.join("\n---\n") };
     };
 
-    // ① 在线（不在战斗）→ 必须先 online、再 kick、最后 build
+    // ① 在线 → 必须先 online、再 kick、最后 build
     {
       const r = await run({ ok: true, known: true, online: true, serverRunning: true });
-      ok("★ 角色在线时部署会先踢人再写盘（顺序 online → kick → build）",
-         r.calls.join(",") === "online,kick,online,build" || r.calls.join(",").startsWith("online,kick"),
-         r.calls.join(","));
+      // 顺序必须是：先问在线 → 再踢 → 等写盘落定（若干次 meta）→ 最后才 build。
+      // 别把断言写成完全等于 "online,kick,build"：中间那些 meta 是**必须存在**的等待。
+      {
+        const iOnline = r.calls.indexOf("online");
+        const iKick   = r.calls.indexOf("kick");
+        const iBuild  = r.calls.indexOf("build");
+        ok("★ 角色在线时部署会先踢人、等落定、再写盘（online → kick → meta* → build）",
+           iOnline === 0 && iKick > iOnline && iBuild > iKick
+           && r.calls.slice(iKick + 1, iBuild).every(c => c === "meta")
+           && r.calls.slice(iKick + 1, iBuild).length >= 2,
+           r.calls.join(","));
+      }
+      ok("★★ 踢完不再拿日志复核（踢成功后一定继续写盘，不许假拦截）",
+         r.calls.filter(c => c === "online").length === 1 && r.built === 1,
+         "online 调用 " + r.calls.filter(c=>c==="online").length + " 次, build " + r.built);
+      // ★★ 用户问「踢人后服务器还要写回磁盘吗 考虑了没」：
+      //   control/player.zig 是「先 ACK 再 kick」，而 kick 第一件事是 savePlayer
+      //   → rmctl 拿到 ACK 时服务端可能还在写盘。必须**盯 mtime 等它停**，不能只 sleep。
+      ok("★★ 踢完后要轮询 /api/save/meta 等服务端写盘落定（不是固定 sleep）",
+         r.calls.filter(c => c === "meta").length >= 2,
+         "meta 轮询 " + r.calls.filter(c=>c==="meta").length + " 次");
+      ok("★★ 等服务端写完后仍然照常写入（不会把自己卡住）", r.built === 1, "build " + r.built);
       ok("★ 踢人前明确告知「会踢下线」", /踢下线/.test(r.all), r.all.slice(0, 50));
       ok("★ 说清为什么要踢（不踢就白改）", /白改|覆盖/.test(r.all), r.all.slice(0, 50));
       ok("★ 不在战斗中时不说「正在战斗」", !/正在战斗中/.test(r.all), r.all.slice(0, 50));

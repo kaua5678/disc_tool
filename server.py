@@ -921,6 +921,9 @@ def launch_game_now(dry: bool = False) -> dict:
 
 _RE_LOGIN = re.compile(r"player from ([\d.]+:\d+) has logged in into account with uid (\d+)")
 _RE_DISCONNECT = re.compile(r"player from ([\d.]+:\d+) disconnected")
+# ★ 服务端亲自说「这个 uid 没有会话」——踢失败（no_entry）时打这条。
+#   见到它就说明该 uid 不在线（`Server.kick()` 成功时**不打日志**，所以只能靠这条反证）。
+_RE_KICK_NOT_ONLINE = re.compile(r"kick-player: player uid (\d+) is not online")
 
 
 def _log_tail_text(limit_bytes: int = 400_000) -> str:
@@ -951,25 +954,47 @@ def online_uids() -> set[int]:
     ★ 只用日志推，不调 rmctl（ctl 协议**没有任何读命令**，问不到）。
       代价：如果有人在别处起的服务端、日志读不到，会返回空集 —— 所以调用方
       必须把「读不到日志」和「确实没人」区分开（见 online_state()）。
+
+    ★★ 2026-12-01 修「假在线」（用户报「我说你这个不让改啊」）：
+    日志里出现过
+        error(remielle-gamesv::control): kick-player: player uid 666 is not online
+    服务端明确说这人不在线，可我们照样判「在线」→ 每次部署都白弹一次踢人确认、
+    踢完复核又判定还在线 → 永远改不了。
+
+    两条证据都要用上：
+      ① `login` 开一段会话，`disconnected` 关掉它（按来源地址配对）；
+      ② **`kick-player: player uid N is not online` 是服务端亲自说「N 没有会话」**
+         —— 见到这行就把 N 从在线集合里划掉。`Server.kick()` 自己不打日志，
+         但踢失败（no_entry）这条 error 会打，正好能当反证。
+    仍然只是**推断**，不保证 100%（服务端没有查询命令）；所以前端只拿它决定
+    「要不要提示你踢人」，**写盘前不再用它当硬闸**（见 index.html 的 deployToLocal）。
     """
     text = _log_tail_text()
     if not text:
         return set()
     on: set[int] = set()
-    for line in text.splitlines():
+    lines = text.splitlines()
+    for i, line in enumerate(lines):
         m = _RE_LOGIN.search(line)
         if m:
+            # 新会话开始 → 这个 uid 又在线了（哪怕是踢完之后重连的）
             on.add(int(m.group(2)))
             continue
         m = _RE_DISCONNECT.search(line)
         if m:
             # 断开是按地址记的 → 找这个地址最近一次登录的 uid 一起清掉
             addr = m.group(1)
-            for line2 in reversed(text.splitlines()):
+            for line2 in reversed(lines[:i]):
                 m2 = _RE_LOGIN.search(line2)
                 if m2 and m2.group(1) == addr:
                     on.discard(int(m2.group(2)))
                     break
+            continue
+        m = _RE_KICK_NOT_ONLINE.search(line)
+        if m:
+            # ★ 必须按时间顺序**就地**划掉，不能最后统一做 set 差集：
+            #   「登录 → 踢失败(不在线) → 又登录」这种序列，最后那个登录必须算在线。
+            on.discard(int(m.group(1)))
     return on
 
 

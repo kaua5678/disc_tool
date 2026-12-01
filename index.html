@@ -822,6 +822,42 @@ async function loadDefaultSeed() {
   }
 }
 // 把当前工作集写回本机 USD_<uid>.bin（需配置好存档目录）
+/** 等「磁盘上的存档不再变化」，用来躲开服务端 kick 之后的 savePlayer 竞态。
+ *
+ *  为什么需要（2026-12-01，用户问「踢人后服务器还要写回磁盘吗 考虑了没」）：
+ *    `control/player.zig` 里先 `sendEvent(Ack)` 再 `server.kick(...)`，
+ *    而 `Server.kick()` 第一件事是 `savePlayer()`（把内存旧档写回盘）。
+ *    所以 rmctl 拿到 ACK 时，服务端那一轮写盘**可能还没完成**。
+ *    固定 sleep 是在赌时间；这里改成盯 mtime/size：
+ *      连续 quietMs 毫秒没有变化 → 认为这一轮写完了。
+ *
+ *  返回 {settled, samples}；settled=false 表示到了 maxMs 还在变（服务端还在写），
+ *  调用方要据此**放弃**而不是硬写（写了也会被盖）。
+ */
+async function waitDiskSettled(uid, opts = {}) {
+  const quietMs = opts.quietMs ?? 900;
+  const maxMs = opts.maxMs ?? 6000;
+  const pollMs = opts.pollMs ?? 200;
+  const t0 = Date.now();
+  let last = null;
+  let lastChange = Date.now();
+  let samples = 0;
+  while (Date.now() - t0 < maxMs) {
+    let meta = null;
+    try { meta = await diskSaveMeta(); } catch { meta = null; }
+    samples++;
+    const sig = meta && meta.exists ? `${meta.size}:${meta.mtime}` : "none";
+    if (sig !== last) {
+      last = sig;
+      lastChange = Date.now();
+    } else if (Date.now() - lastChange >= quietMs) {
+      return { settled: true, samples, waited: Date.now() - t0, sig };
+    }
+    await new Promise(r => setTimeout(r, pollMs));
+  }
+  return { settled: false, samples, waited: Date.now() - t0, sig: last };
+}
+
 async function deployToLocal() {
   if (!G.data) { log("先载入存档", "err"); return; }
   // ★ 只按「存档目录能不能写」判断，不要看状态徽章的 class：
@@ -882,16 +918,48 @@ async function deployToLocal() {
       return;
     }
     log((k.kicked ? "已踢下线：" : "") + (k.detail || ""), k.kicked ? "warn" : undefined);
-    // 等日志落一下 + 服务端把内存档写完（kick 里是 savePlayer → 同步写，但日志有缓冲）
-    await new Promise(r => setTimeout(r, 1200));
-    // 复核：还认为在线就别往下走（宁可让人手动再点一次，也别写出一个马上被覆盖的档）
+
+    // ★★ 2026-12-01 修：**不许再用日志复核「踢完还在不在线」**。
+    //
+    //   踩到的真事（用户原话「我说你这个不让改啊」）：日志里
+    //       error(remielle-gamesv::control): kick-player: player uid 666 is not online
+    //   服务端明确说「这个人不在线」，可我们拿日志推出来的 online_uids 还认为他在线，
+    //   于是「踢完复核 → 仍在线 → 中止」→ 用户永远改不了。
+    //
+    //   两个原因叠在一起：
+    //     ① `Server.kick()` **根本不写日志**（只有 savePlayer / notify / kcp disconnect），
+    //        所以踢成功之后日志里没有任何痕迹，旧的 login 记录还在。
+    //     ② 「登录过、没看到 disconnect」不等于「现在还在线」——
+    //        异常退出、旧会话残留都会让日志看起来还在线，服务端其实早就没这个会话了。
+    //
+    //   现在的口径：**rmctl 的返回值才是权威答案**（rc=0 = 踢成功；no_entry = 本来就不在线，
+    //   后端已把它翻成 ok=True）。日志只用来「提前提醒」，绝不拿它做写盘前的硬闸。
+    //
+    // ★★★ 2026-12-01 第二个竞态（用户问「踢人后服务器还要写回磁盘吗 考虑了没」）：
+    //   **要考虑，而且不能只等固定时间。**
+    //   `control/player.zig` 的顺序是：
+    //       try context.sendEvent(rmnet.Event.Ack, .{});   ← 先回 ACK
+    //       ...
+    //       server.kick(...)                                ← 再 savePlayer + 踢
+    //   也就是说 rmctl 拿到 ACK 就退出了，而服务端的 `savePlayer()`（把**内存旧档**写回盘）
+    //   可能**此刻还没执行完**。只 sleep 一个固定值（原来是 600ms）是在赌 ——
+    //   赌输了就是「我们写完 → 服务端又盖回去」，正是用户最初的症状。
+    //   现在改成**盯 mtime 等它落盘**：轮询 /api/save/meta，直到文件的 mtime+size
+    //   在一段时间内不再变化（= 服务端把这一轮写完了），再往下走。
+    const settled = await waitDiskSettled(uid, { quietMs: 900, maxMs: 6000 });
+    if (!settled.settled) {
+      log("已经踢下线，但服务端仍在往磁盘写（等了 " + Math.round(settled.waited / 1000)
+        + " 秒还没停）。为免写进去又被盖掉，这次先不写 —— 过几秒再点一次部署。", "err");
+      return;
+    }
+    log("服务端已停止写盘（等了 " + Math.round(settled.waited / 1000) + " 秒），开始写入");
+    // ★ 服务端刚把内存旧档写回磁盘 → 磁盘 mtime 变了，但我们**知道是谁改的**，
+    //   所以要把基线跟过去，否则下面 diskChangedElsewhere() 会把它当成「别处改过」
+    //   再弹一个莫名其妙的覆盖确认（这个假警报踩过）。
     try {
-      const again = await api(`/api/remielle/online?uid=${uid}`);
-      if (again && again.known !== false && again.online === true) {
-        log("踢完之后仍然检测到在线会话（可能刚重连）。已中止，存档没动；过两秒再点一次部署。", "err");
-        return;
-      }
-    } catch { /* 复核失败不阻塞：踢人本身已经成功 */ }
+      const now = await diskSaveMeta();
+      if (now && now.exists && typeof now.mtime === "number") G.diskMtime = now.mtime;
+    } catch { /* 拿不到就保持原基线，最多多问一句 */ }
   }
 
   const elsewhere = await diskChangedElsewhere();
