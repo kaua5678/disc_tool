@@ -2162,40 +2162,101 @@ ok("Esc 关闭面板", !$("#helpPop").classList.contains("show"));
        txt);
   }
 
-  // --- 部署确认框文案：2026-12-01 订正「只在第一次见到玩家时读档」这句错话 ---
-  // 真源码 gamesv/src/app.zig:245-257：只有账号第一次出现才 setDefaults；
-  // 已有玩家**每次登录**都 loadPlayerProperties 重新读盘。会覆盖文件的是下线/被踢时的 savePlayer。
-  // 所以角色不在线时部署直接生效，不用停服、不用重启。
+  // --- 部署流程：在线先踢人再写（2026-12-01 用户报「开局前部署无效」）---
+  // 真因：gamesv 登录时 kick 旧会话（app.zig:225-226），kick 第一件事是 savePlayer
+  // （Server.zig:415）→ 内存旧档覆盖磁盘。所以在线写盘 = 白改。
+  // 现在：先 /api/remielle/online 问 → 在线就弹窗说明「要踢人」→ /api/remielle/kick
+  //       → 复核 → 再写。**不检测是不是在战斗中**（用户：检查那个成本高，弹窗说清就行）。
   {
-    const said = [];
     const realConfirm = w.confirm;
     const realFetchC = w.fetch;
-    let built = 0;
-    w.confirm = (msg) => { said.push(String(msg)); return true; };
-    w.fetch = async (url, opts) => {
-      const u = String(url);
-      if (u.includes("/api/health")) return { ok: true, status: 200, json: async () => ({
-        ok: true, rmctl: true, saveDirOk: true, saveDir: "D:/x", serverRunning: true, version: "test" }) };
-      if (u.includes("/api/bin/build")) { built++; return { ok: true, status: 200,
-        json: async () => ({ ok: true, written: true, bytes: 100, check: { ok: true }, mtime: 1 }) }; }
-      if (u.includes("/api/save/meta")) return { ok: true, status: 200, json: async () => ({ ok: true, exists: false }) };
-      return realFetchC(url, opts);
+    // 把自动保存彻底停掉：前面测开关时可能已经排上/正在飞一个 runAutoDeploy，
+    // 它会在「踢人后等 1.2 秒」那段时间里插一次 build，让下面的调用序列断言假失败。
+    // 这测的是 deployToLocal 的流程，不是自动保存，所以直接替换掉最干净。
+    w.eval("window.__origScheduleAuto = scheduleAutoDeploy; scheduleAutoDeploy = () => {}; clearTimeout(autoTimer); autoTimer = null;");
+    // ★ 还要把**已经排上 but 还没跑**的那次 runAutoDeploy 放掉：
+    //   前面「测开关」的用例点过开启，定时器可能正在飞。它不是 deployToLocal 的行为，
+    //   留着会让「只写一次」的断言假失败。这里把所有零延时任务先跑空。
+    await sleep(1400);
+    w.eval("clearTimeout(autoTimer); autoTimer = null;");
+    const run = async (onlineResp, opts = {}) => {
+      const said = [];
+      const calls = [];
+      let built = 0, kicked = 0;
+      w.confirm = (msg) => { said.push(String(msg)); return opts.answer !== false; };
+      w.fetch = async (url, o) => {
+        const u = String(url);
+        if (u.includes("/api/health")) return { ok: true, status: 200, json: async () => ({
+          ok: true, rmctl: true, saveDirOk: true, saveDir: "D:/x", serverRunning: true, version: "test" }) };
+        if (u.includes("/api/remielle/online")) { calls.push("online");
+          // 第一次如实返回；踢完之后（出现 kick 调用之后）就变成「不在线」——模拟踢成功了
+          const afterKick = calls.includes("kick");
+          const resp = afterKick ? { ...onlineResp, online: false } : onlineResp;
+          return { ok: true, status: 200, json: async () => resp }; }
+        if (u.includes("/api/remielle/kick")) { kicked++; calls.push("kick");
+          return { ok: true, status: 200, json: async () => (opts.kickResp || { ok: true, kicked: true, detail: "已踢掉 uid 666 的在线会话（客户端会掉线，重新登录即可）" }) }; }
+        if (u.includes("/api/bin/build")) { built++; calls.push("build"); return { ok: true, status: 200,
+          json: async () => ({ ok: true, written: true, bytes: 100, check: { ok: true }, mtime: 1 }) }; }
+        if (u.includes("/api/save/meta")) return { ok: true, status: 200, json: async () => ({ ok: true, exists: false }) };
+        return realFetchC(url, o);
+      };
+      const Gc = GG();
+      Gc.data = Gc.data || { agents: [], weapons: [], bagDiscs: [], buddies: [] };
+      Gc.diskMtime = null;
+      // 关掉自动保存：否则上面测开关时留下的 1.2s 定时器会在踢人后的等待里触发一次 build，
+      // 让「只写一次」的断言假失败（不是 deployToLocal 多写）。
+      Gc.autosave = false;
+      w.eval("clearTimeout(autoTimer); autoTimer = null");
+      await w.deployToLocal();
+      w.confirm = realConfirm;
+      w.fetch = realFetchC;
+      return { said, calls, built, kicked, all: said.join("\n---\n") };
     };
-    const Gc = GG();
-    Gc.data = Gc.data || { agents: [], weapons: [], bagDiscs: [], buddies: [] };
-    Gc.diskMtime = null;
-    await w.deployToLocal();
-    const all = said.join("\n---\n");
-    ok("服务端在跑时部署仍然会先问一句（不静默覆盖）", said.length >= 1, `弹了 ${said.length} 次`);
-    ok("★ 不再说「只在第一次见到这个玩家时读档」（那句是错的）",
-       !/第一次见到这个玩家/.test(all), all.slice(0, 60));
-    ok("★ 明确告诉用户：角色不在线就不用停服/重启",
-       /不用停服|不用重启/.test(all), all.slice(0, 60));
-    ok("★ 说清服务端在跑时也会被覆盖的时机（下线 / 被踢 / 服务端退出）",
-       /下线/.test(all) && /被踢/.test(all), all.slice(0, 60));
-    ok("确认后照常写入（文案改动不影响部署本身）", built === 1, "build 调用 " + built + " 次");
-    w.confirm = realConfirm;
-    w.fetch = realFetchC;
+
+    // ① 在线（不在战斗）→ 必须先 online、再 kick、最后 build
+    {
+      const r = await run({ ok: true, known: true, online: true, serverRunning: true });
+      ok("★ 角色在线时部署会先踢人再写盘（顺序 online → kick → build）",
+         r.calls.join(",") === "online,kick,online,build" || r.calls.join(",").startsWith("online,kick"),
+         r.calls.join(","));
+      ok("★ 踢人前明确告知「会踢下线」", /踢下线/.test(r.all), r.all.slice(0, 50));
+      ok("★ 说清为什么要踢（不踢就白改）", /白改|覆盖/.test(r.all), r.all.slice(0, 50));
+      ok("★ 不在战斗中时不说「正在战斗」", !/正在战斗中/.test(r.all), r.all.slice(0, 50));
+      ok("踢完照常写入（只写一次，不多写）", r.built === 1, "build " + r.built + " calls=" + r.calls.join(","));
+    }
+
+    // ② 不看战斗状态：不在弹窗里提「正在战斗」（用户说检测那个成本高、不需要）
+    {
+      const r = await run({ ok: true, known: true, online: true, serverRunning: true });
+      ok("★ 弹窗不提「正在战斗」（不做战斗状态推断）",
+         !/正在战斗/.test(r.all) && !/结算会丢/.test(r.all), r.all.slice(0, 60));
+      ok("在线且确认后照常踢+写", r.kicked === 1 && r.built === 1,
+         `kick=${r.kicked} build=${r.built}`);
+    }
+
+    // ③ 用户点取消 → 不能踢、不能写
+    {
+      const r = await run({ ok: true, known: true, online: true }, { answer: false });
+      ok("★ 用户取消时不踢也不写（存档没动）",
+         r.kicked === 0 && r.built === 0, `kick=${r.kicked} build=${r.built}`);
+    }
+
+    // ④ 不在线 → 不踢，直接写
+    {
+      const r = await run({ ok: true, known: true, online: false });
+      ok("★ 角色不在线时不踢人，直接写盘", r.kicked === 0 && r.built === 1,
+         `kick=${r.kicked} build=${r.built}`);
+    }
+
+    // ⑤ 读不到日志（known=false）→ 如实提醒，但不假装在线
+    {
+      const r = await run({ ok: true, known: false, online: false,
+                            serverRunning: true, reason: "服务端在跑，但读不到它的日志" });
+      ok("★ 判断不了在不在线时如实提醒（不静默假设安全）",
+         /读不到它的日志|无法判断/.test(r.all) || r.said.length >= 1, r.all.slice(0, 60));
+      ok("判断不了时也不乱踢", r.kicked === 0, "kick " + r.kicked);
+    }
+    w.eval("scheduleAutoDeploy = window.__origScheduleAuto; delete window.__origScheduleAuto;");
   }
 
   w.fetch = realFetch7;

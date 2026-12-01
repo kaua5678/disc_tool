@@ -60,6 +60,7 @@ RUNTIME_FILES = [
     "check_save.py",
     # 表外音擎 id 修复（2026-11-05）：服务端读档 panic 的兜底工具
     "fix_weapon.py",
+    "online_kick_test.py",
     "hadal.py",
     "battle_store.py",
     "cleanup.py",

@@ -40,7 +40,7 @@
   以及「新端没有战斗结算 pb / 危局是编译期常量 / 旧档不能转新端」这几条结论，
   全在 **`docs/devlog/2026-11-14.md`**，动手前先读那篇。
 - 回归：`player_storage_test.py`(42) · `locate_new_test.py`(29) · `build_data_test.py`(35) ·
-  `server_new_test.py`(25，真 HTTP 全链路) + 旧端全套（smoke 405 / locate 28 / paths 41 /
+  `server_new_test.py`(25，真 HTTP 全链路) + 旧端全套（smoke 411 / locate 28 / paths 41 /
   bin_roundtrip 16 / stat_labels 43 / element 21 / weapon_id 17 / hadal 20 / patch 61 / …）。
 
 ## ★ 危局期数可以手填 zone_id（2026-11-29，改 hadal 前先读这条）
@@ -111,7 +111,7 @@
 `encode_avatar_item` 必须写回，否则重建后跳回本体）。
 细节见 `docs/devlog/2026-11-23.md`。
 
-**回归**：`smoke_test.mjs`(405) · `skin_test.py`(24) · `update_chain_test.py`(32) · `hadal_calendar_test.py`(28) · `bin_roundtrip`(16) · `check_ui.py`。
+**回归**：`smoke_test.mjs`(411) · `skin_test.py`(24) · `update_chain_test.py`(32) · `hadal_calendar_test.py`(28) · `bin_roundtrip`(16) · `check_ui.py`。
 
 ## 项目是什么
 
@@ -404,6 +404,28 @@
     `G.autosave = localStorage.getItem(AUTOSAVE_KEY) === "1"` —— **别改回默认开**。
   - 源码在 `F:\3.2\remielle\gamesv\src\{app.zig,Server.zig,Persistent.zig}`，
     要复核就搜 `savePlayer(` / `loadPlayerProperties(` 的调用点。
+- ★★★ **部署前必须踢掉在线会话（2026-12-01，用户报「每次开局前点部署都无效」）**：
+  - **症状**：开局前点「部署到本机存档」→ 进游戏还是老数据 → 必须「进去 → 退 → 再部署 → 再进去」才行。
+  - **真因**：gamesv 在**登录**时先把同 uid 的旧会话踢掉（`app.zig:225-226` 的
+    `server.kick(...)`），而 `Server.kick()` 第一件事就是 `savePlayer()`（`Server.zig:415`）
+    —— 把**内存里的旧档**写回磁盘。于是「角色还挂着会话时部署」= 白改：
+    `部署(写新档) → 登录 → 踢旧会话 → 内存旧档覆盖回去 → 进游戏还是老的`。
+    实证：`server_20261130_161342.err` 里 7 次「没有 disconnect 的连续 login」= 7 次 kick。
+  - **现在的流程**（`deployToLocal`）：查在线（`GET /api/remielle/online?uid=`）→
+    在线就**弹窗明说要踢人**（用户原话「A 但是说明一下要踢人。你修改本来就得退出才能加载，
+    踢人也是省时间了」）→ `POST /api/remielle/kick`（rmctl `kick-player <uid>`）→
+    等 1.2s 复核 → 再写盘。
+  - ★ **不做「是不是在战斗中」的检测**：用户原话「不是说正在打，而是你在线要踢人就提醒一下
+    弹窗就行了，检查在不在打成本高了」。**别再把 inBattle 加回来。**
+  - **在线判据只能靠日志推**（ctl 协议没有任何读命令）：`server.online_uids()` 解析
+    最新日志的 `has logged in into account with uid N` / `player from <addr> disconnected`。
+    读不到日志 → `known=False`，**不许**据此断言「没人在线」（前端如实提醒）。
+  - ★ **`/api/health` 以前漏了 `serverRunning` 字段**，而 `deployToLocal` 一直在读它
+    —— 那个「服务端在跑」的确认框**从来没弹过**。别删这个字段（`online_kick_test.py` 守着）。
+  - 回归：`python online_kick_test.py`（22 条：日志解析三态 / known=False / no_entry 不算失败 /
+    health 带 serverRunning / 两个接口真 HTTP）+ `node smoke_test.mjs` 里 10 条
+    （在线→踢→写 的调用顺序、弹窗必须说「会踢下线」、取消时既不踢也不写、
+    不在线时不踢直接写、判断不了时如实提醒、**弹窗里不许出现「正在战斗」**）。
 - **盘位操作对背包的影响**（用户会盯着顶部「穿着 / 背包」数）：
   - 拖到虚线区卸下 → 背包 +1；「清空该位置」→ 背包 +1；「一键生成」覆盖 → 旧盘全部退回背包（+N）。
   - 「从仓库穿戴」到某位置 → 背包 -1，原来那件退回背包（净 0 或 -1）。

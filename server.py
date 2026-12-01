@@ -904,6 +904,126 @@ def launch_game_now(dry: bool = False) -> dict:
     return {"ok": True, "pid": proc.pid, "cmd": cmd, "serverRunning": _remielle_server_running()}
 
 
+# ---------------------------------------------------------------- 在线状态 / 战斗中
+#
+# ★★ 2026-12-01 起因（用户报「每次开局前点部署都无效，必须进去再退再部署再进去」）：
+#   gamesv 在**登录**时会先 kick 掉同 uid 的旧会话（app.zig:225-226），而
+#   `Server.kick()` 第一件事就是 `savePlayer()` —— 把**内存里的旧档**写回磁盘
+#   （Server.zig:415）。于是「角色还挂着会话时部署」= 白改：下一次登录必被覆盖。
+#   日志实证：7 次「没有 disconnect 的连续 login」= 7 次 kick。
+#
+#   修法：部署前先确认这个 uid 没有在线会话；有就先 `rmctl kick-player <uid>`
+#   把旧会话踢掉（踢的动作本身也会 savePlayer，但那是**踢之前**的内存，写完再写我们的）。
+#   用户拍板：「A 但是说明一下要踢人。你修改本来就得退出才能加载，踢人也是省时间了。」
+#   → 踢人必须**明说**（弹窗），但不做「是不是在战斗中」的检测：
+#     用户原话「不是说正在打，而是你在线要踢人就提醒一下弹窗就行了，检查在不在打成本高了」。
+#     所以只看 online，不推断战斗状态。
+
+_RE_LOGIN = re.compile(r"player from ([\d.]+:\d+) has logged in into account with uid (\d+)")
+_RE_DISCONNECT = re.compile(r"player from ([\d.]+:\d+) disconnected")
+
+
+def _log_tail_text(limit_bytes: int = 400_000) -> str:
+    """最新那份服务端日志的**尾部**（剥掉 ANSI）。
+
+    只读尾部：日志会长到几百 KB 甚至几 MB，而我们要的状态永远在最后。
+    读不到就返回空串（调用方一律按「不知道」处理，绝不猜）。
+    """
+    p = current_server_log()
+    try:
+        if not p or not p.exists():
+            return ""
+        size = p.stat().st_size
+        with open(p, "rb") as f:
+            if size > limit_bytes:
+                f.seek(size - limit_bytes)
+            data = f.read()
+        return _strip_ansi(data.decode("utf-8", errors="replace"))
+    except OSError:
+        return ""
+
+
+def online_uids() -> set[int]:
+    """当前**有会话**的 uid（登录过、还没断开）。
+
+    ★ 这是「磁盘上的档会不会被覆盖」的唯一判据，比看进程在不在准得多：
+      服务端开着但没人登录 → 空集 → 部署安全。
+    ★ 只用日志推，不调 rmctl（ctl 协议**没有任何读命令**，问不到）。
+      代价：如果有人在别处起的服务端、日志读不到，会返回空集 —— 所以调用方
+      必须把「读不到日志」和「确实没人」区分开（见 online_state()）。
+    """
+    text = _log_tail_text()
+    if not text:
+        return set()
+    on: set[int] = set()
+    for line in text.splitlines():
+        m = _RE_LOGIN.search(line)
+        if m:
+            on.add(int(m.group(2)))
+            continue
+        m = _RE_DISCONNECT.search(line)
+        if m:
+            # 断开是按地址记的 → 找这个地址最近一次登录的 uid 一起清掉
+            addr = m.group(1)
+            for line2 in reversed(text.splitlines()):
+                m2 = _RE_LOGIN.search(line2)
+                if m2 and m2.group(1) == addr:
+                    on.discard(int(m2.group(2)))
+                    break
+    return on
+
+
+def online_state(uid: int) -> dict:
+    """这个 uid 现在能不能安全写盘 + 要不要额外提醒。
+
+    返回 {known, online, inBattle, serverRunning, logPath, reason}
+      known=False   → 读不到日志，**不能断言**没人在线（前端要如实说「不确定」）
+      online=True   → 有会话，写盘会被下一次登录/下线覆盖 → 必须先踢
+      inBattle=True → 正在打副本，踢了这局的结算会丢 → 要额外提醒
+    """
+    text = _log_tail_text()
+    running = _remielle_server_running()
+    st = {
+        "known": bool(text) or not running,
+        "online": False,
+        "serverRunning": running,
+        "logPath": str(current_server_log() or ""),
+        "reason": "",
+    }
+    if not text:
+        if running:
+            st["reason"] = ("服务端在跑，但读不到它的日志（可能是手动 zig build serve-all 起的），"
+                            "无法判断现在有没有人在线。")
+        else:
+            st["reason"] = "服务端没在跑，没人会覆盖存档。"
+        return st
+    on = online_uids()
+    st["online"] = int(uid) in on
+    st["reason"] = (f"uid {uid} 有在线会话（客户端还连着）。"
+                    if st["online"] else f"uid {uid} 不在线，写盘不会被覆盖。")
+    return st
+
+
+def kick_player(uid: int) -> dict:
+    """踢掉这个 uid 的在线会话（rmctl kick-player）。
+
+    ★ kick 会让客户端掉线 —— 这是**故意的**：用户原话「你修改本来就得退出才能加载，
+      踢人也是省时间了」。但必须在前端**明说**，不能静默踢。
+    ★ 不存在的 uid 会返回 no_entry（rc!=0），这不算错误，当作「本来就不在线」。
+    """
+    res = run_rmctl(["kick-player", str(int(uid))])
+    err = (res.get("error") or "").lower()
+    if not res.get("ok") and ("no_entry" in err or "not online" in err):
+        return {"ok": True, "kicked": False, "detail": f"uid {uid} 本来就不在线，不用踢"}
+    return {
+        "ok": bool(res.get("ok")),
+        "kicked": bool(res.get("ok")),
+        "detail": (f"已踢掉 uid {uid} 的在线会话（客户端会掉线，重新登录即可）"
+                   if res.get("ok") else (res.get("error") or "kick-player 失败")),
+        "cmd": res.get("cmd", ""),
+    }
+
+
 def _game_status(fast: bool = False) -> dict:
     """给「▶ 启动游戏 / 随启动游戏」两个控件的状态。
 
@@ -984,6 +1104,12 @@ class Handler(SimpleHTTPRequestHandler):
                 "pathProblems": PATH_PROBLEMS,
                 # 路径出问题时前端要能一键打开设置弹窗；这里给个明确信号
                 "pathsOk": rmctl_ready() and save_dir_ready(),
+                # ★ 2026-12-01 补：这个字段**前端一直在读**（deployToLocal 用它决定要不要弹
+                #   「服务端在跑」的确认），但以前根本没返回 → h.serverRunning 恒为 undefined
+                #   → 那个确认框从来没弹过。别再删。
+                "serverRunning": _remielle_server_running(),
+                # 谁现在有会话（只读日志推断；读不到时是空集，别据此断言「没人」）
+                "online": sorted(online_uids()),
                 "saveFiles": _save_files_brief(),
                 "logPath": str(log_path) if log_path else "",
                 "version": data_json_version(),
@@ -1037,6 +1163,20 @@ class Handler(SimpleHTTPRequestHandler):
                                  "root": str(rp.remielle_root() or "")})
             except Exception as e:  # noqa: BLE001
                 self._json(200, {"ok": False, "error": str(e), "running": False})
+            return
+
+        if path == "/api/remielle/online":
+            # ★ 必须放 do_GET：读取接口写进 do_POST 会掉进静态文件处理返回 404（踩过两次）
+            from urllib.parse import parse_qs
+            q = parse_qs(urlparse(self.path).query)
+            try:
+                uid = int(q.get("uid", ["666"])[0])
+            except ValueError:
+                self._json(400, {"ok": False, "error": "uid 必须是数字"})
+                return
+            st = online_state(uid)
+            st["ok"] = True
+            self._json(200, st)
             return
 
         if path == "/api/remielle/patch/status":
@@ -1635,6 +1775,17 @@ class Handler(SimpleHTTPRequestHandler):
                 self._json(200, res)
             except Exception as e:  # noqa: BLE001
                 self._json(500, {"ok": False, "error": str(e)})
+            return
+
+        if path == "/api/remielle/kick":
+            # 踢掉某 uid 的在线会话（部署前用）。客户端会掉线 —— 前端必须明说。
+            try:
+                uid = int(payload.get("uid") or 666)
+            except (TypeError, ValueError):
+                self._json(400, {"ok": False, "error": "uid 必须是数字"})
+                return
+            res = kick_player(uid)
+            self._json(200 if res.get("ok") else 500, res)
             return
 
         if path == "/api/remielle/server/restart":

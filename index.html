@@ -839,33 +839,75 @@ async function deployToLocal() {
       + "（点右上角「📁 路径」指定 remielle / 存档目录，或先「导出 bin」手动部署）", "err");
     return;
   }
-  // ★ 2026-12-01 订正（原话是错的，别再改回去）：
-  //   旧文案说「服务端只在第一次见到玩家时读档」—— 查 gamesv/src/app.zig:245-257 不成立：
-  //     · 只有 getOrCreate.created（账号第一次出现）才 setDefaults + savePlayer
-  //     · 已有玩家**每次登录**都 loadPlayerProperties 重新读盘
-  //   真正会覆盖文件的是「玩家下线 / 被踢 / 服务端退出」时的 savePlayer（把内存档写回盘）。
-  //   所以：服务端开着但角色**不在线** → 部署直接生效，不用停服、不用重启。
-  //   只有角色在线（或还挂着会话）时才必须先把人踢下线。
-  if (h.serverRunning) {
-    const go = confirm("检测到游戏服务端正在运行。\n\n"
-      + "只要角色不在线，部署就是直接生效的 —— 不用停服、不用重启。\n"
-      + "服务端在「登录时」读盘；会覆盖文件的是「玩家下线 / 被踢 / 服务端退出」。\n\n"
-      + "但如果游戏客户端还开着（角色在线或停在标题界面），下线那一刻它会用内存档把文件盖回去。\n"
-      + "那种情况请先在客户端里退出登录 / 关掉客户端，再部署。\n\n"
-      + "现在继续写入吗？");
-    if (!go) { log("部署已取消：先把角色退出登录（或关客户端）再部署", "err"); return; }
-  }
   const uid = +$("saveUid").value || 666;
+
+  // ★★★ 2026-12-01 核心修复（用户报「每次开局前点部署都无效，必须进去再退再部署再进去」）
+  //
+  //   真因：gamesv 在**登录**时会先把同 uid 的旧会话 kick 掉（app.zig:225-226），
+  //   而 `Server.kick()` 第一件事就是 `savePlayer()`（Server.zig:415）——
+  //   把**内存里的旧档**写回磁盘。所以「角色还挂着会话时部署」= 白改：
+  //      部署（写新档）→ 登录 → 踢旧会话 → 内存旧档覆盖回去 → 进游戏看还是老的
+  //   用户摸索出的「进去再退再部署再进去」就是唯一能绕开这次覆盖的顺序。
+  //
+  //   现在的做法（用户拍板选 A）：
+  //     ① 先问后端这个 uid 在不在线（/api/remielle/online，读日志推断）
+  //     ② 在线 → 先 rmctl kick-player 踢掉；**明说会踢人**，战斗中额外提醒
+  //     ③ 确认不在了 → 再写盘
+  //   用户原话：「A 但是说明一下要踢人。你修改本来就得退出才能加载，踢人也是省时间了。
+  //             如果你在打还修改盘子那就提醒一下」
+  let online = null;
+  try {
+    online = await api(`/api/remielle/online?uid=${uid}`);
+  } catch { online = null; }
+
+  if (online && online.known === false) {
+    // 读不到日志 = 不能断言没人在线。如实说，让人自己决定。
+    log("提醒：" + (online.reason || "无法判断角色是否在线") + " 如果客户端还开着，先在客户端里退出登录再部署。", "warn");
+  }
+
+  if (online && online.online === true) {
+    // ★ 不检测「是不是在战斗中」（用户明确说成本高、不需要）：
+    //   这里只做一件事 —— 在线就弹窗**明说要踢人**，让人自己决定。
+    const msg = "角色现在在线（客户端还连着）。\n\n"
+      + "写盘前需要先把他【踢下线】—— 客户端会掉线，重新登录就能看到新数据。\n"
+      + "（不踢的话，写进去也会在下次登录时被内存里的旧档覆盖掉，等于白改。）\n\n"
+      + "继续：踢下线 → 写入 → 你重新登录？";
+    if (!confirm(msg)) {
+      log("部署已取消：角色还在线，没写入（存档没动）", "err");
+      return;
+    }
+    const k = await api("/api/remielle/kick", { uid });
+    if (!k || !k.ok) {
+      log("踢人失败，已中止（存档没动）：" + ((k && (k.error || k.detail)) || "?"), "err");
+      return;
+    }
+    log((k.kicked ? "已踢下线：" : "") + (k.detail || ""), k.kicked ? "warn" : undefined);
+    // 等日志落一下 + 服务端把内存档写完（kick 里是 savePlayer → 同步写，但日志有缓冲）
+    await new Promise(r => setTimeout(r, 1200));
+    // 复核：还认为在线就别往下走（宁可让人手动再点一次，也别写出一个马上被覆盖的档）
+    try {
+      const again = await api(`/api/remielle/online?uid=${uid}`);
+      if (again && again.known !== false && again.online === true) {
+        log("踢完之后仍然检测到在线会话（可能刚重连）。已中止，存档没动；过两秒再点一次部署。", "err");
+        return;
+      }
+    } catch { /* 复核失败不阻塞：踢人本身已经成功 */ }
+  }
+
   const elsewhere = await diskChangedElsewhere();
   if (elsewhere && !confirm(
     `注意：磁盘上的 USD_${uid}.bin 在 ${new Date(elsewhere.mtime * 1000).toLocaleString()} 被别处改过`
     + `（这个页面载入的是 ${new Date(G.diskMtime * 1000).toLocaleString()} 那份）。\n`
     + `继续会用**当前页面**的工作集覆盖它，别处的改动会丢。确定要覆盖吗？`)) return;
-  if (!confirm(`把当前工作集写入本机 USD_${uid}.bin？会覆盖该 UID 的现有存档。\n\n`
-    + `前提：这个角色现在必须不在线（客户端已退出登录 / 已关掉）。\n`
-    + `gamesv 在登录时读盘，在下线 / 被踢 / 服务端退出时用内存档把文件盖回去 —— `
-    + `角色在线时写入会被覆盖。\n`
-    + `角色不在线时：部署完直接登录就能看到，不用重启服务端。`)) return;
+
+  if (!online || online.online !== true) {
+    // 不在线（或查不到）时才问这句；上面已经确认要踢的路径不再重复问第二遍
+    if (!confirm(`把当前工作集写入本机 USD_${uid}.bin？会覆盖该 UID 的现有存档。\n\n`
+      + `gamesv 在登录时读盘，在下线 / 被踢 / 服务端退出时用内存档把文件盖回去 —— `
+      + `所以写的时候角色必须不在线。\n\n`
+      + `写完之后直接登录就能看到，不用重启服务端。`)) return;
+  }
+
   const payload = buildExportPayload();
   if (!payload) return;
   let data = await api("/api/bin/build", { ...payload, write: true });
