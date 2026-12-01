@@ -1,10 +1,10 @@
 {
-  "version": "2026.11.36",
-  "notes": "部署到本机存档：角色还在线时现在会自动先把你踢下线（会弹窗说明），踢完再写盘 —— 不用再自己「进去 → 退 → 再部署 → 再进去」了。原因：服务端在登录时会踢掉旧会话，而踢的那一刻会把内存里的旧档写回磁盘，所以角色挂着会话时写进去的会被覆盖。顺带修了部署时那个「检测到服务端在运行」的提醒从来没弹过的问题。",
-  "published": "2026-12-01T20:35:38",
-  "file": "update_2026.11.36.zip",
-  "sha256": "a98b461e3729326a216f9c5e4d96be884cfbc107debf9e45804b130af7189704",
-  "size": 640090,
+  "version": "2026.11.37",
+  "notes": "过渡版：只换了「检查更新」的版本比较逻辑，为版本号改成「游戏版本.更新次数」（3.5.0.x）做准备。装完这一版后会自动收到 3.5.0.0，不用你手动操作。功能上和 2026.11.36 一样。",
+  "published": "2026-12-01T20:55:30",
+  "file": "update_2026.11.37.zip",
+  "sha256": "11af40b274a59a0be0fdf81f5993ec3b42f06c6f87fb0847c2122b19ce812da5",
+  "size": 642129,
   "minVersion": "0",
   "full": false,
   "core": {
@@ -50,7 +50,7 @@
     "make_shortcut.bat": "74957ca3ce703d9bf7e76cb26019ad18155ca7c624a3c914edae2d4d3d2a36e2",
     "online_kick_test.py": "7b19dc2446fab2e0739c287df306165468ac2d02acc9c5332adef17e397ddf55",
     "pack_portable.py": "c465f181327caecb6829b0b5fba804447b2eb116b9d5d8d80cb9cd6c2a54335a",
-    "pack_update.py": "2861b8a9c2ca7282e6f2bdb0c881a1c43a7f1940f14f84959edf4318e67246c3",
+    "pack_update.py": "67e94e681e8ce7f9066eff54dc603f2623e34431b7175587445e72cfefc777cf",
     "pb.py": "47f14c2220bc77f66850662b22a94f123f8d42ed715e82b674a9d2cb74b250f9",
     "play.bat": "1afb47b8dfe3c521b5c259f89c06a26e37bac9ce936ab403714ae5dfb1eb2a28",
     "player_storage.py": "9115795fb30fdbb54453758c7c8331a4e1b94c622ce093136e847694ff6acb1a",
@@ -62,8 +62,8 @@
     "start.bat": "ccaa3c29a42b2e1108654fb050425e6a876529e56a13a7a3dfcbb864d1bcae32",
     "stat_labels_test.py": "c298754ab486f750890cc66f2623efc43d657c4567a12f2b794d3d16cb187565",
     "template_tb.py": "0ab4b715b88fd21cc665f35f50c1b17d20bf159519e94a6b602ccb06d77a0791",
-    "update_chain_test.py": "502a9c5b35e0e0a04f76df7e7ec3cc848891cc35dc6cbb41dd6100badd32cfe3",
-    "updater.py": "d10f2235a4b4bcb15646c9650e642b01493a10750da279fd9d8c1f6074733b15",
+    "update_chain_test.py": "51eca776c4d8a5ce9474fba79d500523569142fb42482c2d40d99acb4dded757",
+    "updater.py": "833cad207cc07b50d6da32cc0607ba8228ce765a793d01c474f4e8f20f852fc8",
     "weapon_id_test.py": "337498558f4a27bdca288e529f0c18a123acfed3087a93e62ebbfdba92d532d7"
   }
 }
