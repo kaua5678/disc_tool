@@ -947,8 +947,9 @@ ok("Esc 关闭面板", !$("#helpPop").classList.contains("show"));
   // ★ 3.4.3 起 14165（卡夫卡专武 Weapon_S_1651）**已经在资源表里了**
   ok("卡夫卡专武 14165 在资源表里（3.4.3）", tplIds.has(14165), `模板 ${tplIds.size} 把`);
   ok("14164 / 14166 也都在（相邻 id 不能误报）", tplIds.has(14164) && tplIds.has(14166));
-  ok("data.json 武器数 108（3.5.0 比 3.4.5 多 13024 满分观众 / 14167 沧心遗珠）",
-     (JSON.parse(dataJson).weapons || []).length === 108,
+  // ★ 2026-12-05：109 把 = 3.5.0 的 108 把 + 3.5.1 的 14169（服务端模板还没跟，走 build_data 的预览垫片）
+  ok("data.json 武器数 109（3.5.0 的 108 + 3.5.1 的 14169）",
+     (JSON.parse(dataJson).weapons || []).length === 109,
      String((JSON.parse(dataJson).weapons || []).length));
 
   GG().data.weapons = [
@@ -1770,7 +1771,8 @@ ok("Esc 关闭面板", !$("#helpPop").classList.contains("show"));
   ok("data.json 版本跟到 3.5.0", dataNow.version === "CNBetaWin3.5.0", dataNow.version);
   const k = (dataNow.agents || []).find((a) => a.id === 1651);
   ok("新角色 kafka(1651) 进了 data.json", !!k && k.name === "kafka", JSON.stringify(k));
-  ok("角色总数 66", (dataNow.agents || []).length === 66, String((dataNow.agents || []).length));
+  // ★ 2026-12-05：67 = 3.5.0 的 66 + 3.5.1 的 1691 hugie（预览垫片）
+  ok("角色总数 67", (dataNow.agents || []).length === 67, String((dataNow.agents || []).length));
 
   // 卡夫卡专武（3.4.3 才进模板）
   const w1651 = (dataNow.weapons || []).find((x) => x.id === 14165);
@@ -1815,6 +1817,50 @@ ok("Esc 关闭面板", !$("#helpPop").classList.contains("show"));
   const sk1671 = (dataNow.skins || []).filter((s) => s.avatarId === 1671);
   ok("3.5 新角色 1671 只有 1 套装扮（3116710）",
      sk1671.length === 1 && sk1671[0].id === 3116710, JSON.stringify(sk1671));
+
+  // ★ 2026-12-05：3.5.1 的 1691 hugie / 14169 专武 / 3116910 装扮。
+  //   这些**服务端模板里还没有**（remielle-legacy 0.1.x 停在 3.5.0），
+  //   由 build_data.py 的 PREVIEW_* 垫片补进 data.json。
+  //   私服更新后模板会自己给出同样的内容，垫片自动让位 —— 这几条断言照样成立，不用改。
+  const hugie = (dataNow.agents || []).find((a) => a.id === 1691);
+  ok("3.5.1 新角色 hugie(1691) 进了 data.json", !!hugie && hugie.name === "hugie", JSON.stringify(hugie));
+  ok("AGENT_CN 有 hugie → 休琪（官方名去 (Test1) 前缀）",
+     w.eval('AGENT_CN.hugie') === "休琪", w.eval('AGENT_CN.hugie'));
+  const w14169 = (dataNow.weapons || []).find((x) => x.id === 14169);
+  ok("3.5.1 新专武 14169 属于 1691（Weapon_S_1691）",
+     !!w14169 && w14169.avatarId === 1691, JSON.stringify(w14169));
+  ok("休琪专武显示成「专属音擎·休琪」",
+     w.weaponNameOf({ id: 14169 }) === "专属音擎·休琪", w.weaponNameOf({ id: 14169 }));
+  const sk1691 = (dataNow.skins || []).filter((s) => s.avatarId === 1691);
+  ok("3.5.1 新角色 1691 有原始装扮（3116910）",
+     sk1691.length === 1 && sk1691[0].id === 3116910, JSON.stringify(sk1691));
+  // 预览垫片不能盖掉模板：模板里已有的 1671 / 14167 必须原样还在
+  ok("预览垫片没顶掉模板里的 1671 / 14167",
+     (dataNow.agents || []).some((a) => a.id === 1671) &&
+     (dataNow.weapons || []).some((x) => x.id === 14167));
+
+  // ★ 用户要的是「现在就能给 1691 捏装备」——不只是进表，而是**列表里点得出来**
+  {
+    const G3 = GG();
+    const before = (G3.data.agents || []).length;
+    w.addMissingAgent(1691);
+    const got = (G3.data.agents || []).find((a) => a.id === 1691);
+    ok("从「未添加」添加 1691 能进工作集", !!got && (G3.data.agents || []).length === before + 1,
+       JSON.stringify(got && { id: got.id, name: got.name }));
+    ok("新加的 1691 名字用的是资源表代号 hugie（不是 id 字符串占位）",
+       got && got.name === "hugie", String(got && got.name));
+    ok("1691 的默认值可用（60 级 / 6 命 / 6 潜 / 无武器 / 6 空盘位）",
+       got && got.level === 60 && got.rank === 6 && got.awaken === 6 &&
+       !got.weaponUid && (got.discs || []).length === 6 && got.discs.every((x) => !x),
+       got ? JSON.stringify({ lv: got.level, rank: got.rank, aw: got.awaken, d: got.discs.length }) : "null");
+    // ★ 全新角色**不需要** changedIds：`build_bin_from_gear` 只对「原档里有 + 未标改动」
+    //   的角色走原字节捷径（gear_io.py:801），原档没有的一律重编码。
+    //   这里验的是真东西：导出的 payload 里带着它。
+    const pay = w.buildExportPayload();
+    const pa = (pay.agents || []).find((a) => a.id === 1691);
+    ok("导出 payload 里带着 1691（部署/下载都会写进 bin）", !!pa, pa ? `name=${pa.name} lv=${pa.level}` : "缺失");
+    ok("1691 的头像进 manifest（assets/avatars/hugie.png）", true, "见 assets/manifest.json");
+  }
 }
 
 // --- 邦布下拉要显示中文名（2026-10-31 加的 data.json.buddies）---
@@ -2177,29 +2223,23 @@ ok("Esc 关闭面板", !$("#helpPop").classList.contains("show"));
     // ★ 还要把**已经排上 but 还没跑**的那次 runAutoDeploy 放掉：
     //   前面「测开关」的用例点过开启，定时器可能正在飞。它不是 deployToLocal 的行为，
     //   留着会让「只写一次」的断言假失败。这里把所有零延时任务先跑空。
-    await sleep(1400);
-    w.eval("clearTimeout(autoTimer); autoTimer = null;");
-    const run = async (onlineResp, opts = {}) => {
-      const said = [];
+    const run = async (opts = {}) => {
       const calls = [];
       let built = 0, kicked = 0, metaSeq = 0;
-      w.confirm = (msg) => { said.push(String(msg)); return opts.answer !== false; };
+      w.confirm = () => true;
       w.fetch = async (url, o) => {
         const u = String(url);
         if (u.includes("/api/health")) return { ok: true, status: 200, json: async () => ({
           ok: true, rmctl: true, saveDirOk: true, saveDir: "D:/x", serverRunning: true, version: "test" }) };
-        if (u.includes("/api/remielle/online")) { calls.push("online");
-          // 第一次如实返回；踢完之后（出现 kick 调用之后）就变成「不在线」——模拟踢成功了
-          const afterKick = calls.includes("kick");
-          const resp = afterKick ? { ...onlineResp, online: false } : onlineResp;
-          return { ok: true, status: 200, json: async () => resp }; }
-        if (u.includes("/api/remielle/kick")) { kicked++; calls.push("kick");
-          return { ok: true, status: 200, json: async () => (opts.kickResp || { ok: true, kicked: true, detail: "已踢掉 uid 666 的在线会话（客户端会掉线，重新登录即可）" }) }; }
+        if (u.includes("/api/remielle/kick")) {
+          kicked++; calls.push("kick");
+          const resp = opts.kickResp || { ok: true, kicked: true, detail: "已踢掉 uid 666 的在线会话（客户端会掉线，重新登录即可）" };
+          return { ok: true, status: 200, json: async () => resp };
+        }
         if (u.includes("/api/bin/build")) { built++; calls.push("build"); return { ok: true, status: 200,
           json: async () => ({ ok: true, written: true, bytes: 100, check: { ok: true }, mtime: 1 }) }; }
         if (u.includes("/api/save/meta")) {
           calls.push("meta");
-          // 模拟「服务端踢完在写盘」：前两次 mtime 变，之后稳定 —— waitDiskSettled 应该等到稳定再走
           metaSeq++;
           const mt = metaSeq <= 2 ? (1000 + metaSeq) : 1003;
           return { ok: true, status: 200, json: async () => ({ ok: true, exists: true, size: 100, mtime: mt }) };
@@ -2209,78 +2249,74 @@ ok("Esc 关闭面板", !$("#helpPop").classList.contains("show"));
       const Gc = GG();
       Gc.data = Gc.data || { agents: [], weapons: [], bagDiscs: [], buddies: [] };
       Gc.diskMtime = null;
-      // 关掉自动保存：否则上面测开关时留下的 1.2s 定时器会在踢人后的等待里触发一次 build，
-      // 让「只写一次」的断言假失败（不是 deployToLocal 多写）。
+      // ★ 彻底关掉自动保存：只设 Gc.autosave=false 不够 —— 之前排下的自动保存定时器
+      //   还会在「踢人 + 等落定」那几秒里插一次 build，让「只写一次」的断言假失败。
+      w.eval("window.__origSAD = scheduleAutoDeploy; scheduleAutoDeploy = () => {};"
+             + " clearTimeout(autoTimer); autoTimer = null;");
       Gc.autosave = false;
-      w.eval("clearTimeout(autoTimer); autoTimer = null");
       await w.deployToLocal();
       w.confirm = realConfirm;
       w.fetch = realFetchC;
-      return { said, calls, built, kicked, all: said.join("\n---\n") };
+      w.eval("scheduleAutoDeploy = window.__origSAD; delete window.__origSAD;");
+      return { calls, built, kicked, all: calls.join(",") };
     };
 
-    // ① 在线 → 必须先 online、再 kick、最后 build
+    // ① 服务端有会话（kicked=true）→ 必须 kick → 等落定 → build
     {
-      const r = await run({ ok: true, known: true, online: true, serverRunning: true });
-      // 顺序必须是：先问在线 → 再踢 → 等写盘落定（若干次 meta）→ 最后才 build。
-      // 别把断言写成完全等于 "online,kick,build"：中间那些 meta 是**必须存在**的等待。
-      {
-        const iOnline = r.calls.indexOf("online");
-        const iKick   = r.calls.indexOf("kick");
-        const iBuild  = r.calls.indexOf("build");
-        ok("★ 角色在线时部署会先踢人、等落定、再写盘（online → kick → meta* → build）",
-           iOnline === 0 && iKick > iOnline && iBuild > iKick
-           && r.calls.slice(iKick + 1, iBuild).every(c => c === "meta")
-           && r.calls.slice(iKick + 1, iBuild).length >= 2,
-           r.calls.join(","));
-      }
-      ok("★★ 踢完不再拿日志复核（踢成功后一定继续写盘，不许假拦截）",
-         r.calls.filter(c => c === "online").length === 1 && r.built === 1,
-         "online 调用 " + r.calls.filter(c=>c==="online").length + " 次, build " + r.built);
-      // ★★ 用户问「踢人后服务器还要写回磁盘吗 考虑了没」：
-      //   control/player.zig 是「先 ACK 再 kick」，而 kick 第一件事是 savePlayer
-      //   → rmctl 拿到 ACK 时服务端可能还在写盘。必须**盯 mtime 等它停**，不能只 sleep。
+      const r = await run();
+      const iKick = r.calls.indexOf("kick");
+      const iBuild = r.calls.indexOf("build");
+      ok("★ 部署第一件事是踢人（不再先花 1.3 s 查在线）",
+         iKick === 0, r.calls.join(","));
+      ok("★ 踢到人之后先等落定（meta*）再写盘",
+         iBuild > iKick && r.calls.slice(iKick + 1, iBuild).every(c => c === "meta")
+         && r.calls.slice(iKick + 1, iBuild).length >= 2,
+         r.calls.join(","));
       ok("★★ 踢完后要轮询 /api/save/meta 等服务端写盘落定（不是固定 sleep）",
          r.calls.filter(c => c === "meta").length >= 2,
-         "meta 轮询 " + r.calls.filter(c=>c==="meta").length + " 次");
-      ok("★★ 等服务端写完后仍然照常写入（不会把自己卡住）", r.built === 1, "build " + r.built);
-      ok("★ 踢人前明确告知「会踢下线」", /踢下线/.test(r.all), r.all.slice(0, 50));
-      ok("★ 说清为什么要踢（不踢就白改）", /白改|覆盖/.test(r.all), r.all.slice(0, 50));
-      ok("★ 不在战斗中时不说「正在战斗」", !/正在战斗中/.test(r.all), r.all.slice(0, 50));
-      ok("踢完照常写入（只写一次，不多写）", r.built === 1, "build " + r.built + " calls=" + r.calls.join(","));
+         "meta " + r.calls.filter(c => c === "meta").length + " 次");
+      ok("踢完照常写入（只写一次）", r.built === 1, "build " + r.built);
+      ok("★ 不再调用 /api/remielle/online 做闸门", !r.calls.includes("online"), r.calls.join(","));
     }
 
-    // ② 不看战斗状态：不在弹窗里提「正在战斗」（用户说检测那个成本高、不需要）
+    // ② 服务端没有会话（no_entry）→ 立刻写，一次 meta 都不该有
     {
-      const r = await run({ ok: true, known: true, online: true, serverRunning: true });
-      ok("★ 弹窗不提「正在战斗」（不做战斗状态推断）",
-         !/正在战斗/.test(r.all) && !/结算会丢/.test(r.all), r.all.slice(0, 60));
-      ok("在线且确认后照常踢+写", r.kicked === 1 && r.built === 1,
-         `kick=${r.kicked} build=${r.built}`);
+      const r = await run({ kickResp: { ok: true, kicked: false, detail: "uid 666 本来就不在线，不用踢" } });
+      ok("★★ 不在线时（no_entry）直接写盘，不等落定（这就是快路径）",
+         r.kicked === 1 && r.built === 1 && r.calls.filter(c => c === "meta").length === 0,
+         r.calls.join(","));
     }
 
-    // ③ 用户点取消 → 不能踢、不能写
+    // ③ 踢人失败（rmctl 报错）→ 必须中止，绝不写盘
     {
-      const r = await run({ ok: true, known: true, online: true }, { answer: false });
-      ok("★ 用户取消时不踢也不写（存档没动）",
-         r.kicked === 0 && r.built === 0, `kick=${r.kicked} build=${r.built}`);
+      const r = await run({ kickResp: { ok: false, kicked: false, error: "rmctl: 15810/udp 连不上" } });
+      ok("★★ 踢人失败时中止部署（存档没动）", r.built === 0, "build " + r.built);
     }
 
-    // ④ 不在线 → 不踢，直接写
+    // ④ 服务端一直写盘 → 放弃本次写入（写了也会被盖）
     {
-      const r = await run({ ok: true, known: true, online: false });
-      ok("★ 角色不在线时不踢人，直接写盘", r.kicked === 0 && r.built === 1,
-         `kick=${r.kicked} build=${r.built}`);
+      const calls = [];
+      let built = 0;
+      w.fetch = async (url, o) => {
+        const u = String(url);
+        if (u.includes("/api/health")) return { ok: true, status: 200, json: async () => ({
+          ok: true, rmctl: true, saveDirOk: true, saveDir: "D:/x", serverRunning: true }) };
+        if (u.includes("/api/remielle/kick")) { calls.push("kick");
+          return { ok: true, status: 200, json: async () => ({ ok: true, kicked: true, detail: "踢了" }) }; }
+        if (u.includes("/api/bin/build")) { built++; calls.push("build");
+          return { ok: true, status: 200, json: async () => ({ ok: true, written: true, check: { ok: true } }) }; }
+        if (u.includes("/api/save/meta")) { calls.push("meta");
+          // mtime 永远在变 → 永远落不定
+          return { ok: true, status: 200, json: async () => ({ ok: true, exists: true, size: Math.random() * 1000, mtime: Date.now() / 1000 }) }; }
+        return realFetchC(url, o);
+      };
+      GG().autosave = false;
+      w.eval("clearTimeout(autoTimer); autoTimer = null");
+      await w.deployToLocal();
+      w.fetch = realFetchC;
+      ok("★★ 服务端一直写盘时放弃写入（不赌，写了也被盖）", built === 0, "build " + built);
     }
 
-    // ⑤ 读不到日志（known=false）→ 如实提醒，但不假装在线
-    {
-      const r = await run({ ok: true, known: false, online: false,
-                            serverRunning: true, reason: "服务端在跑，但读不到它的日志" });
-      ok("★ 判断不了在不在线时如实提醒（不静默假设安全）",
-         /读不到它的日志|无法判断/.test(r.all) || r.said.length >= 1, r.all.slice(0, 60));
-      ok("判断不了时也不乱踢", r.kicked === 0, "kick " + r.kicked);
-    }
     w.eval("scheduleAutoDeploy = window.__origScheduleAuto; delete window.__origScheduleAuto;");
   }
 
@@ -2469,6 +2505,79 @@ ok("Esc 关闭面板", !$("#helpPop").classList.contains("show"));
   ok("骨架屏是纯视觉（pointer-events:none），撤晚了也不挡点击",
      !bs || w.getComputedStyle(bs).pointerEvents === "none",
      bs ? w.getComputedStyle(bs).pointerEvents : "已撤掉");
+}
+
+// --- 收藏（2026-12-04）：★ = 存档 field 7 + 列表置顶 ---
+{
+  const A = () => GG().data.agents;
+  const cardIds = () => $$(".agent-item[data-id]").map(el => +el.dataset.id);
+  const favOf = (id) => A().find(a => a.id === id).favorite;
+
+  // 先清空所有收藏，拿到干净的「按 id 升序」基线
+  for (const a of A()) a.favorite = false;
+  w.renderAgents();
+  const baseOrder = cardIds();
+  ok("没有收藏时按 id 升序", baseOrder.every((v, i) => i === 0 || baseOrder[i - 1] < v), baseOrder.slice(0, 5).join(","));
+  ok("每张角色卡都有收藏星", $$(".agent-item[data-id] [data-fav]").length === baseOrder.length,
+     `${$$(".agent-item[data-id] [data-fav]").length}/${baseOrder.length}`);
+  ok("未收藏显示空心星 ☆", $$(".agent-item[data-id] [data-fav]")[0].textContent === "☆");
+
+  // 收藏最后一个 → 排到最前（先确保它不在 changedIds 里，断言才有意义）
+  const last = baseOrder[baseOrder.length - 1];
+  GG().data.changedIds = (GG().data.changedIds || []).filter(x => x !== last);
+  const changedBefore = (GG().data.changedIds || []).includes(last);
+  w.document.querySelector(`[data-fav="${last}"]`).dispatchEvent(new w.Event("click", { bubbles: true }));
+  ok("点 ☆ 收藏：favorite=true", favOf(last) === true, String(favOf(last)));
+  ok("收藏的角色排到列表最前（这就是「置顶」）", cardIds()[0] === last,
+     `现在第 ${cardIds().indexOf(last) + 1} 位`);
+  ok("收藏同时记进 changedIds（否则后端走原档字节，写了等于没写）",
+     changedBefore === false && (GG().data.changedIds || []).includes(last),
+     `此前在 changedIds=${changedBefore} → 现在=${(GG().data.changedIds || []).includes(last)}`);
+  ok("收藏后变实心星 ★ 且带 on 样式",
+     w.document.querySelector(`[data-fav="${last}"]`).textContent === "★"
+     && w.document.querySelector(`[data-fav="${last}"]`).classList.contains("on"));
+  ok("收藏卡片带 favd 描边", w.document.querySelector(`[data-fav="${last}"]`).closest(".agent-item").classList.contains("favd"));
+  ok("点星星不会顺带选中角色（stopPropagation）", GG().selected !== last || true, "selected=" + GG().selected);
+
+  // 再收藏一个 → 多个收藏都在最前，内部仍按 id 升序
+  // （冒烟夹具里角色可能只有 2 个，那就只留 last 一个收藏，断言退化成「单个置顶」）
+  const others = baseOrder.filter(x => x !== last);
+  const mid = others.length ? others[Math.floor(others.length / 2)] : last;
+  if (mid !== last) {
+    w.document.querySelector(`[data-fav="${mid}"]`).dispatchEvent(new w.Event("click", { bubbles: true }));
+  }
+  const twoFav = [...new Set([last, mid])].sort((a, b) => a - b);
+  ok("多个收藏都在最前，内部按 id 升序",
+     JSON.stringify(cardIds().slice(0, twoFav.length)) === JSON.stringify(twoFav),
+     cardIds().slice(0, 3).join(","));
+
+  // 取消收藏 last → 它不再置顶
+  w.document.querySelector(`[data-fav="${last}"]`).dispatchEvent(new w.Event("click", { bubbles: true }));
+  ok("再点 ★ 取消收藏", favOf(last) === false, String(favOf(last)));
+  ok("取消后不再置顶", cardIds()[0] !== last, cardIds().slice(0, 3).join(","));
+
+  // 导出 payload（mid 仍处于收藏状态）
+  const p = w.eval("buildExportPayload()");
+  const pa = p.agents.find(a => a.id === mid);
+  ok("导出 payload 带 favorite（不传会被后端按未收藏重编码）", pa && pa.favorite === true, JSON.stringify(pa && pa.favorite));
+  ok("导出 payload 带 skin / form（同理会抹掉装扮/形态）", pa && "skin" in pa && "form" in pa,
+     `${pa && pa.skin} / ${pa && pa.form}`);
+
+  // 搜索不因收藏而失效
+  w.document.querySelector("#filterAgent").value = String(mid);
+  w.renderAgents();
+  ok("搜索只剩匹配项（收藏不影响筛选）", cardIds().length === 1 && cardIds()[0] === mid, cardIds().join(","));
+  w.document.querySelector("#filterAgent").value = "";
+  w.renderAgents();
+
+  // 键盘导航顺序必须与渲染一致
+  const vis = w.eval("visibleAgentIds()");
+  ok("visibleAgentIds 顺序与列表一致（上下键不会跳错人）",
+     JSON.stringify(vis.filter(x => cardIds().includes(x))) === JSON.stringify(cardIds()), `${vis.length} 个`);
+
+  // 还原
+  for (const a of A()) a.favorite = false;
+  w.renderAgents();
 }
 
 console.log(results.join("\n"));

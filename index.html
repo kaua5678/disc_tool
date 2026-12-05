@@ -158,8 +158,19 @@ button:disabled{opacity:.5;cursor:not-allowed}
 .agent-item .wtag{font-weight:500;color:var(--acc2);font-size:11px;margin-left:4px}
 .agent-item .m{color:var(--muted);font-size:11px;margin-top:1px;line-height:1.2}
 .agent-item .n .en{font-weight:500;color:var(--muted);font-size:10px;margin-left:2px}
-.agent-item.miss{border-style:dashed}
-.agent-item.miss .m{color:var(--warn,#ffb020)}
+.agent-item.miss{border-style:dashed}.agent-item.miss .m{color:var(--warn,#ffb020)}
+/* 收藏（2026-12-04）
+ * ★ = 存档里的 AvatarItemSave field 7（进游戏也是同一个「收藏」），
+ * 收藏的角色在列表里排最前 —— 这就是用户要的「部分角色置顶」。
+ * 只有这一套机制：不另做「工具内置顶」，否则存档里的收藏和界面顺序会各说各话。 */
+.agent-item .fav{flex:0 0 auto;margin-left:2px;cursor:pointer;line-height:1;font-size:14px;
+  color:var(--muted);opacity:.5;user-select:none;padding:0 1px}
+.agent-item .fav:hover{opacity:1;transform:scale(1.15)}
+.agent-item .fav.on{color:var(--acc);opacity:1;text-shadow:0 0 6px rgba(255,200,60,.55)}
+.agent-item.favd{border-color:rgba(255,200,60,.35)}
+.agent-sep{grid-column:1/-1;height:1px;background:var(--line);margin:6px 0 4px;position:relative}
+.agent-sep span{position:absolute;left:0;top:-7px;background:transparent;padding-right:6px;
+  font-size:10px;color:var(--muted)}
 .select-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(140px,1fr));gap:8px}
 .select-grid label{margin-top:0}
 .slots{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:8px}
@@ -860,6 +871,23 @@ async function waitDiskSettled(uid, opts = {}) {
 
 async function deployToLocal() {
   if (!G.data) { log("先载入存档", "err"); return; }
+  // ★★ 2026-12-04：部署期间**关掉自动保存的插队**。
+  //   这个函数要等「踢人 → 服务端落定」，是异步的几秒；期间 autoTimer 一到点，
+  //   runAutoDeploy 会拿**旧工作集**再 build+write 一次，跟这次部署打架。
+  //   autoBusy 是 runAutoDeploy 的锁（它开头就 `if (autoBusy) { autoPending = true; return; }`）。
+  const autoWasBusy = autoBusy;
+  autoBusy = true;
+  clearTimeout(autoTimer);
+  autoTimer = null;
+  try {
+    await deployToLocalInner();
+  } finally {
+    autoBusy = autoWasBusy;
+  }
+}
+
+async function deployToLocalInner() {
+  if (!G.data) { log("先载入存档", "err"); return; }
   // ★ 只按「存档目录能不能写」判断，不要看状态徽章的 class：
   //   徽章在「rmctl 缺失」时也是 err（那是危局/在线功能不可用），
   //   和「能不能部署存档」是两件事。曾经因为这条耦合，rmctl 一缺就部署不了存档。
@@ -877,75 +905,24 @@ async function deployToLocal() {
   }
   const uid = +$("saveUid").value || 666;
 
-  // ★★★ 2026-12-01 核心修复（用户报「每次开局前点部署都无效，必须进去再退再部署再进去」）
+  // ★★★ 2026-12-04 重做：**踢人是唯一权威**，不再用日志推在线状态当闸门。
   //
-  //   真因：gamesv 在**登录**时会先把同 uid 的旧会话 kick 掉（app.zig:225-226），
-  //   而 `Server.kick()` 第一件事就是 `savePlayer()`（Server.zig:415）——
-  //   把**内存里的旧档**写回磁盘。所以「角色还挂着会话时部署」= 白改：
-  //      部署（写新档）→ 登录 → 踢旧会话 → 内存旧档覆盖回去 → 进游戏看还是老的
-  //   用户摸索出的「进去再退再部署再进去」就是唯一能绕开这次覆盖的顺序。
+  //   上一版按「日志 3 分钟没动 = 离线」抄近路，结果踩了真事故：日志确实停在 09:16，
+  //   可服务端内存里**还挂着 uid 666 的档**，19:02 一次登录就 savePlayer 把刚写进去的
+  //   收藏覆盖回旧档。→ 日志只能用来提示，不能决定「要不要踢」。
   //
-  //   现在的做法（用户拍板选 A）：
-  //     ① 先问后端这个 uid 在不在线（/api/remielle/online，读日志推断）
-  //     ② 在线 → 先 rmctl kick-player 踢掉；**明说会踢人**，战斗中额外提醒
-  //     ③ 确认不在了 → 再写盘
-  //   用户原话：「A 但是说明一下要踢人。你修改本来就得退出才能加载，踢人也是省时间了。
-  //             如果你在打还修改盘子那就提醒一下」
-  let online = null;
-  try {
-    online = await api(`/api/remielle/online?uid=${uid}`);
-  } catch { online = null; }
-
-  if (online && online.known === false) {
-    // 读不到日志 = 不能断言没人在线。如实说，让人自己决定。
-    log("提醒：" + (online.reason || "无法判断角色是否在线") + " 如果客户端还开着，先在客户端里退出登录再部署。", "warn");
+  //   为什么这样反而更快：以前是「PowerShell 查 15810 端口（1.3 s）→ 在线才踢 → 等落定」。
+  //   现在直接踢 —— rmctl 的 no_entry 是秒回的，不在线时一步到位、还省掉等待；
+  //   真在线时才需要 `waitDiskSettled`（那本来就必须等，不等就是白写）。
+  const kick = await api("/api/remielle/kick", { uid });
+  if (!kick || !kick.ok) {
+    log("部署已中止：无法确认服务端会话状态（" + ((kick && (kick.error || kick.detail)) || "?") + "）", "err");
+    return;
   }
 
-  if (online && online.online === true) {
-    // ★ 不检测「是不是在战斗中」（用户明确说成本高、不需要）：
-    //   这里只做一件事 —— 在线就弹窗**明说要踢人**，让人自己决定。
-    const msg = "角色现在在线（客户端还连着）。\n\n"
-      + "写盘前需要先把他【踢下线】—— 客户端会掉线，重新登录就能看到新数据。\n"
-      + "（不踢的话，写进去也会在下次登录时被内存里的旧档覆盖掉，等于白改。）\n\n"
-      + "继续：踢下线 → 写入 → 你重新登录？";
-    if (!confirm(msg)) {
-      log("部署已取消：角色还在线，没写入（存档没动）", "err");
-      return;
-    }
-    const k = await api("/api/remielle/kick", { uid });
-    if (!k || !k.ok) {
-      log("踢人失败，已中止（存档没动）：" + ((k && (k.error || k.detail)) || "?"), "err");
-      return;
-    }
-    log((k.kicked ? "已踢下线：" : "") + (k.detail || ""), k.kicked ? "warn" : undefined);
-
-    // ★★ 2026-12-01 修：**不许再用日志复核「踢完还在不在线」**。
-    //
-    //   踩到的真事（用户原话「我说你这个不让改啊」）：日志里
-    //       error(remielle-gamesv::control): kick-player: player uid 666 is not online
-    //   服务端明确说「这个人不在线」，可我们拿日志推出来的 online_uids 还认为他在线，
-    //   于是「踢完复核 → 仍在线 → 中止」→ 用户永远改不了。
-    //
-    //   两个原因叠在一起：
-    //     ① `Server.kick()` **根本不写日志**（只有 savePlayer / notify / kcp disconnect），
-    //        所以踢成功之后日志里没有任何痕迹，旧的 login 记录还在。
-    //     ② 「登录过、没看到 disconnect」不等于「现在还在线」——
-    //        异常退出、旧会话残留都会让日志看起来还在线，服务端其实早就没这个会话了。
-    //
-    //   现在的口径：**rmctl 的返回值才是权威答案**（rc=0 = 踢成功；no_entry = 本来就不在线，
-    //   后端已把它翻成 ok=True）。日志只用来「提前提醒」，绝不拿它做写盘前的硬闸。
-    //
-    // ★★★ 2026-12-01 第二个竞态（用户问「踢人后服务器还要写回磁盘吗 考虑了没」）：
-    //   **要考虑，而且不能只等固定时间。**
-    //   `control/player.zig` 的顺序是：
-    //       try context.sendEvent(rmnet.Event.Ack, .{});   ← 先回 ACK
-    //       ...
-    //       server.kick(...)                                ← 再 savePlayer + 踢
-    //   也就是说 rmctl 拿到 ACK 就退出了，而服务端的 `savePlayer()`（把**内存旧档**写回盘）
-    //   可能**此刻还没执行完**。只 sleep 一个固定值（原来是 600ms）是在赌 ——
-    //   赌输了就是「我们写完 → 服务端又盖回去」，正是用户最初的症状。
-    //   现在改成**盯 mtime 等它落盘**：轮询 /api/save/meta，直到文件的 mtime+size
-    //   在一段时间内不再变化（= 服务端把这一轮写完了），再往下走。
+  if (kick.kicked) {
+    // 真的踢到了 → 服务端此刻正在 savePlayer(内存旧档) 写盘，必须等它停
+    log("已踢下线（客户端会掉线）：" + (kick.detail || ""), "warn");
     const settled = await waitDiskSettled(uid, { quietMs: 900, maxMs: 6000 });
     if (!settled.settled) {
       log("已经踢下线，但服务端仍在往磁盘写（等了 " + Math.round(settled.waited / 1000)
@@ -953,13 +930,14 @@ async function deployToLocal() {
       return;
     }
     log("服务端已停止写盘（等了 " + Math.round(settled.waited / 1000) + " 秒），开始写入");
-    // ★ 服务端刚把内存旧档写回磁盘 → 磁盘 mtime 变了，但我们**知道是谁改的**，
-    //   所以要把基线跟过去，否则下面 diskChangedElsewhere() 会把它当成「别处改过」
-    //   再弹一个莫名其妙的覆盖确认（这个假警报踩过）。
+    // 服务端刚写回旧档 → 磁盘 mtime 变了，但那是我们自己触发的，基线要跟过去
     try {
       const now = await diskSaveMeta();
       if (now && now.exists && typeof now.mtime === "number") G.diskMtime = now.mtime;
     } catch { /* 拿不到就保持原基线，最多多问一句 */ }
+  } else {
+    // no_entry = 服务端没有这个 uid 的会话 → 没人会覆盖，直接写（这就是快路径）
+    log("服务端没有该角色会话（" + (kick.detail || "不在线") + "），直接写入");
   }
 
   const elsewhere = await diskChangedElsewhere();
@@ -967,14 +945,6 @@ async function deployToLocal() {
     `注意：磁盘上的 USD_${uid}.bin 在 ${new Date(elsewhere.mtime * 1000).toLocaleString()} 被别处改过`
     + `（这个页面载入的是 ${new Date(G.diskMtime * 1000).toLocaleString()} 那份）。\n`
     + `继续会用**当前页面**的工作集覆盖它，别处的改动会丢。确定要覆盖吗？`)) return;
-
-  if (!online || online.online !== true) {
-    // 不在线（或查不到）时才问这句；上面已经确认要踢的路径不再重复问第二遍
-    if (!confirm(`把当前工作集写入本机 USD_${uid}.bin？会覆盖该 UID 的现有存档。\n\n`
-      + `gamesv 在登录时读盘，在下线 / 被踢 / 服务端退出时用内存档把文件盖回去 —— `
-      + `所以写的时候角色必须不在线。\n\n`
-      + `写完之后直接登录就能看到，不用重启服务端。`)) return;
-  }
 
   const payload = buildExportPayload();
   if (!payload) return;
@@ -1662,7 +1632,12 @@ const AGENT_CN = {
   kafka:"卡芙卡",
   // 2026-11-28 新角色（remielle 3.5.0 AvatarBaseTemplate 里的 1671，codename = secilia）。
   // 官方名同样是测试占位：gachabase 与 nanoka 3.5.0 的 name.text 都是 "(Test1)塞西莉亚" → 去掉 (Test1)。
-  secilia:"塞西莉亚"
+  secilia:"塞西莉亚",
+  // 2026-12-05 新角色（3.5.1 卡池的 1691，codename = hugie）。
+  // 官方名同样是测试占位：gachabase name.text = "(Test1)休琪" → 去掉 (Test1)。
+  // ★ 服务端模板（remielle-legacy 0.1.x）还没跟到 3.5.1，所以这条和 build_data.py
+  //   的 PREVIEW_AGENTS 是一对 —— 私服更新后模板会自己给出 hugie，这两处都不用删。
+  hugie:"休琪"
 };
 
 function renderAgents() {
@@ -1675,54 +1650,64 @@ function renderAgents() {
   const roster = (G.data.roster || []).filter(r => !have.has(r.id) && !del.has(r.id));
   const missingCount = roster.length;
 
-  const list = inSave.filter(a => {
-    if (!q) return true;
-    return String(a.id).includes(q) || (a.name || "").toLowerCase().includes(q) || (AGENT_CN[a.name] || "").includes(q);
-  });
-  const missList = roster.filter(a => {
-    if (!q) return true;
-    return String(a.id).includes(q) || (a.name || "").toLowerCase().includes(q) || (AGENT_CN[a.name] || "").includes(q);
-  });
+  const match = (a) => !q || String(a.id).includes(q) || (a.name || "").toLowerCase().includes(q) || (AGENT_CN[a.name] || "").includes(q);
+  // ★ 收藏（a.favorite）= 存档 AvatarItemSave field 7，游戏里看到的是同一个收藏。
+  //   收藏的角色排最前（这就是「置顶」），其余按 id；「未添加」永远垫底。
+  const key = (a) => (a.favorite ? 0 : 1);
+  const list = inSave.filter(match).slice().sort((x, y) => key(x) - key(y) || x.id - y.id);
+  const missList = roster.filter(match).sort((x, y) => x.id - y.id);
+  const favCount = inSave.filter(a => a.favorite).length;
+
+  const agentCard = (a) => {
+    const worn = (a.discs || []).filter(Boolean).length;
+    const wid = a.weapon && a.weapon.id ? `武#${a.weapon.id}` : (a.weaponUid ? `武uid${a.weaponUid-0x10000}` : "无武");
+    const full = worn >= 6;
+    const dot = `<i class="dot-eq ${full ? "full" : (worn ? "part" : "none")}" title="${full ? "已配满 6/6" : `未配满 ${worn}/6`}"></i>`;
+    const cn = AGENT_CN[a.name] || a.name;
+    const en = (AGENT_CN[a.name] ? a.name : "");
+    const tal = a.talents != null ? a.talents : 6;
+    const aw = a.awaken != null ? a.awaken : 6;
+    return `<div class="agent-item ${G.selected===a.id?"on":""} ${full?"full":(worn?"part":"none")} ${a.favorite?"favd":""}" data-id="${a.id}" title="${cn} ${a.id} · ${tal}命 · ${aw}潜 · 驱动盘${worn}/6">
+      <span class="av"><img loading="lazy" decoding="async" src="assets/avatars/${a.name}.png?v=2" alt="" onerror="this.style.display='none'"><b>${cn.slice(0,1)}</b></span>
+      <div class="ag-main">
+        <div class="n">${cn}${en?` <span class="en">${en}</span>`:""} <span class="wtag">${wid}</span></div>
+        <div class="m">${a.id} · ${tal}命 · ${aw}潜</div>
+        <div class="eq-row">${dot}<span class="eq-n ${full ? "full" : ""}">驱动盘${worn}/6</span></div>
+      </div>
+      <span class="fav ${a.favorite?"on":""}" data-fav="${a.id}" title="${a.favorite?"取消收藏（取消后回到按 id 排序）":"收藏并置顶（写进存档，游戏里也是收藏）"}">${a.favorite?"★":"☆"}</span>
+    </div>`;
+  };
+  const missCard = (a) => {
+    const cn = AGENT_CN[a.name] || a.name;
+    const en = (AGENT_CN[a.name] ? a.name : "");
+    return `<div class="agent-item miss" data-missing="${a.id}" title="点击添加 ${cn}">
+      <span class="av"><img loading="lazy" decoding="async" src="assets/avatars/${a.name}.png?v=2" alt="" onerror="this.style.display='none'"><b>${cn.slice(0,1)}</b></span>
+      <div class="ag-main">
+        <div class="n">${cn}${en?` <span class="en">${en}</span>`:""}</div>
+        <div class="m">${a.id} · 点添加</div>
+      </div>
+    </div>`;
+  };
 
   $("agentList").innerHTML = [
     missingCount
       ? `<div class="hint" style="grid-column:1/-1;margin:2px 0 4px">缺 ${missingCount} 人 · <a href="#" id="addAllMissing">全部添加</a></div>`
       : "",
-    ...list.map(a => {
-      const worn = (a.discs || []).filter(Boolean).length;
-      const wid = a.weapon && a.weapon.id ? `武#${a.weapon.id}` : (a.weaponUid ? `武uid${a.weaponUid-0x10000}` : "无武");
-      // 单色点：配满 6 件 = 亮色，没配满 = 暗色。数量直接写在旁边，一眼看完。
-      const full = worn >= 6;
-      const dot = `<i class="dot-eq ${full ? "full" : (worn ? "part" : "none")}" title="${full ? "已配满 6/6" : `未配满 ${worn}/6`}"></i>`;
-      const cn = AGENT_CN[a.name] || a.name;
-      const en = (AGENT_CN[a.name] ? a.name : "");
-      const tal = a.talents != null ? a.talents : 6;
-      const aw = a.awaken != null ? a.awaken : 6;
-      return `<div class="agent-item ${G.selected===a.id?"on":""} ${full?"full":(worn?"part":"none")}" data-id="${a.id}" title="${cn} ${a.id} · ${tal}命 · ${aw}潜 · 驱动盘${worn}/6">
-        <span class="av"><img loading="lazy" decoding="async" src="assets/avatars/${a.name}.png?v=2" alt="" onerror="this.style.display='none'"><b>${cn.slice(0,1)}</b></span>
-        <div class="ag-main">
-          <div class="n">${cn}${en?` <span class="en">${en}</span>`:""} <span class="wtag">${wid}</span></div>
-          <div class="m">${a.id} · ${tal}命 · ${aw}潜</div>
-          <div class="eq-row">${dot}<span class="eq-n ${full ? "full" : ""}">驱动盘${worn}/6</span></div>
-        </div>
-      </div>`;
-    }),
-    ...missList.map(a => {
-      const cn = AGENT_CN[a.name] || a.name;
-      const en = (AGENT_CN[a.name] ? a.name : "");
-      return `<div class="agent-item miss" data-missing="${a.id}" title="点击添加 ${cn}">
-        <span class="av"><img loading="lazy" decoding="async" src="assets/avatars/${a.name}.png?v=2" alt="" onerror="this.style.display='none'"><b>${cn.slice(0,1)}</b></span>
-        <div class="ag-main">
-          <div class="n">${cn}${en?` <span class="en">${en}</span>`:""}</div>
-          <div class="m">${a.id} · 点添加</div>
-        </div>
-      </div>`;
-    }),
+    favCount
+      ? `<div class="hint" style="grid-column:1/-1;margin:2px 0 2px">★ 收藏 ${favCount} 人已置顶在最前 · 点角色卡右上角的星取消</div>`
+      : `<div class="hint" style="grid-column:1/-1;margin:2px 0 2px">点角色卡右上角的 ☆ 收藏 = 排到最前（同时写进存档，游戏里也生效）</div>`,
+    ...list.map(agentCard),
+    missList.length ? `<div class="agent-sep"><span>未添加</span></div>` : "",
+    ...missList.map(missCard),
   ].join("");
 
   const addAll = $("addAllMissing");
   if (addAll) addAll.onclick = (e) => { e.preventDefault(); addAllMissingAgents(); };
 
+  // 收藏星：拦住冒泡，别把点星星变成「选中这个角色」
+  $("agentList").querySelectorAll("[data-fav]").forEach(el => {
+    el.onclick = (e) => { e.stopPropagation(); toggleFavorite(+el.dataset.fav); };
+  });
   $("agentList").querySelectorAll(".agent-item[data-id]").forEach(el => {
     el.onclick = () => selectAgent(+el.dataset.id);
   });
@@ -1735,6 +1720,28 @@ function renderAgents() {
   const h = $("agentH");
   if (h) h.innerHTML = `角色 <span class="hint" style="font-weight:400">· ${list.length + missList.length} 名</span>`;
 }
+
+/* ===== 收藏（2026-12-04） =====
+ * 一套机制，两个效果：
+ *   1) 写存档：a.favorite → AvatarItemSave field 7（游戏里角色列表的「收藏」就是它）；
+ *   2) 排最前：列表里收藏的角色排在最前（用户要的「部分角色置顶」）。
+ * 为什么合成一套：如果工具再做一套「置顶」偏好，存档里的收藏和界面顺序就会各说各话，
+ * 换台机器看同一份存档，人还是不在前面。
+ * 注意：只改 star 图标不会让后端重编码角色 —— 必须同时把角色记进 changedIds，
+ * 否则 build_bin_from_gear 会走「原档字节」捷径，收藏写了等于没写。 */
+function toggleFavorite(id) {
+  id = +id;
+  const a = agentOf(id);
+  if (!a) return;
+  a.favorite = !a.favorite;
+  G.data.changedIds = [...new Set([...(G.data.changedIds || []), a.id])];
+  setDirty(true, { agentId: a.id, label: a.favorite ? "收藏角色" : "取消收藏" });
+  renderAgents();
+  if (G.selected === a.id) renderEditor();
+  log(`${AGENT_CN[a.name] || a.name}：${a.favorite ? "已收藏（排到最前；部署到本机存档后游戏里也显示收藏）" : "已取消收藏"}`);
+}
+
+
 
 /** 选中某个角色：先保存当前表单（若脏），再切换并刷新 */
 function selectAgent(id) {
@@ -1764,7 +1771,10 @@ function visibleAgentIds() {
   const del = new Set(G.data.deletedIds || []);
   const roster = (G.data.roster || []).filter(r => !have.has(r.id) && !del.has(r.id));
   const f = a => !q || String(a.id).includes(q) || (a.name || "").toLowerCase().includes(q) || (AGENT_CN[a.name] || "").includes(q);
-  return [...inSave.filter(f), ...roster.filter(f)].map(a => a.id);
+  // ★ 顺序必须和 renderAgents() 一致（收藏优先），否则上下键导航和肉眼看到的列表对不上
+  const k = a => (a.favorite ? 0 : 1);
+  return [...inSave.filter(f).sort((x, y) => k(x) - k(y) || x.id - y.id),
+          ...roster.filter(f).sort((x, y) => x.id - y.id)].map(a => a.id);
 }
 
 function blankAgent(id, name) {
@@ -1773,6 +1783,7 @@ function blankAgent(id, name) {
     level: 60, rank: 6, talents: 6, awaken: 6,
     skills: [12,12,12,12,12,7,12],
     weaponUid: 0, weapon: null,
+    skin: 0, form: 0, favorite: false,   // 皮肤 / 形态 / 收藏：新角色的默认值，部署时原样写回
     discs: [null,null,null,null,null,null],
   };
 }
@@ -3849,6 +3860,8 @@ function applyGear(g) {
     // 名字一律优先用资源表（data.json）的英文代号：存档解析出的名字是中文显示名，
     // 会导致 assets/avatars/<名字>.png 404（头像全按代号存放），也会让 AGENT_CN 查不到。
     name: nameById[a.id] || (a.name && a.name !== String(a.id) ? a.name : String(a.id)),
+    // ★ 收藏位（存档 AvatarItemSave field 7）：统一成布尔。老草稿/新端存档可能没有这个键
+    favorite: !!a.favorite,
     discs: (a.discs || []).map(d => normalizeStat(normalizeSuit(d))),
   }));
   // 背包里的盘同样处理
@@ -3925,6 +3938,11 @@ function buildExportPayload() {
       id: a.id, name: a.name, level: a.level, rank: a.rank,
       talents: a.talents, skills: a.skills, awaken: a.awaken,
       weaponUid: a.weaponUid || 0,
+      // ★ 皮肤/形态/收藏必须原样带上：不带的话后端按默认值重编码，
+      //   只要这个角色被重编码（改过任何一个字段），游戏里的装扮/收藏就没了。
+      skin: a.skin || 0,
+      form: a.form || 0,
+      favorite: !!a.favorite,
       discs: (a.discs || []).map(d => d || null),
     })),
     weapons: G.data.weapons || [],

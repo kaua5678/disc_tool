@@ -117,6 +117,48 @@ def main() -> int:
     ok("kick 只影响它点名的 uid（777 不受牵连）",
        server.online_uids() == {777}, str(server.online_uids()))
 
+    # --- 1c) ★★ 2026-12-04：日志不新鲜 = 那些 login 是残留，不能判在线 ---
+    # 用户报「我都没在线你也要花那么多时间」：日志停在 09:16，18:47 仍判 uid 666 在线
+    # → 每次部署白弹踢人确认 + 等落定。客户端在线时会持续打 KeepAliveNotify，
+    #   所以「日志很久没动」本身就是「没人连着」的证据。
+    import os as _os
+    import time as _time
+    log.write_text(LOG_LOGIN + "\n", encoding="utf-8")
+    old = _time.time() - (server.LOG_FRESH_WINDOW + 60)
+    _os.utime(log, (old, old))
+    ok("★★ 日志超过新鲜窗口没动 → 判离线（残留 login 不算在线）",
+       server.online_uids() == set(), str(server.online_uids()))
+    st_stale = server.online_state(666)
+    ok("★★ 陈旧日志时 online=False 且 reason 说明是残留",
+       st_stale["online"] is False and "残留" in st_stale["reason"], st_stale["reason"])
+    ok("陈旧日志时 logFresh=False（排障能看出来判据）", st_stale["logFresh"] is False)
+
+    _os.utime(log, None)          # 恢复成「刚写过」
+    ok("日志重新变新鲜 → 又按 login 判在线", server.online_uids() == {666},
+       str(server.online_uids()))
+
+    # --- 1d) 2026-12-04：fast 路径（部署前用）必须快，且结论不乱 ---
+    import os as _os2
+    import time as _t2
+    log.write_text(LOG_LOGIN + "\n", encoding="utf-8")
+    _os2.utime(log, None)
+    st_full = server.online_state(666, fast=False)
+    st_fast = server.online_state(666, fast=True)
+    ok("★ fast 与 full 对「有没有人在线」结论一致",
+       st_fast["online"] == st_full["online"], f"fast={st_fast['online']} full={st_full['online']}")
+    ok("★ fast 模式下 serverRunning 用日志新鲜度近似（日志新鲜 → True）",
+       st_fast["serverRunning"] is True, str(st_fast["serverRunning"]))
+
+    old = _t2.time() - (server.LOG_FRESH_WINDOW + 60)
+    _os2.utime(log, (old, old))
+    _t3 = _t2.time()
+    st_fast_stale = server.online_state(666, fast=True)
+    dt = _t2.time() - _t3
+    ok("★★ 日志陈旧时 fast 立即判离线（不花时间查端口）",
+       st_fast_stale["online"] is False, st_fast_stale["reason"])
+    ok("★★ fast 陈旧路径耗时 < 0.5 s（不跑 PowerShell）", dt < 0.5, "%.3f s" % dt)
+    _os2.utime(log, None)
+
     # --- 2) online_state 的三态 ---
     log.write_text(LOG_LOGIN + "\n", encoding="utf-8")
     st = server.online_state(666)

@@ -108,6 +108,104 @@
 
 细节见 `docs/devlog/2026-11-28.md`。
 
+## ★★ data.json 跟**卡池/客户端**走，不跟私服模板走（2026-12-05）
+
+用户原话：「我朋友要捏新角色的装备，你非得等到服务器更新才让他捏吗」
+「你别防御性编码，难道等新版本上线了你再把告知删了？」
+
+- **`build_data.py` 有两层来源**：① 解析 `assets/filecfg/*.zon`（服务端模板）；
+  ② `merge_preview()` 用 `PREVIEW_AGENTS` / `PREVIEW_WEAPONS` 补「卡池已有、模板还没跟上」的条目。
+- ★★★ **合并规则：模板里有 → 用模板的；模板里没有 → 才用垫片。**
+  这条让垫片**自动过期**：私服一更新、重跑 `build_data.py`，模板自己给出同样的 id，
+  垫片自动让位，**不用回来删代码**。别改成无条件覆盖（会在上游改名后把名字顶成旧的）。
+  `build_data_test.py` 钉着这条（「模板已有 1691 时用模板的代号（垫片让位）」）。
+- 现在垫片里是 **1691 hugie（休琪）/ 14169 `Weapon_S_1691` / 装扮 3116910**。
+- **装扮 id 规则**：`"31" + avatar_id + 变体号`（变体 0 = 原始装扮，66/66 个角色都有）。
+  用 `build_data.preview_skin_id()`，别在别处再写一遍。
+- ★ `gear_io._valid_weapon_ids()` 是**模板 ∪ data.json**（只读模板会误伤垫片里的音擎）。
+  顺带修了老 bug：以前全文 `re.findall` 把 `refine_costs` 里的道具 id **10** 也当成音擎。
+- **不要**加「这个 id 服务端没有，写进去会 panic」这类提示。私服落后是常态，
+  写盘是给未来的服务端准备的存档 —— 用户明确不要防御性提示。
+
+
+
+## ★ 角色收藏 / 置顶（2026-12-04，用户要求「可以让部分角色置顶」）
+
+**一套机制，不两套**：收藏 = 存档 `AvatarItemSave` **field 7**（游戏里角色列表的「收藏」
+就是这一位），收藏的角色在工具列表里**排最前** —— 这就是用户要的「部分角色置顶」。
+别再加「工具内置顶」的 localStorage 偏好：那会让存档里的收藏和界面顺序各说各话，
+换台机器看同一份档，人还是不在前面（第一版就是这么写的，自己删掉了）。
+
+- 前端：`renderAgents()` 里 `key = a => (a.favorite ? 0 : 1)` 排序；卡片右上角 `☆/★`
+  （`data-fav`，点击 `stopPropagation` 后调 `toggleFavorite`）。
+  `visibleAgentIds()`（上下键导航）**必须**用同一套排序，否则键盘跳的人和看到的对不上。
+- `toggleFavorite()` 除了改 `a.favorite`，**必须 push 进 `G.data.changedIds`** ——
+  `build_bin_from_gear` 对「原档有 + 未标改动」的角色走「原样返回原档字节」捷径，
+  不标 = 收藏写了等于没写（和皮肤/音擎同一个坑）。
+- ★★ **`buildExportPayload()` 必须带 `skin` / `form` / `favorite`**。少任何一个，
+  后端重编码该角色时就用默认值（0/false）覆盖 —— 症状是「在工具里改过这个角色，
+  游戏里的装扮/收藏就没了」。`gen_usd.encode_avatar_item` 的 `favorite` 参数原来是
+  写死 `False` 的，本次一并修掉。
+- 新端（remielle2）的 `favorite` 在 `bits` 第 7 位，`player_storage.pack_bits` 已经支持，
+  `gear2_io` 会原样带；旧端是 field 7。两边同名 `a.favorite`，前端不用分叉。
+- 回归：`python favorite_roundtrip_test.py`（13 条：读写往返、未改角色不变、缺键不崩、
+  **缺 extraFields 不丢段**）+ `node smoke_test.mjs`（16 条：排序、★ 图标、changedIds、
+  搜索、键盘导航顺序、payload 字段）。
+
+## ★★★ 部署前必须踢人，而且**踢人的返回值是唯一权威**（2026-12-04 真事故，别再走回头路）
+
+用户原话：「这个踢角色我也觉得要改一下，你肯定随便踢，但是我都没在线你也要花那么多时间，
+之前覆盖都是很快的，现在慢很多」。
+
+### 我踩的坑（两次，方向相反，都必须记住）
+
+1. **先修「慢」→ 改成看日志新鲜度**：客户端在线时会打 `KeepAliveNotify`（~7 s 一次），
+   所以「日志 3 分钟没动 = 没人连着」看起来成立，部署前的在线查询从 1.3 s 降到 0.001 s。
+2. **结果 2026-12-04 19:02 翻车**：日志确实停在 09:16，可服务端**内存里还挂着 uid 666 的档**，
+   一次登录触发 `app.zig:225` 的 `server.kick()` → `savePlayer()`，把刚写进磁盘的收藏
+   **覆盖回旧档**（md5 `55CC74CD…` → `98FF5C5A…`，用户看到的就是「完全没有一个 favorite」）。
+   → **日志推出来的在线状态只能用来「提示」，绝不能当写盘闸门。**
+
+### 现在的规矩（`deployToLocal`）
+
+```
+POST /api/remielle/kick            ← 第一步，不再先查在线（省掉 1.3 s 的 PowerShell）
+  ├─ kicked=false (no_entry)  → 服务端没这个会话 → 立刻写盘（快路径，零等待）
+  ├─ kicked=true              → 服务端正在 savePlayer 内存旧档
+  │                              → waitDiskSettled(quietMs:900, maxMs:6000) 等它停
+  │                              → 等不到就**放弃本次写入**（写了也会被盖）
+  └─ ok=false                 → 中止，绝不写盘
+```
+
+- ★ `rmctl` 的退出码/返回才是权威：`rc=0` 踢到了；`no_entry` = 本来就没有会话（不是失败）。
+- ★ **部署期间锁住自动保存**：`deployToLocal` 开头 `autoBusy = true` + 清 `autoTimer`，
+  否则「踢人 → 等落定」那几秒里 `runAutoDeploy` 会拿**旧工作集**再 build+write 一次，
+  和这次部署打架（真踩到：一次部署出现 2 次 build）。
+- 日志解析（`online_uids()` / `online_state()`）**保留**，但只用于界面提示
+  「要不要提醒你会踢人」，`logFresh` / `logAge` 也只是排障字段。
+- ★★ **改盘什么时候生效**（这条同样关键）：`gamesv` **登录时读盘**
+  （`app.zig:256 loadPlayerProperties`），**下线 / 被踢 / 服务端退出时写回**
+  （`app.zig:143`、`Server.zig:415`）。所以「写盘 → 登录」能看到新数据；
+  但如果这个会话里你什么都不动、直接退回标题，它会把**内存里的**状态写回去。
+  **验证写盘是否成功，要在「写盘之后、登录之前」直接读文件**，别登录完再读
+  —— 那时可能已经被 savePlayer 覆盖。
+- 回归：`online_kick_test.py` 34 条（日志解析 / 假在线反证 / known=False /
+  fast 与 full 结论一致 / fast 陈旧路径 < 0.5 s）+ `smoke_test.mjs` 里 12 条
+  （kick→meta*→build 顺序、no_entry 快路径零 waiting、踢失败中止、服务端一直写盘则放弃、
+  部署期间不插自动保存）。
+
+## ★★ `build_bin_from_gear` 缺 `extraFields` 会静默丢四个段（2026-12-04 真事故）
+
+验证收藏功能时用「只传 agents/weapons/bagDiscs」的 payload 写了一次真存档，结果
+**hall(6) / mctime(8) / team(9) / accessory(10) 整块消失**，而 `verify_bin()` 照样返回 ok
+（它只查盘位/uid 一致性）。
+
+- 现在 `build_bin_from_gear` 里有安全网 `_extra_fields_from_raw(origRaw)`：
+  `payload.extraFields` 为空时自动从 `origRaw` 把 5/6/7/8/9/10 捞回来。
+- 前端 `buildExportPayload()` 一直是传的，但 **CLI / 脚本 / 手写 payload 都可能不传**，
+  所以兜底放在后端。
+- 教训：**写盘前后要比"顶层字段集合"，不能只信 `verify_bin().ok`**。
+  `favorite_verify_real.py` 就是按这个思路写的（预览 → 逐字段 diff → 才 `--write`）。
 
 ## ★ 编辑器布局（2026-11-23 用户要求，改 UI 前先读）
 

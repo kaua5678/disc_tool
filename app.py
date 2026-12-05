@@ -442,10 +442,68 @@ def start_client_only() -> bool:
         return False
 
 
+def prepare_app_profile(profile_dir: Path) -> None:
+    """把 app 模式用的 Edge profile 修成「上次正常退出」的样子。
+
+    ★★ 2026-12-04 用户报「每次更新都会弹窗十几个盘子工坊到前台来」。
+    根因：`--user-data-dir` 这个 profile 的 `Preferences` 里 `profile.exit_type` 是
+    `Crashed`（app 窗口被 taskkill / 关机 / 强关打断就会这样），Edge 见到它就**整批恢复**
+    上次的会话 —— 而每次更新、每开一次工具都会往里加一个 `127.0.0.1:xxxx/` 的 app 窗口条目，
+    攒够十几个之后一次性全弹出来。
+    实测数据：`.app_profile/Default/Sessions/Apps_*` 里 4+8 条、`Tabs_*` 里 52 条引用。
+
+    做法（三件事，缺一不可）：
+      ① Preferences: profile.exit_type → Normal、exited_cleanly → True
+      ② 删掉 Sessions/ 下的旧会话文件（恢复数据的来源）
+      ③ open_app_window 里再加 --no-session-restore 等参数（参数不一定覆盖 profile 状态，
+         两边都做才稳）
+    """
+    try:
+        prof = profile_dir / "Default"
+        prefs = prof / "Preferences"
+        if prefs.is_file():
+            try:
+                data = json.loads(prefs.read_text(encoding="utf-8", errors="replace"))
+            except (json.JSONDecodeError, OSError):
+                data = {}
+            if isinstance(data, dict):
+                p = data.setdefault("profile", {})
+                if not isinstance(p, dict):
+                    p = {}
+                    data["profile"] = p
+                changed = p.get("exit_type") != "Normal" or p.get("exited_cleanly") is not True
+                p["exit_type"] = "Normal"
+                p["exited_cleanly"] = True
+                # 明确关掉「继续上次浏览」；Edge 有些版本会读 session.restore_on_startup
+                sess = data.setdefault("session", {})
+                if isinstance(sess, dict):
+                    sess["restore_on_startup"] = 5      # 5 = 打开新标签页（不恢复）
+                    sess.pop("startup_urls", None)
+                if changed:
+                    prefs.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+        # ② 清旧会话（不是用户数据，只是"上次开了哪些窗口"）
+        sess_dir = prof / "Sessions"
+        if sess_dir.is_dir():
+            for f in sess_dir.iterdir():
+                try:
+                    if f.is_file() or f.is_symlink():
+                        f.unlink()
+                    elif f.is_dir():
+                        shutil.rmtree(f, ignore_errors=True)
+                except OSError:
+                    pass
+    except Exception:  # noqa: BLE001
+        # 清理失败绝不该拦住开窗口 —— 最差也就是多恢复几个旧窗口
+        pass
+
+
 def open_app_window(browser: str, url: str, size: str, profile_dir: Path) -> bool:
     """用 app 模式开一个无地址栏的独立窗口。"""
     w, h = (size.lower().split("x") + ["900"])[:2]
     profile_dir.mkdir(parents=True, exist_ok=True)
+    # ★ 2026-12-04：先把 profile 修成「正常退出」并清掉旧会话，否则 Edge 会把
+    #   历史积累的十几个 app 窗口一次性恢复出来（用户报的「弹十几个到前台」）。
+    prepare_app_profile(profile_dir)
 
     args = [
         browser,
@@ -455,8 +513,16 @@ def open_app_window(browser: str, url: str, size: str, profile_dir: Path) -> boo
         f"--user-data-dir={profile_dir}",
         "--no-first-run",
         "--no-default-browser-check",
-        "--disable-features=Translate,MediaRouter",
+        # ★★ 防恢复三件套（2026-12-04）：
+        #   不加这几条，只要 profile 被判定为「上次崩溃」，Edge 就会把 Sessions 里
+        #   攒下的所有 app 窗口整批弹出来 —— 用户看到的就是「十几个盘子工坊」。
+        #   SessionRestore 必须并进**同一个** --disable-features（Chromium 只认最后一个
+        #   同名开关，写两条后面那条会覆盖前面，Translate/MediaRouter 就白关了）。
+        "--disable-features=Translate,MediaRouter,SessionRestore",
         "--disable-background-networking",
+        "--no-session-restore",
+        "--disable-session-crashed-bubble",
+        "--hide-crash-restore-bubble",
     ]
     try:
         subprocess.Popen(args, cwd=str(ROOT), close_fds=True)

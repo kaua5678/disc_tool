@@ -245,6 +245,10 @@ def load_gear(player_uid: int = 666, raw: bytes | None = None) -> dict:
                 # 不读出来的话重建时会被写成 0（雷米艾尔/星见雅这类多形态角色会跳回本体）。
                 "form": int(im.get(17, [(0, 0)])[0][1] or 0),
                 "skin": int(im.get(9, [(0, 0)])[0][1] or 0),
+                # ★ 收藏位（AvatarItemSave field 7）：游戏里角色「收藏」用的就是它。
+                #   读出来是为了部署时不把它抹掉 —— encode_avatar_item 以前写死 False，
+                #   于是「在工具里动过这个角色 = 游戏里的收藏没了」。现在工具自己也用它做置顶。
+                "favorite": bool(im.get(7, [(0, 0)])[0][1]),
                 "weaponUid": int(wu),
                 "weapon": weapon,
                 "discs": worn,
@@ -353,6 +357,7 @@ def save_gear(player_uid: int, updates: list[dict]) -> dict:
         awake = g(15, 0)
         skin = g(9, 0)   # 皮肤：存档里已有的就用原值（不能默认 0 把皮肤抹了）
         form_id_v = g(17, 0)   # 多形态当前形态，原值带回
+        fav = bool(g(7, 0))    # 收藏位：同上，原值带回（别把游戏里的收藏抹了）
         if not isinstance(awake, int) or awake == 0:
             aid14 = g(14, 0)
             if isinstance(aid14, int) and aid14 and isinstance(aid, int):
@@ -380,6 +385,8 @@ def save_gear(player_uid: int, updates: list[dict]) -> dict:
                 awake = max(0, min(AWAKEN_MAX, int(up["awaken"])))
             if up.get("skin") is not None:
                 skin = max(0, int(up["skin"]))
+            if up.get("favorite") is not None:
+                fav = bool(up["favorite"])
         avatar_bodies.append(encode_avatar_item(
             avatar_id=aid,
             level=level,
@@ -391,6 +398,7 @@ def save_gear(player_uid: int, updates: list[dict]) -> dict:
             skin_id=skin,
             form_id=form_id_v,
             awaken_level=awake,
+            favorite=fav,
         ))
 
     parts = []
@@ -565,6 +573,8 @@ def import_json(payload: dict, player_uid: int | None = None) -> dict:
             # ★ 皮肤原样写回（0 = 默认装扮）。以前这里没传，encode_avatar_item 的
             #   skin_id 默认 0 → 只要在工具里动过这个角色，游戏里的皮肤就被抹掉。
             skin_id=int(a.get("skin") or 0),
+            # ★ 收藏位同样原样带回；JSON 里没有这个键时按「未收藏」处理
+            favorite=bool(a.get("favorite")),
         ))
 
     all_agents = load_agents(Path(DEFAULT_AVATARS))
@@ -596,6 +606,28 @@ def import_json(payload: dict, player_uid: int | None = None) -> dict:
     result["equips"] = len(equip_items)
     result["weapons"] = len(weapons)
     return result
+
+
+def _extra_fields_from_raw(orig_raw_b64) -> dict:
+    """从原档 origRaw 里抠出「应原样保留」的顶层字段（key = 字段号字符串）。
+
+    只挑 5/6/7/8/9/10 —— 1=básic 2=avatar 3=weapon 4=equip 由 build_bin_from_gear 自己重编。
+    解析失败就返回空 dict（调用方保持原行为，不静默造数据）。
+    """
+    if not orig_raw_b64:
+        return {}
+    try:
+        msg = parse_message(base64.b64decode(orig_raw_b64))
+    except Exception:  # noqa: BLE001
+        return {}
+    out: dict = {}
+    for fnum in (5, 6, 7, 8, 9, 10):
+        if fnum in msg:
+            out[str(fnum)] = [
+                {"wire": w, "b64": (base64.b64encode(v).decode("ascii") if isinstance(v, (bytes, bytearray)) else v)}
+                for w, v in msg[fnum]
+            ]
+    return out
 
 
 def build_bin_from_gear(payload: dict) -> bytes:
@@ -786,6 +818,8 @@ def build_bin_from_gear(payload: dict) -> bytes:
             #   只要在工具里动过这个角色，游戏里的皮肤就被抹掉。
             skin_id=int(a.get("skin") or 0),
             form_id=int(a.get("form") or 0),
+            # ★ 收藏位原样写回（游戏内「收藏/置顶」用的就是这一位）
+            favorite=bool(a.get("favorite")),
         ))
 
     # 只有显式要求时才补齐资源表里缺的角色（生成满配用）
@@ -870,6 +904,10 @@ def build_bin_from_gear(payload: dict) -> bytes:
 
     # 原样附加原档的其他顶层字段（buddy / hall / mctime / team / accessory）
     extra = payload.get("extraFields") or {}
+    # ★★ 安全网（2026-12-04 真事故）：payload 没传 extraFields 时，这些字段会**整个消失**，
+    #   而 verify_bin 照样通过（它只查盘位）。从 origRaw 现补回来，宁可多一次解析。
+    if not extra:
+        extra = _extra_fields_from_raw(payload.get("origRaw")) or {}
     # ★ 邦布（field 5）如果用户改过，必须用新编的 body 覆盖掉原始字节，
     #   否则"原样附加"会把改动顶掉（和 changedWeapons 同一个坑）。
     changed_buddies = payload.get("changedBuddies")
@@ -1079,28 +1117,40 @@ def build_buddies_body(payload: dict, extra: dict, changed: bool = False) -> byt
     return b"".join(items)
 
 
-def _valid_weapon_ids() -> set[int]:
-    """资源表里的音擎 item_id 全集（`Weapon.Id` 枚举值域）。
+def _zon_weapon_ids() -> set[int]:
+    """`WeaponTemplateTb.zon` 里的音擎 item_id（= 服务端 `Weapon.Id` 枚举值域）。
 
-    优先读 remielle 的 `WeaponTemplateTb.zon`（唯一事实来源），读不到退回 data.json。
-    两者都拿不到时返回空集 —— 调用方据此**跳过**这项检查（宁可漏查，也不能误杀）。
+    ★ 只认**条目开头**的那个 `.item_id`：每条里还有 `refine_costs: .{ .item_id = 10 ... }`，
+      一把扫会把「道具 id 10」也当成音擎（2026-12-05 发现，历史上一直漏着）。
     """
     text = _zon_text("WeaponTemplateTb.zon")
-    if text:
-        import re
+    if not text:
+        return set()
+    import re
 
-        ids = {int(m) for m in re.findall(r"\.item_id\s*=\s*(\d+)", text)}
-        if ids:
-            return ids
+    ids: set[int] = set()
+    for chunk in re.split(r"\n\s*\.\{", text):
+        m = re.search(r"^\.item_id\s*=\s*(\d+)", chunk.strip())
+        if m:
+            ids.add(int(m.group(1)))
+    return ids
 
+
+def _valid_weapon_ids() -> set[int]:
+    """工具认识的音擎 item_id 全集 = 服务端模板 ∪ 随包 data.json。
+
+    ★ 为什么是**并集**而不是「只读模板」：data.json 里有一层预览垫片
+      （见 `build_data.PREVIEW_WEAPONS`），用来装「卡池已经有、服务端模板还没跟上」的音擎。
+      只读模板会让这些 id 在加音擎时被当成「表外」—— 那是误伤，不是提醒。
+      两者都拿不到时返回空集，调用方据此**跳过**这项检查（宁可漏查，也不能误杀）。
+    """
+    ids = _zon_weapon_ids()
     try:
         data = json.loads((Path(__file__).resolve().parent / "data.json").read_text(encoding="utf-8-sig"))
-        ids = {int(w["id"]) for w in (data.get("weapons") or []) if w.get("id") is not None}
-        if ids:
-            return ids
+        ids |= {int(w["id"]) for w in (data.get("weapons") or []) if w.get("id") is not None}
     except Exception:
         pass
-    return set()
+    return ids
 
 
 def verify_bin(data: bytes) -> dict:

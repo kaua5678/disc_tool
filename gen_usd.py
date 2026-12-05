@@ -203,6 +203,7 @@ def encode_avatar_item(
     skin_id: int = 0,
     awaken_level: int = AWAKEN_MAX,
     form_id: int = 0,
+    favorite: bool = False,
 ) -> bytes:
     """awaken_level: 潜能激发层数 0..6（0=未激发）。
 
@@ -223,7 +224,9 @@ def encode_avatar_item(
     body += f_varint(4, rank)
     body += f_varint(5, talents)
     body += f_varint(6, 0)  # mindscape
-    body += f_bool(7, False)
+    # ★ 收藏位（AvatarItemSave field 7）：游戏里点角色「收藏」就是这一位。
+    #   以前这里写死 False —— 只要工具重编码过这个角色，游戏里的收藏就被清掉。
+    body += f_bool(7, bool(favorite))
     for s in skill_levels:
         body += f_varint(8, s)
     body += f_varint(9, skin_id)
@@ -529,6 +532,7 @@ def merge_into_save(raw: bytes, agents: list[int], fill_discs: bool, reset_avata
                 weapon_uid=g(10, 0) or weapon_uid_for(aid),
                 equipment_uids=eq,
                 skin_id=g(9, 0),
+                favorite=bool(g(7, 0)),
             ))
             continue
         # fresh maxed avatar

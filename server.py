@@ -946,6 +946,30 @@ def _log_tail_text(limit_bytes: int = 400_000) -> str:
         return ""
 
 
+# ★ 2026-12-04：日志「还在动」的判定窗口。
+#   客户端在线时 gamesv 会持续打 KeepAliveNotify（~7 s 一次），所以日志一定在动；
+#   反过来「日志 5 分钟没动」= 没人连着，login 记录是残留。
+#   取 180 s 是宽裕值：既盖得住心跳间隔，又不会被一次长 GC / 挂起误判。
+LOG_FRESH_WINDOW = 180.0
+
+
+def log_age_seconds() -> float | None:
+    """最新服务端日志多少秒没被写过了；读不到返回 None。"""
+    p = current_server_log()
+    try:
+        if not p or not p.exists():
+            return None
+        return max(0.0, time.time() - p.stat().st_mtime)
+    except OSError:
+        return None
+
+
+def log_is_fresh(window: float = LOG_FRESH_WINDOW) -> bool:
+    """日志最近有没有动静（有人连着就一定有）。"""
+    age = log_age_seconds()
+    return age is not None and age <= window
+
+
 def online_uids() -> set[int]:
     """当前**有会话**的 uid（登录过、还没断开）。
 
@@ -971,6 +995,12 @@ def online_uids() -> set[int]:
     """
     text = _log_tail_text()
     if not text:
+        return set()
+    # ★★ 日志不动 = 没人在连着（客户端每 ~7 s 会打 KeepAliveNotify）。
+    #   不做这个判定的话，几小时前的 login 会被当成"现在还在线" → 每次部署都白弹踢人
+    #   确认、白白等落定。注意：这里返回空集是**有证据的**空集（日志新鲜度），
+    #   和"读不到日志"（返回空集但 known=False）是两回事。
+    if not log_is_fresh():
         return set()
     on: set[int] = set()
     lines = text.splitlines()
@@ -998,16 +1028,26 @@ def online_uids() -> set[int]:
     return on
 
 
-def online_state(uid: int) -> dict:
+def online_state(uid: int, fast: bool = False) -> dict:
     """这个 uid 现在能不能安全写盘 + 要不要额外提醒。
 
-    返回 {known, online, inBattle, serverRunning, logPath, reason}
+    返回 {known, online, serverRunning, logPath, logFresh, logAge, reason}
       known=False   → 读不到日志，**不能断言**没人在线（前端要如实说「不确定」）
       online=True   → 有会话，写盘会被下一次登录/下线覆盖 → 必须先踢
-      inBattle=True → 正在打副本，踢了这局的结算会丢 → 要额外提醒
+
+    fast=True（2026-12-04）：**不跑 PowerShell 查端口**，serverRunning 用日志新鲜度近似。
+    日志陈旧 = 客户端早已断开 = gamesv 就算在跑也不会覆盖存档，这个近似足够安全，
+    而且把部署前那 1.3 秒省掉（用户报「之前覆盖都是很快的，现在慢很多」）。
+    只有「日志新鲜」时才值得付出查端口的代价，那条路径照旧走完整判断。
     """
     text = _log_tail_text()
-    running = _remielle_server_running()
+    fresh = log_is_fresh()
+    if fast:
+        # 日志在动 = 服务端肯定在跑；日志不动 = 我判断不了它在不在，但对"能不能写盘"
+        # 这件事不重要（没人在线就没人会覆盖）。所以直接给出近似值。
+        running = fresh
+    else:
+        running = _remielle_server_running()
     st = {
         "known": bool(text) or not running,
         "online": False,
@@ -1022,10 +1062,21 @@ def online_state(uid: int) -> dict:
         else:
             st["reason"] = "服务端没在跑，没人会覆盖存档。"
         return st
-    on = online_uids()
+    on = online_uids() if fresh else set()
     st["online"] = int(uid) in on
-    st["reason"] = (f"uid {uid} 有在线会话（客户端还连着）。"
-                    if st["online"] else f"uid {uid} 不在线，写盘不会被覆盖。")
+    st["logFresh"] = fresh
+    st["logAge"] = log_age_seconds()
+    if st["online"]:
+        st["reason"] = f"uid {uid} 有在线会话（客户端还连着）。"
+    elif not st["logFresh"]:
+        age = st["logAge"]
+        st["reason"] = (
+            "uid %d 不在线：服务端日志已有 %s 没更新（客户端在线时会持续心跳），"
+            "旧的登录记录是残留，写盘不会被覆盖。"
+            % (uid, ("%.0f 分钟" % (age / 60)) if age and age > 60 else "几秒")
+        )
+    else:
+        st["reason"] = f"uid {uid} 不在线，写盘不会被覆盖。"
     return st
 
 
@@ -1199,7 +1250,10 @@ class Handler(SimpleHTTPRequestHandler):
             except ValueError:
                 self._json(400, {"ok": False, "error": "uid 必须是数字"})
                 return
-            st = online_state(uid)
+            # fast=1（默认）：不跑 PowerShell 查端口，用日志新鲜度近似，~30 ms。
+            # 只有在真要判断「服务端在不在」的界面（路径弹窗 / 启动游戏）才需要 full。
+            fast = q.get("fast", ["1"])[0] not in ("0", "false", "no")
+            st = online_state(uid, fast=fast)
             st["ok"] = True
             self._json(200, st)
             return
