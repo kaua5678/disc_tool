@@ -264,6 +264,10 @@
     {
       "id": 1671,
       "name": "secilia"
+    },
+    {
+      "id": 1691,
+      "name": "hugie"
     }
   ],
   "suits": [
@@ -1206,6 +1210,11 @@
       "id": 14167,
       "avatarId": 1671,
       "name": "Weapon_S_1671"
+    },
+    {
+      "id": 14169,
+      "avatarId": 1691,
+      "name": "Weapon_S_1691"
     }
   ],
   "awakenAgentIds": [
@@ -1722,6 +1731,10 @@
     {
       "id": 3116710,
       "avatarId": 1671
+    },
+    {
+      "id": 3116910,
+      "avatarId": 1691
     },
     {
       "id": 4120110,

@@ -82,6 +82,91 @@ BUDDY_NAMES = {
     55098: "伊埃斯",
 }
 
+# ======================================================================
+# ★ 预览垫片（PREVIEW_*）：卡池/客户端已经有、但服务端模板还没跟上的内容
+# ======================================================================
+#
+# 为什么要这么干（2026-12-05 用户原话）：
+#   「新版本更了，我们也跟进」「我朋友要捏新角色的装备，你非得等到服务器更新才让他捏吗」
+#
+# data.json 的用途是让**工具**认识 id：显示名字、找头像、认专武归属、填装扮下拉。
+# 它该跟着**游戏/卡池**走，而不是跟着**私服模板**走 —— 私服落后是常态（上游
+# remielle-legacy 的 0.1.x 要等作者合资源），让人干等没有道理。
+#
+# ★★ 合并规则：**服务端模板里有 → 用模板的；模板里没有 → 才用这里的**。
+#    所以私服一更新（0.1.x 合进来、重跑 build_data），这几条自动失效，
+#    **不用回来删任何东西**。别改成「无条件覆盖」——那会在上游改名后把名字顶成旧的。
+#
+# ★ 这里只放**已经从可靠来源确认过**的东西，不要凭编号猜：
+#   · 角色/音擎来自 gachabase（first_seen.version = 3.5.1）
+#   · 装扮 id 是按「31 + 角色id + 变体号」从现有 120 条装扮里反推的
+#     （66/66 个角色都有变体 0 = 原始装扮，规则 100% 命中）
+
+# 角色 id → audio_event_replace_param（= data.json 的 agents[].name 代号）。
+# 1691：gachabase internal_name = "Hugie"（和 1671 的 "Secilia" 是同一个字段），
+#       中文名 name.text = "(Test1)休琪" → 按既有规矩去掉 (Test1) 前缀，见 index.html 的 AGENT_CN。
+PREVIEW_AGENTS = {
+    1691: "hugie",
+}
+
+# 音擎 item_id → {avatarId, name}。
+# 14169：gachabase Item_Weapon_S_1691_Name（文本还是 "..."，官方没填），
+#       signature_agent_id = 1691、rarity 4 → S 级专武。
+#       名字按既有命名规律补成 Weapon_S_1691（和 14167=Weapon_S_1671 一致）。
+#       UI 对 S 级只显示「专属音擎·角色名」，不显示这个名字。
+PREVIEW_WEAPONS = {
+    14169: {"avatarId": 1691, "name": "Weapon_S_1691"},
+}
+
+
+def preview_skin_id(avatar_id: int) -> int:
+    """皮肤 id：31 + 角色id + 变体号（变体 0 = 原始装扮，每个角色都有）。"""
+    return int("31" + str(int(avatar_id)) + "0")
+
+
+def merge_preview(raw: dict) -> dict:
+    """把 PREVIEW_* 并进从模板解析出来的结果里。
+
+    ★ 只有**模板里没有**的才补，模板有的原样保留（见本节开头的合并规则）。
+    """
+    agents = list(raw["agents"])
+    have_a = {a["id"] for a in agents}
+    added_agents = []
+    for aid, code in sorted(PREVIEW_AGENTS.items()):
+        if aid in have_a:
+            continue
+        agents.append({"id": aid, "name": code})
+        added_agents.append(aid)
+    agents.sort(key=lambda a: a["id"])
+
+    weapons = list(raw["weapons"])
+    have_w = {w["id"] for w in weapons}
+    added_weapons = []
+    for wid, meta in sorted(PREVIEW_WEAPONS.items()):
+        if wid in have_w:
+            continue
+        weapons.append({"id": wid, "avatarId": int(meta["avatarId"]), "name": meta["name"]})
+        added_weapons.append(wid)
+    weapons.sort(key=lambda w: w["id"])
+
+    skins = list(raw.get("skins") or [])
+    have_s = {s["id"] for s in skins}
+    for aid in PREVIEW_AGENTS:
+        sid = preview_skin_id(aid)
+        if sid in have_s:
+            continue
+        skins.append({"id": sid, "avatarId": int(aid)})
+    skins.sort(key=lambda s: (s["avatarId"], s["id"]))
+
+    out = dict(raw)
+    out["agents"] = agents
+    out["weapons"] = weapons
+    out["skins"] = skins
+    out["_previewAgents"] = added_agents
+    out["_previewWeapons"] = added_weapons
+    return out
+
+
 
 def default_assets() -> Path:
     """资源表目录：走 locate 探测（config 的路径真实存在才采信，否则扫盘），
@@ -255,6 +340,8 @@ def build_data(assets: Path, out_path: Path, version: str | None = None) -> dict
     root = Path(assets)
     new_edition = is_new_assets(root)
     raw = _build_from_tb(root) if new_edition else _build_from_zon(root)
+    # ★ 补上「客户端/卡池已有、服务端模板还落后」的预览内容（见 PREVIEW_* 那节）
+    raw = merge_preview(raw)
 
     agents = raw["agents"]
     suit_ids = raw["suitIds"]
@@ -357,6 +444,9 @@ def build_data(assets: Path, out_path: Path, version: str | None = None) -> dict
     print("version:", data["version"])
     print("agents", len(agents), "suits", len(suits), "weapons", len(weapons),
           "itemIds", len(item_ids), "buddies", len(buddy_names))
+    if raw.get("_previewAgents") or raw.get("_previewWeapons"):
+        print("preview shim:", raw.get("_previewAgents"), raw.get("_previewWeapons"),
+              "(服务端模板里还没有，私服更新后自动让位)")
     return data
 
 

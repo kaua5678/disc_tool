@@ -139,6 +139,62 @@ def main() -> int:  # noqa: C901
                d["buddies"].get("55098") == "伊埃斯")
             ok("新端重生成后 50001 占位项也还在（不因空名被删）", "50001" in d["buddies"])
 
+    # ---- 4b. 预览垫片：补「客户端/卡池已有、服务端模板还落后」的内容 ----
+    #   ★★ 核心不变量：**模板里有 → 用模板的；模板里没有 → 才用垫片**。
+    #      私服一更新（0.1.x 合进 3.5.1 资源），垫片自动让位，不需要回来删代码。
+    if True:
+        base = {
+            "agents": [{"id": 1671, "name": "secilia"}],
+            "weapons": [{"id": 14167, "avatarId": 1671, "name": "Weapon_S_1671"}],
+            "skins": [{"id": 3116710, "avatarId": 1671}],
+        }
+        merged = build_data.merge_preview(dict(base))
+        aids = {a["id"] for a in merged["agents"]}
+        wids = {w["id"] for w in merged["weapons"]}
+        sids = {s["id"] for s in merged["skins"]}
+        ok("垫片把 1691 补进 agents", 1691 in aids, str(sorted(aids)))
+        ok("垫片把 14169 补进 weapons（归属 1691）",
+           any(w["id"] == 14169 and w["avatarId"] == 1691 for w in merged["weapons"]))
+        ok("垫片把 3116910 补进 skins", 3116910 in sids, str(sorted(sids)))
+        ok("垫片没动模板里已有的 1671 / 14167 / 3116710",
+           {1671} <= aids and {14167} <= wids and {3116710} <= sids)
+        ok("垫片报出自己补了哪些（给命令行看的）",
+           merged.get("_previewAgents") == [1691] and merged.get("_previewWeapons") == [14169],
+           str([merged.get("_previewAgents"), merged.get("_previewWeapons")]))
+
+        # ★★ 模板已经有 1691 时：用模板的名字，不许被垫片顶回去
+        served = {
+            "agents": [{"id": 1691, "name": "upstream_code"}],
+            "weapons": [{"id": 14169, "avatarId": 1691, "name": "Weapon_S_Upstream"}],
+            "skins": [{"id": 3116910, "avatarId": 1691}],
+        }
+        m2 = build_data.merge_preview(dict(served))
+        a1691 = [a for a in m2["agents"] if a["id"] == 1691]
+        w14169 = [w for w in m2["weapons"] if w["id"] == 14169]
+        ok("★ 模板已有 1691 时用模板的代号（垫片让位）",
+           a1691 == [{"id": 1691, "name": "upstream_code"}], str(a1691))
+        ok("★ 模板已有 14169 时用模板的名字（垫片让位）",
+           w14169 and w14169[0]["name"] == "Weapon_S_Upstream", str(w14169))
+        ok("模板已有时垫片不再报「我补了」",
+           not m2.get("_previewAgents") and not m2.get("_previewWeapons"),
+           str([m2.get("_previewAgents"), m2.get("_previewWeapons")]))
+        ok("垫片是幂等的（跑两次结果一样）",
+           build_data.merge_preview(build_data.merge_preview(dict(base)))["agents"] == merged["agents"])
+
+        # 装扮 id 规则：31 + 角色id + 变体号（现有 120 条全部符合）
+        ok("preview_skin_id(1691) = 3116910", build_data.preview_skin_id(1691) == 3116910)
+        ok("preview_skin_id(1671) = 3116710（和模板一致）", build_data.preview_skin_id(1671) == 3116710)
+
+    # ---- 4c. 真实 data.json 里垫片已经生效 ----
+    if True:
+        cur0 = json.loads((Path(__file__).with_name("data.json")).read_text(encoding="utf-8-sig"))
+        ok("data.json 有 1691 hugie（3.5.1，服务端模板还没有）",
+           any(a["id"] == 1691 and a["name"] == "hugie" for a in cur0["agents"]))
+        ok("data.json 有 14169（休琪专武）",
+           any(w["id"] == 14169 and w["avatarId"] == 1691 for w in cur0["weapons"]))
+        ok("data.json 有 3116910（休琪原始装扮）",
+           any(s["id"] == 3116910 and s["avatarId"] == 1691 for s in cur0["skins"]))
+
     # ---- 5. 仓库里的 data.json 本身要能对上新端资源表 ----
     cur = json.loads((Path(__file__).with_name("data.json")).read_text(encoding="utf-8-sig"))
     if NEW.is_dir():
