@@ -105,9 +105,10 @@ PATH_SOURCE = ""
 PATH_PROBLEMS: list[str] = []
 PATH_DETECTED = False
 # ★ 2026-11-14：端版本（legacy / remielle2）与它对应的存档格式。
-#   remielle2 = xeon 重写的单 exe 版，存档在 remielle-storage/players/<uid>.bin。
+#   remielle2 = xeon 重写的单 exe 版（现名 cecilia），存档在 cecilia-storage/players/<uid>.bin。
 PATH_EDITION = ""
 SAVE_FORMAT = "legacy"
+PATH_EXTRA: dict = {}   # 额外路径（目前只有新端的 cecilia 根）
 LOG_DIR = ROOT.parent
 LOG_DIRS: list[Path] = []
 
@@ -167,6 +168,8 @@ def apply_paths(cfg: dict | None = None) -> dict:
     # 否则它们各自从 config 再算一遍，env 覆盖只对部分端点生效（实测踩过：写盘跑去了 config 的旧路径）
     # ★ 2026-11-14：同时把「哪一代端」传下去（决定存档文件名 / 二进制格式）
     PATH_EDITION = str(paths.get("edition") or "")
+    # 新端（cecilia）源码根：和 remielle 分开记，UI 里要显示「当前跑的是哪一个」
+    PATH_EXTRA["cecilia"] = str(paths.get("cecilia") or "")
     SAVE_FORMAT = "remielle2" if PATH_EDITION == "remielle2" else "legacy"
     try:
         import gear_io as _gear_io
@@ -296,6 +299,27 @@ def data_json_version() -> str:
         return ""
 
 
+# ★ 2026-12-06：旧端存档（USD_*.bin / protobuf）**不能迁到新端 v15**（字段对不上）。
+#   用户把 3.5.0 的旧档备份在 _pre_351_legacy_*\\Persistent\\LocalStorage 下。
+#   工具**只读**它（/api/bin/upload 导入查看、或直接把路径指过去读），
+#   绝不往备份目录写盘 —— 写坏了就没有回滚点了。
+BACKUP_DIR_HINTS = ("_pre_351_legacy", "_pre_", "backup", "backups")
+
+
+def _looks_like_backup_dir(p: Path) -> bool:
+    """这个路径是不是「备份/归档」性质（只该读、不该写）。
+
+    ★ 判据保守：只看**目录名**里有没有 _pre_/backup 这类词，并且它不在当前 save_dir 里。
+      宁可漏判（用户自己负责），也不要误判把正常存档目录锁成只读。
+    """
+    try:
+        p = Path(p)
+    except (TypeError, ValueError):
+        return False
+    low = str(p).replace("\\", "/").lower()
+    return any(h in low for h in BACKUP_DIR_HINTS)
+
+
 # ---------------------------------------------------------------- 路径设置（手动指定）
 
 def _save_name(uid: int) -> str:
@@ -341,6 +365,8 @@ def _paths_payload() -> dict:
         "client": CLIENT_RAW,
         "edition": PATH_EDITION or ("remielle2" if SAVE_FORMAT == "remielle2" else "legacy"),
         "saveFormat": SAVE_FORMAT,
+        # ★ 2026-12-06：两代可以同时装着（旧端源码当备份），所以单独报一下新端根目录
+        "cecilia": str(PATH_EXTRA.get("cecilia") or ""),
         "rmctlOk": rmctl_ready(),
         "saveDirOk": save_dir_ready(),
         "remielleOk": bool(REMEILLE_RAW) and REMEILLE.is_dir(),
@@ -1087,6 +1113,17 @@ def kick_player(uid: int) -> dict:
       踢人也是省时间了」。但必须在前端**明说**，不能静默踢。
     ★ 不存在的 uid 会返回 no_entry（rc!=0），这不算错误，当作「本来就不在线」。
     """
+    # ★ 2026-12-06：新端（cecilia）**没有 ctl 协议**，也就没有 rmctl / kick-player。
+    #   不能假装踢成功（前端会以为没人覆盖了）。新端是「每个改动请求处理完就整档重写」，
+    #   所以正确的做法是让用户先退出角色，再部署。
+    if SAVE_FORMAT == "remielle2":
+        return {
+            "ok": True,
+            "kicked": False,
+            "noCtl": True,
+            **{"detail": f"新端（cecilia）没有 ctl/rmctl，踢不了人；"
+                         f"请让角色先退回标题或退出客户端，再点部署（在线时写盘会被下次存档覆盖）"},
+        }
     res = run_rmctl(["kick-player", str(int(uid))])
     err = (res.get("error") or "").lower()
     if not res.get("ok") and ("no_entry" in err or "not online" in err):
@@ -1622,6 +1659,8 @@ class Handler(SimpleHTTPRequestHandler):
                 names = hadal.entrance_names()
                 zones = hadal.zones_by_entrance()
                 running = hadal.is_server_running()
+                # 新端（cecilia）没有 gamesv/CALENDAR.bin：能力要如实降级（见下面 ctlSupported）
+                new_edition = hadal.is_new_edition_root(hadal._remielle_root())
                 entries = []
                 for idx in sorted(set(list(names) + list(st["current"])) | hadal.SPACER_INDEXES):
                     if idx in hadal.SPACER_INDEXES:
@@ -1648,6 +1687,12 @@ class Handler(SimpleHTTPRequestHandler):
                     "rmctlPath": str(RMCTL) if RMCTL_RAW else "",
                     # 读不到内存值：服务端在跑时尤其要说清楚
                     "canReadLive": False,
+                    # ★★ 2026-12-06：新端（cecilia）没有 ctl/rmctl，也**没有 CALENDAR.bin**
+                    #   （入口表是编译期常量 + defaults/cecilia.zon）。这两个能力前端必须据此
+                    #   关掉/改文案，别让人对着按钮干瞪眼，也别写出一个新端根本不读的文件。
+                    "ctlSupported": not new_edition,
+                    "calendarSupported": not new_edition,
+                    "edition": "remielle2" if new_edition else "legacy",
                     # ★ 2026-12-05：绝境 4 个入口给前端**合并成一行**用（用户朋友要求
                     #   「绝境就一个入口，就留一行」「输 54 直接补齐」）。
                     #   每项都带自己的 index，提交时各回各的入口 —— 服务端不校验 zone 属于
@@ -1691,6 +1736,16 @@ class Handler(SimpleHTTPRequestHandler):
                 check = unified_verify_bin(data)
                 write = bool(payload.get("write"))
                 force = bool(payload.get("force"))
+                # ★ 2026-12-06：备份目录只读。旧档备份（_pre_351_legacy_*）是唯一的回滚点，
+                #   往里写等于把后路写没了；force 也不放行。
+                if write and _looks_like_backup_dir(SAVE_DIR):
+                    self._json(400, {
+                        "ok": False, "bytes": len(data), "check": check, "written": False,
+                        "error": (f"拒绝写入备份目录：{SAVE_DIR}\n"
+                                  "这是旧档备份（唯一回滚点），工具只读不写。"
+                                  "要改档请把「路径 → 存档目录」指到 cecilia-storage/players。"),
+                    })
+                    return
                 # 自检没过就**不写盘**（硬闸必须在服务端生效：前端拿到 check 时，文件早就被写过了）
                 if write and not check.get("ok") and not force:
                     self._json(200, {
@@ -1869,7 +1924,13 @@ class Handler(SimpleHTTPRequestHandler):
                 self._json(400, {"ok": False, "error": "uid 必须是数字"})
                 return
             res = kick_player(uid)
-            self._json(200 if res.get("ok") else 500, res)
+            # ★ 2026-12-06：新端没有 ctl，「踢不了」是**能力缺失**不是**失败**。
+            #   以前这里非 ok 就回 500，前端只能显示「HTTP 500」，用户看不懂。
+            #   noCtl 走 200（前端有专门分支弹「先退角色」），真失败才 500。
+            if res.get("noCtl"):
+                self._json(200, res)
+            else:
+                self._json(200 if res.get("ok") else 500, res)
             return
 
         if path == "/api/remielle/server/restart":
@@ -2019,8 +2080,8 @@ class Handler(SimpleHTTPRequestHandler):
                 if is_new and SAVE_FORMAT != "remielle2":
                     self._json(400, {
                         "ok": False,
-                        "error": ("这是**新端**存档（remielle-storage/players/<uid>.bin，file_version=10），"
-                                  "但当前工具处在旧端模式。请到「路径」里指向新端的 remielle-storage/players。"),
+                        "error": ("这是**新端**存档（cecilia-storage/players/<uid>.bin），"
+                                  "但当前工具处在旧端模式。请到「路径」里指向新端的 cecilia-storage/players。"),
                         "fileName": fname, "size": len(data), "detectedFormat": "remielle2",
                     })
                     return

@@ -40,6 +40,9 @@ def _bits_to_agent_fields(bits: dict) -> dict:
         "awakeEnabled": bits["awake_enabled"],
         "showWeapon": bits["show_weapon"],
         "mindscapeTab": bits["tab"],
+        # ★ v11+ 才有：装扮 / 形态。v10 的档读出来恒为 0，写回也写 0。
+        "skin": bits.get("skin", 0),
+        "form": bits.get("form_index", 0),
     }
 
 
@@ -127,6 +130,13 @@ def load_gear(players_dir: Path, player_uid: int, raw: bytes | None = None,
         "mainCity": st["mainCity"],
         "role": st["role"],
         "time": st["time"],
+        # ★ 2026-12-06：v12+ 的 big_scene / v14+ 的 keymap / v15 的 global_flags，
+        #   以及原档的 file_version。整块透传，build 时原样写回 —— 少带一个，
+        #   整档重建就会把那一段清成默认值（和旧端 extraFields 同一个坑）。
+        "version": st["version"],
+        "bigScene": st["bigScene"],
+        "keymap": st["keymap"],
+        "globalFlags": st["globalFlags"],
     }
 
 
@@ -241,7 +251,10 @@ def build_bin_from_gear(payload: dict, players_dir: Path | None = None,
         for k_src, k_dst in (("level", "level"), ("rank", "rank"),
                              ("favorite", "favorite"), ("talents", "mindscape"),
                              ("awaken", "awake"), ("awakeEnabled", "awake_enabled"),
-                             ("showWeapon", "show_weapon"), ("mindscapeTab", "tab")):
+                             ("showWeapon", "show_weapon"), ("mindscapeTab", "tab"),
+                             # ★ 装扮 / 形态：漏了它们 = 在工具里改过任何字段，
+                             #   游戏里的装扮就被重置成默认（和旧端 skin 同一个坑）。
+                             ("skin", "skin"), ("form", "form_index")):
             if a.get(k_src) is not None:
                 merged[k_dst] = a[k_src]
         merged.setdefault("rank", 1)
@@ -252,7 +265,8 @@ def build_bin_from_gear(payload: dict, players_dir: Path | None = None,
             "id": aid,
             "bits": ps.pack_bits(**{k: merged[k] for k in (
                 "rank", "level", "favorite", "mindscape", "tab",
-                "show_weapon", "awake", "awake_enabled") if k in merged}),
+                "show_weapon", "awake", "awake_enabled",
+                "skin", "form_index") if k in merged}),
             "weaponUid": wu,
             "dressed": slots,
         })
@@ -294,6 +308,9 @@ def build_bin_from_gear(payload: dict, players_dir: Path | None = None,
 
     counters = base.get("counters") or {}
     data = {
+        # ★ 写盘版本：优先「原档的 file_version」，其次 payload 显式给的，最后才是当前默认。
+        #   服务端只认自己那个 Header.current_version，拿 v15 的档喂 v10 的服务端会被直接拒绝。
+        "version": (base.get("version") or payload.get("version") or ps.FILE_VERSION),
         "avatars": avatar_rows,
         "weapons": sorted(weapon_rows.values(), key=lambda x: x["uid"]),
         "equipment": sorted(equip_rows.values(), key=lambda x: x["uid"]),
@@ -304,5 +321,10 @@ def build_bin_from_gear(payload: dict, players_dir: Path | None = None,
         "mainCity": payload.get("mainCity") or base.get("mainCity") or ps.DEFAULT_SECTION,
         "role": payload.get("role") or base.get("role") or {},
         "time": payload.get("time") or base.get("time") or {},
+        # 整块透传（见 load_gear 的注释）：payload 有就用 payload，否则用原档
+        "bigScene": payload.get("bigScene") or base.get("bigScene"),
+        "keymap": payload.get("keymap") or base.get("keymap"),
+        "globalFlags": (payload.get("globalFlags") if payload.get("globalFlags") is not None
+                        else base.get("globalFlags")),
     }
     return ps.build_storage(data)

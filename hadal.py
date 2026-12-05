@@ -36,6 +36,101 @@ CALENDAR_NAME = "CALENDAR.bin"
 SPACER_INDEXES = {12, 15}
 
 
+def _legacy_root() -> Path | None:
+    """旧端（remielle-legacy）源码根：**只有它**才有 gamesv / Calendar.zig。
+
+    ★★★ 2026-12-06 用户报的 bug：「危局面板整块是空的 / 选不了期数」。
+      根因：新端（cecilia）**没有 gamesv 目录**，也就没有 Calendar.zig —— 入口枚举和
+      默认值都改由 `src/Configuration.zig` + `defaults/cecilia.zon` 提供，
+      而 `_remielle_root()` 现在（两代同装时）返回的是 cecilia。
+      于是 `entrance_names()` / `_parse_calendar_zig()` 读不到文件 → 空表 →
+      `/api/hadal/info` 的 entries 为空 → 前端「没有可改的入口」。
+      更要命的是**两端的入口下标是同一套**（free_training=901、adversity=16..19…），
+      所以入口名可以从旧端源码安全地取；zone 表则新端自己也有（TemplateTb），不受影响。
+
+    → 现在的口径：**入口枚举/默认值 = 优先找有 gamesv 的那份源码**（旧端），
+      找不到才回落到当前根；一个都找不到时再走 `_new_edition_entrances()`（cecilia 自己的配置）。
+    """
+    import json
+
+    cfg_path = ROOT / "config.json"
+    cfg = {}
+    if cfg_path.exists():
+        try:
+            cfg = json.loads(cfg_path.read_text(encoding="utf-8-sig"))
+        except (json.JSONDecodeError, UnicodeDecodeError, OSError):
+            cfg = {}
+    cands: list[Path] = []
+    cfg_rem = str(cfg.get("remielle") or "").strip()
+    if cfg_rem:
+        cands.append(Path(cfg_rem))
+    cur = _remielle_root()
+    if cur is not None:
+        # 两代常常是同一个游戏根下的兄弟目录（F:\3.2\cecilia 与 F:\3.2\remielle）
+        cands.append(cur.parent / "remielle")
+        cands.append(cur)
+    for p in cands:
+        try:
+            if (p / "gamesv" / "src" / "logic" / "Calendar.zig").is_file():
+                return p
+        except OSError:
+            continue
+    return None
+
+
+# ceciia（新端）的入口枚举在 src/Configuration.zig，默认在 defaults/cecilia.zon；
+# ⚠ 这两处都是**新端专有**，旧端没有，别在别的模块里乱读。
+_NEW_CONFIG_ZIG = ("src", "Configuration.zig")
+_NEW_DEFAULTS_ZON = ("defaults", "cecilia.zon")
+_NEW_DEFAULTS_ZON_OLDNAME = ("defaults", "remielle.zon")
+
+
+def _new_edition_entrances(remielle: Path) -> tuple[int, dict[int, str], dict[int, int]]:
+    """新端（cecilia）的 (save_version, {下标: 入口名}, {下标: 默认 zone})。
+
+    ★ 新端**根本没有 CALENDAR.bin 这套**（源码里 0 处引用，入口表是编译期/celila.zon 常量），
+      所以这里没有 save_version —— 返回 0，调用方据此知道「新端不可写盘」。
+    入口枚举：`src/Configuration.zig` 的 `pub const EntranceId = enum(u32) { ... }`
+    默认值：  `defaults/cecilia.zon` 的 `.hadal = .{ .zones = .{ .{ .entrance = .x, .id = N }, ... } }`
+    解析失败返回 (0, {}, {})，调用方继续按「读不到」处理。
+    """
+    out_names: dict[int, str] = {}
+    cfg = remielle / _NEW_CONFIG_ZIG[0] / _NEW_CONFIG_ZIG[1]
+    try:
+        text = cfg.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return 0, {}, {}
+    # 枚举体里还嵌着一行 `pub const count = @typeInfo(...);`，不能非贪婪到第一个 `};`：
+    # 按「缩进 4 空格的 `};`」收尾（enum 自己的结束行，见 Configuration.zig:103）。
+    m = re.search(r"^ {4}pub const EntranceId = enum\(u32\) \{", text, re.M)
+    if not m:
+        return 0, {}, {}
+    end = re.search(r"^ {4}\};", text[m.end():], re.M)
+    if not end:
+        return 0, {}, {}
+    body = text[m.end():m.end() + end.start()]
+    for em in re.finditer(r"^\s*([a-z_][a-z0-9_]*)\s*=\s*(\d+),", body, re.M):
+        out_names[int(em.group(2))] = em.group(1)
+
+    zon = remielle / _NEW_DEFAULTS_ZON[0] / _NEW_DEFAULTS_ZON[1]
+    if not zon.is_file():
+        zon = remielle / _NEW_DEFAULTS_ZON_OLDNAME[0] / _NEW_DEFAULTS_ZON_OLDNAME[1]
+    out_defaults: dict[int, int] = {}
+    try:
+        ztext = zon.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        ztext = ""
+    name_to_idx = {nm: i for i, nm in out_names.items()}
+    for dm in re.finditer(
+        r"\{\s*\.entrance\s*=\s*\.([a-z_][a-z0-9_]*)\s*,\s*\.id\s*=\s*(\d+)\s*\}",
+        ztext,
+    ):
+        idx = name_to_idx.get(dm.group(1))
+        if idx is not None:
+            out_defaults[idx] = int(dm.group(2))
+    return 0, out_names, out_defaults
+
+
 def _remielle_root() -> Path | None:
     """remielle 根目录（和 server.py 走同一套 locate 校验，不盲信 config 里的绝对路径）。"""
     import json
@@ -65,6 +160,84 @@ def _remielle_root() -> Path | None:
         p = Path(rem)
         return p if (p / "gamesv").exists() else (p / "remielle" if (p / "remielle").exists() else p)
     return None
+
+# ---------------------------------------------------------------- 两代的资源表
+
+def is_new_edition_root(remielle: Path | None) -> bool:
+    """这个 remielle/cecilia 根是不是**新端**（没有 gamesv、用 TemplateTb）。
+
+    ★ 判据看「有没有 gamesv/Calendar.zig」而不是看目录名：两代同装时目录名可能是
+      cecilia / remielle 任意一个，名字不可靠（用户还会手动改名）。
+    """
+    if remielle is None:
+        return False
+    try:
+        return not (remielle / "gamesv" / "src" / "logic" / "Calendar.zig").is_file()
+    except OSError:
+        return False
+
+
+def _zone_source(remielle: Path) -> tuple[str, Path]:
+    """这个 remielle 目录的 zone 表在哪一代、在哪个文件。
+
+    legacy : assets/filecfg/ZoneInfoTemplateTb.zon（文本 zon）
+    remielle2（现名 cecilia）: assets/TemplateTb/ZoneInfoTemplateTb.bin（FlatBuffers）
+    """
+    zon = remielle / "assets" / "filecfg" / "ZoneInfoTemplateTb.zon"
+    if zon.is_file():
+        return "legacy", zon
+    tbin = remielle / "assets" / "TemplateTb" / "ZoneInfoTemplateTb.bin"
+    if tbin.is_file():
+        return "remielle2", tbin
+    return "", zon
+
+
+def _zone_rows(remielle: Path) -> list[dict]:
+    """统一的 zone 行：{id, name, layerIndex, entranceId, baseZoneId}。
+
+    ★ 两代走同一个出口，别在调用点各写一遍——以前 hadal 只认 .zon，
+      新端（3.5.1 起有 TemplateTb）会静默读到空表，UI 里整块危局都点不了。
+    """
+    kind, path = _zone_source(remielle)
+    if kind == "legacy":
+        try:
+            text = path.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            return []
+        out = []
+        for chunk in re.split(r"\n\s*\.\{", text)[1:]:
+            z = re.search(r"\.zone_id\s*=\s*(\d+)", chunk)
+            if not z:
+                continue
+            e = re.search(r"\.entrance_id\s*=\s*(\d+)", chunk)
+            n = re.search(r'\.name\s*=\s*"([^"]+)"', chunk)
+            li = re.search(r"\.layer_index\s*=\s*(\d+)", chunk)
+            bz = re.search(r"\.base_zone_id\s*=\s*(\d+)", chunk)
+            out.append({
+                "id": int(z.group(1)),
+                "name": n.group(1) if n else "",
+                "layerIndex": int(li.group(1)) if li else 0,
+                "entranceId": int(e.group(1)) if e else 0,
+                "baseZoneId": int(bz.group(1)) if bz else 0,
+            })
+        return out
+    if kind == "remielle2":
+        try:
+            import template_tb as tb
+        except Exception:  # noqa: BLE001
+            return []
+        try:
+            rows = tb.zone_info(path.parent)
+        except Exception:  # noqa: BLE001
+            return []
+        return [{
+            "id": int(r["id"]),
+            "name": r.get("name") or "",
+            "layerIndex": int(r.get("layerIndex") or 0),
+            "entranceId": int(r.get("entranceId") or 0),
+            "baseZoneId": int(r.get("baseZoneId") or 0),
+        } for r in rows]
+    return []
 
 
 def _parse_to_entrance_id(text: str) -> dict[str, int]:
@@ -222,19 +395,40 @@ def load_current(remielle: Path | None = None) -> dict:
 
 
 def entrance_names(remielle: Path | None = None) -> dict[int, str]:
-    remielle = remielle or _remielle_root()
-    parsed = _parse_calendar_zig(remielle) if remielle else None
-    if not parsed:
-        return {}
-    # 重新解析一次名字（_parse_calendar_zig 只回传 defaults，名字再抽一遍）
-    p = remielle / "gamesv" / "src" / "logic" / "Calendar.zig"
-    text = p.read_text(encoding="utf-8", errors="replace")
-    body = re.search(r"pub const Entrance = enum\(u32\) \{(.*?)\n    \};", text, re.S)
-    out: dict[int, str] = {}
-    if body:
-        for em in re.finditer(r"^\s*([a-z_][a-z0-9_]*)\s*=\s*(\d+),", body.group(1), re.M):
-            out[int(em.group(2))] = em.group(1)
-    return out
+    """入口下标 → 入口名（如 16 = boss_challenge_adversity_1）。
+
+    ★★★ 2026-12-06：新端（cecilia）没有 gamesv/Calendar.zig，以前这里直接返回 {}，
+      于是 `/api/hadal/info` 的 entries 为空、危局面板整块点不了。
+      现在：① 先进口**有 gamesv 的那份源码**（两代同装时就是旧端；两端入口下标是同一套）
+            ② 没有才用新端自己的 `src/Configuration.zig`
+            ③ 都没有才回落到传入的 remielle（老行为，兼容只放了一份源码的机器）。
+    """
+    base = _legacy_root() or remielle or _remielle_root()
+    if base is not None:
+        parsed = _parse_calendar_zig(base)
+        if parsed:
+            # 重新解析一次名字（_parse_calendar_zig 只回传 defaults，名字再抽一遍）
+            p = base / "gamesv" / "src" / "logic" / "Calendar.zig"
+            try:
+                text = p.read_text(encoding="utf-8", errors="replace")
+            except OSError:
+                text = ""
+            body = re.search(r"pub const Entrance = enum\(u32\) \{(.*?)\n    \};", text, re.S)
+            out: dict[int, str] = {}
+            if body:
+                for em in re.finditer(r"^\s*([a-z_][a-z0-9_]*)\s*=\s*(\d+),", body.group(1), re.M):
+                    out[int(em.group(2))] = em.group(1)
+            if out:
+                return out
+
+    # 新端：入口枚举在 src/Configuration.zig（下标与旧端一致，free_training 仍是 901）
+    for cand in (remielle, _remielle_root()):
+        if cand is None:
+            continue
+        _, names, _defaults = _new_edition_entrances(cand)
+        if names:
+            return names
+    return {}
 
 
 def _zone_style(ent: int, stages: int) -> str:
@@ -259,39 +453,32 @@ def all_zones(remielle: Path | None = None) -> dict[int, list[dict]]:
     """**全部** zone（不按入口过滤）：{zone_id: [{entranceId, layers, names}]}。
 
     ★ 为什么需要它（2026-11-28 用户报「危局更新了，但我们没对应选项」）：
-      工具的下拉只列「本入口下的 zone」，而服务端 `modHadalZoneSchedule` 只校验
-      `zone 在 ZoneInfoTemplateTb 里有层`，**根本不校验它属于哪个 entrance**
-      （gamesv/src/control/calendar.zig 里那两个条件：entrance 合法 + layer_count > 0）。
+      工具的下拉只列「本入口下的 zone」，而服务端 modHadalZoneSchedule 只校验
+      「zone 在 ZoneInfoTemplateTb 里有层」，**根本不校验它属于哪个 entrance**
+      （旧端是 gamesv/src/control/calendar.zig 那两个条件；新端在 cecilia 的命令里）。
       所以官服新一期出来、而 CNBeta 资源表还没跟上的时候，
       用户只能眼看着「表里其实有这个 zone（挂在别的入口下）」却选不到。
       这个函数给前端做「手填 zone_id」的合法性参考：能查到就是服务端会接受的。
+
+    ★ 2026-12-06：数据来源改走 _zone_rows()，两代（.zon / TemplateTb.bin）都认。
     """
     remielle = remielle or _remielle_root()
     if not remielle:
         return {}
-    zon = remielle / "assets" / "filecfg" / "ZoneInfoTemplateTb.zon"
-    try:
-        text = zon.read_text(encoding="utf-8", errors="replace")
-    except OSError:
-        return {}
 
     out: dict[int, dict] = {}
-    for chunk in re.split(r"\n\s*\.\{", text)[1:]:
-        z = re.search(r"\.zone_id\s*=\s*(\d+)", chunk)
-        if not z:
+    for row in _zone_rows(remielle):
+        zone_id = row["id"]
+        if not zone_id:
             continue
-        zone_id = int(z.group(1))
-        e = re.search(r"\.entrance_id\s*=\s*(\d+)", chunk)
-        n = re.search(r'\.name\s*=\s*"([^"]+)"', chunk)
-        li = re.search(r"\.layer_index\s*=\s*(\d+)", chunk)
         slot = out.setdefault(zone_id, {"id": zone_id, "layers": 0,
                                         "entrances": set(), "names": [], "indexes": set()})
         slot["layers"] += 1
-        if e:
-            slot["entrances"].add(int(e.group(1)))
-        if li:
-            slot["indexes"].add(int(li.group(1)))
-        name = n.group(1) if n else ""
+        if row["entranceId"]:
+            slot["entrances"].add(row["entranceId"])
+        if row["layerIndex"]:
+            slot["indexes"].add(row["layerIndex"])
+        name = row["name"]
         if name and name not in slot["names"] and len(slot["names"]) < 3:
             slot["names"].append(name)
 
@@ -331,43 +518,35 @@ def zone_known(zone_id: int, remielle: Path | None = None) -> dict | None:
 
 
 def zones_by_entrance(remielle: Path | None = None) -> dict[int, list[dict]]:
-    """从 ZoneInfoTemplateTb.zon 按入口列出所有可选 zone。
+    """按入口列出所有可选 zone。
+
+    ★ 数据来源：_zone_rows()（旧端 assets/filecfg/*.zon、新端 assets/TemplateTb/*.bin
+      都认）。2026-12-06 之前这里直接读 .zon，新端会静默读到空表。
 
     ★ 返回的 key 是 **Entrance 枚举下标**（= /api/hadal/* 里用的 index），
-      不是 `entrance_id`。两者对 `free_training` 不同（下标 0 / entrance_id 901），
+      不是 entrance_id。两者对 free_training 不同（下标 0 / entrance_id 901），
       以前直接拿 entrance_id 当 key，导致木桩那一项 options 为空、改不了。
 
-    remielle 的 mod-hadal-entrance 只校验「这个 zone 在 ZoneInfoTemplateTb 里有层」，
+    服务端只校验「这个 zone 在 ZoneInfoTemplateTb 里有层」，
     所以这里就是它的全部合法取值范围。
     """
     remielle = remielle or _remielle_root()
     if not remielle:
         return {}
-    zon = remielle / "assets" / "filecfg" / "ZoneInfoTemplateTb.zon"
-    try:
-        text = zon.read_text(encoding="utf-8", errors="replace")
-    except OSError:
-        return {}
 
     grouped: dict[int, dict[int, dict]] = {}
-    for chunk in re.split(r"\n\s*\.\{", text)[1:]:
-        z = re.search(r"\.zone_id\s*=\s*(\d+)", chunk)
-        if not z:
+    for row in _zone_rows(remielle):
+        zone_id = row["id"]
+        if not zone_id or not row["entranceId"]:
             continue
-        zone_id = int(z.group(1))
-        e = re.search(r"\.entrance_id\s*=\s*(\d+)", chunk)
-        n = re.search(r'\.name\s*=\s*"([^"]+)"', chunk)
-        li = re.search(r"\.layer_index\s*=\s*(\d+)", chunk)
-        if not e:
-            continue
-        ent = int(e.group(1))
+        ent = row["entranceId"]
         slot = grouped.setdefault(
             ent, {}
         ).setdefault(zone_id, {"id": zone_id, "layers": 0, "names": [], "indexes": set()})
         slot["layers"] += 1
-        if li:
-            slot["indexes"].add(int(li.group(1)))
-        name = n.group(1) if n else ""
+        if row["layerIndex"]:
+            slot["indexes"].add(row["layerIndex"])
+        name = row["name"]
         if name and name not in slot["names"] and len(slot["names"]) < 3:
             slot["names"].append(name)
 
@@ -421,6 +600,8 @@ def zones_by_entrance(remielle: Path | None = None) -> dict[int, list[dict]]:
 
 
 ADVERSITY_PREFIX = "boss_challenge_adversity_"
+
+
 
 
 def adversity_indexes(remielle: Path | None = None) -> list[int]:
@@ -603,9 +784,22 @@ def save_calendar(updates: dict[int, int], remielle: Path | None = None) -> dict
       拿默认值拼会把用户在别处用 rmctl 改过的入口全部冲掉。
     ★ 服务端在跑时磁盘文件不代表内存现状，所以这次写盘的意义是「为重启后保留」，
       不能当成「告诉用户现在生效的是什么」。
+
+    ★★★ 2026-12-06：**新端（cecilia）根本没有 CALENDAR.bin 这套**（源码里 0 处引用），
+      入口表是编译期常量（`src/Configuration.zig`）+ `defaults/cecilia.zon`。
+      所以这里直接**拒绝写盘并说清怎么做**，别默默写一个新端不认的 84 字节文件 ——
+      那会让用户以为「已经改好、重启就生效」，实际新端重启后读的是它自己的 .zon，白改。
+      （旧端仍然照原样写 CALENDAR.bin。）
     """
-    remielle = remielle or _remielle_root()
-    parsed = _parse_calendar_zig(remielle) if remielle else None
+    if is_new_edition_root(remielle or _remielle_root()):
+        raise RuntimeError(
+            "新端（cecilia）没有 CALENDAR.bin 这套机制：入口 → 期数是编译期常量"
+            "（src/Configuration.zig 的 EntranceId + defaults/cecilia.zon 的 .hadal.zones），"
+            "服务端不会读这个文件。要改期数请直接改 defaults/cecilia.zon 再重启服务端。"
+        )
+    # 入口/默认值优先取**有 gamesv 的那份源码**（新端没有 Calendar.zig，见 _legacy_root）
+    base = _legacy_root() or remielle or _remielle_root()
+    parsed = _parse_calendar_zig(base) if base else None
     if not parsed:
         raise RuntimeError("读不到 remielle 的 Calendar.zig（找不到 save_version 和默认值）")
     version, defaults = parsed

@@ -68,18 +68,18 @@ def http(path, body=None, timeout=20):
 
 
 def make_new_install(tmp: Path) -> Path:
-    """假的新端目录：assets/TemplateTb + defaults/remielle.zon + remielle-storage/players/<uid>.bin"""
+    """假的新端目录：assets/TemplateTb + defaults/cecilia.zon + cecilia-storage/players/<uid>.bin"""
     import player_storage as ps
 
     rem = tmp / "remielle"
     (rem / "assets" / "TemplateTb").mkdir(parents=True)
     (rem / "assets" / "TemplateTb" / "AvatarBaseTemplateTb.bin").write_bytes(b"\x00" * 16)
     (rem / "defaults").mkdir(parents=True)
-    (rem / "defaults" / "remielle.zon").write_text(".{}", encoding="utf-8")
+    (rem / "defaults" / "cecilia.zon").write_text(".{}", encoding="utf-8")
     (rem / "src" / "Player").mkdir(parents=True)
     (rem / "src" / "Player" / "Storage.zig").write_text("// stub", encoding="utf-8")
 
-    players = tmp / "remielle-storage" / "players"
+    players = tmp / "cecilia-storage" / "players"
     players.mkdir(parents=True)
     # 造一份真实结构的新端存档：2 角色 / 2 音擎 / 3 盘
     data = {
@@ -113,7 +113,7 @@ def main() -> int:  # noqa: C901
     proc = None
     try:
         make_new_install(tmp)
-        players = tmp / "remielle-storage" / "players"
+        players = tmp / "cecilia-storage" / "players"
         orig = (players / "1.bin").read_bytes()
 
         env = dict(os.environ)
@@ -232,6 +232,72 @@ def main() -> int:  # noqa: C901
         # ---- 10. 清空/导出 JSON ----
         st, ex = http("/api/bin/export-json?uid=1")
         ok("导出 JSON 带 saveFormat=remielle2", ex.get("saveFormat") == "remielle2", str(ex)[:100])
+
+        # ---- 8b. 新端 kick：必须 200 + noCtl（不能 500，前端才好提示）----
+        #   ★ 2026-12-06 用户报「[02:21:01] 部署已中止：无法确认服务端会话状态（HTTP 500）难用」
+        #     根因：新端没有 ctl，旧代码把「踢不了」当成失败回了 500。
+        st, kk = http("/api/remielle/kick", {"uid": 1})
+        ok("新端 kick 返回 200（不是 500）", st == 200, f"{st}")
+        ok("新端 kick 带 noCtl=True（前端据此弹「先退角色」）",
+           kk.get("noCtl") is True, str(kk)[:120])
+        ok("新端 kick 的 detail 说清「没有 ctl / 先退角色」",
+           "ctl" in str(kk.get("detail") or ""), str(kk.get("detail"))[:90])
+        # ---- 9b. 备份目录只读（独立实例，SAVE_DIR 指到 _pre_351_legacy_*）----
+        #   ★ 2026-12-06：旧端备份是唯一的回滚点，写坏了就没了。哪怕 force 也不放行。
+        bkdir = tmp / "_pre_351_legacy_20261206" / "Persistent" / "LocalStorage"
+        bkdir.mkdir(parents=True)
+        (bkdir / "USD_1.bin").write_bytes(orig)
+        bkproc = None
+        try:
+            env_b = dict(env)
+            env_b["SAVE_DIR"] = str(bkdir)
+            env_b["DISC_TOOL_PORT"] = str(PORT + 1)
+            bkproc = subprocess.Popen([sys.executable, str(ROOT / "server.py")],
+                                      cwd=str(ROOT), env=env_b,
+                                      stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                      text=True, encoding="utf-8", errors="replace")
+            up_b = False
+            for _ in range(80):
+                try:
+                    with urllib.request.urlopen(
+                            f"http://127.0.0.1:{PORT + 1}/api/health", timeout=3) as rr:
+                        if json.loads(rr.read().decode()).get("ok"):
+                            up_b = True
+                            break
+                except Exception:  # noqa: BLE001
+                    time.sleep(0.3)
+            ok("备份目录实例能起来（只读查看旧档用）", up_b)
+            if up_b:
+                req_b = urllib.request.Request(
+                    f"http://127.0.0.1:{PORT + 1}/api/bin/build",
+                    data=json.dumps({"write": True, "force": True,
+                                     "playerUid": 1, "agents": [],
+                                     "weapons": [], "bagDiscs": []}).encode(),
+                    headers={"Content-Type": "application/json"}, method="POST")
+                try:
+                    with urllib.request.urlopen(req_b, timeout=30) as rr:
+                        st_b = rr.status
+                        body_b = json.loads(rr.read().decode())
+                except urllib.error.HTTPError as e:
+                    st_b = e.code
+                    body_b = json.loads(e.read().decode())
+                ok("★ 备份目录写盘被拒（400），force 也不放行",
+                   st_b == 400 and body_b.get("written") is False, f"{st_b} / {body_b}"[:120])
+                ok("拒绝理由说清了「备份」和该指到哪",
+                   "备份" in str(body_b.get("error") or "")
+                   and "cecilia-storage" in str(body_b.get("error") or ""),
+                   str(body_b.get("error"))[:110])
+                ok("备份文件一个字节都没变", (bkdir / "USD_1.bin").read_bytes() == orig)
+        finally:
+            if bkproc is not None:
+                try:
+                    bkproc.terminate()
+                    bkproc.wait(timeout=10)
+                except Exception:  # noqa: BLE001
+                    try:
+                        bkproc.kill()
+                    except Exception:  # noqa: BLE001
+                        pass
 
     finally:
         if proc is not None:

@@ -2,6 +2,67 @@
 
 给后续接手的 agent / harness 看的约定。**改代码前先读这个。**
 
+## ★★★ 2026-12-06：新端（已改名 cecilia）跟到 3.5.1 —— 存档 **v10 → v15**（改这里之前先读这条）
+
+- 上游 **改名**：`CovenantOfDayat/remielle` → `CovenantOfDayat/cecilia`（2026-11-29）。
+  仓库/可执行文件/配置全是 cecilia：`cecilia.exe`、`defaults/cecilia.zon`、
+  **`cecilia-storage/players/<uid>.bin`**、客户端补丁 `thaumiel` → `harp`。**不是换端，是改名 + 升版。**
+  旧名 `remielle-storage` / `defaults/remielle.zon` 仍要认（`locate.NEW_STORAGE_DIR_NAMES`）。
+- **存档 `file_version` 10 → 15**：v11 bits u32→u64(+skin)、v12 +form+big_scene、v13 +cur_floor_id、
+  v14 +keymap、v15 +global_flags。`player_storage.LAYOUTS` 里 **10..15 全认**，
+  写盘**沿用原档版本**（服务端只认自己那个 `current_version`）。
+  ★ 这和「旧端 protobuf 不能转新端」是两回事：**同代增量可以互转**，「3.5.0 存档只能留旧端」说的是旧端。
+- ★★ **`ShowWeapon.Status` 只有 0 / 1 / 3**（`packed struct(u2){unlock,enable}` 的位模式，2 是空洞）。
+  2026-11-14 那版写的 2 是**错的**，写出来的档让上游 `print-player` panic: switch on corrupt value。
+  现在 `SHOW_UNLOCKED_ENABLED = 3`，`pack_bits` 把历史值 2 按原意收敛到 3。
+- ★★ **新端 v11 起有装扮**（`bits.dressed_skin_id`）、v12 起有形态（`form_index`）。
+  「新端没有 skin 字段」是 v10 的结论，**已过期**；UI 装扮面板对新端开放。
+- ★★ **验证写盘必须用真 `cecilia.exe print-player`**（`F:\3.2\cecilia\zig-out\bin\cecilia.exe`），
+  自己对读是发现不了位域错的（`ShowWeapon=2` 就是这么抓到的）。
+  `player_storage_test.py` 第 14 节已内置这条交叉验证。
+- ★ 上游已知 bug（**别去适配**）：`loadFromFile` 读 **17** 段 vector，但
+  `std.Io.File.Reader` 的 iovec buffer 只有 **16** 个 → **键盘键位和鼠标键位都非空**时
+  `print-player` 自己 panic（`index out of bounds: index 16, len 16`），它自己 `pack-player`
+  打出来的档也读不回来。我们原样透传；测试里钉成断言，上游修了会变红。
+- `hadal.py` 数据源已走 `_zone_source()/_zone_rows()`：`filecfg/*.zon` 与 `TemplateTb/*.bin` 都读。
+  **别在调用点再各写一遍 .zon 的正则**（以前只认 .zon，新端会静默读到空表）。
+- 新端**仍然没有**：ctl/rmctl（危局只能改 `defaults/cecilia.zon` 重启）、战斗结算 pb。
+  ★★ 2026-12-06 补：新端**也没有 `gamesv/` 和 `Calendar.zig`** → `hadal.entrance_names()` 以前直接读空，
+  危局面板整块点不了（用户报的）。现在 `hadal._legacy_root()` 先找**有 gamesv 的那份源码**，
+  找不到才用新端自己的 `src/Configuration.zig` + `defaults/cecilia.zon`（**两端入口下标是同一套**）。
+  `save_calendar()` 在新端**直接 raise**（新端源码 0 处引用 `CALENDAR.bin`，写它不认的文件=骗人），
+  `/api/hadal/info` 带 `ctlSupported/calendarSupported`，前端据此改成「只能看不能改」。
+  ★ 新端种子档：仓库里的 `default_save.bin` 是**旧端 protobuf**，新端读不了 → `loadDefaultSeed()`
+  **不再发送**它（以前会 POST 上去然后被后端正确拒绝，用户看到一片红字）。
+  ⚠ 判端版本要看 `/api/health` 的 `saveFormat`：走到 `loadDefaultSeed()` 时 `G.saveFormat` 还是 `"legacy"`。
+  `kick_player` 在新端返回 `noCtl`（诚实说踢不了），前端据此弹「先退角色」的确认框。
+- 3.5.1 新端模板**已经有** `BuddyBaseTemplateTb` / `AvatarSkinBaseTemplateTb`（3.4.x 没有），
+  `build_data._build_from_tb` 是「有则读」。
+- 细节、逐版本字节表、两个 bug 的来龙去脉见 **`docs/devlog/2026-12-06.md`**。
+
+### 2026-12-06（下）· 现场三件事：两条启动链 / 旧档只读 / 改名后的路径（必读）
+
+- ★★ **两条客户端链互斥**：`kaysan.exe` → 注入 `zzzanalpromax.dll`（战斗日志）；
+  `go2k.bat` / `cecilia-bootstrap.exe` → 注入 `harp.dll`（连 cecilia）。**只能开一个**。
+  `launch.find_client()` 已按端版本自动挑（新端优先 `cecilia-bootstrap.exe`）；
+  想临时开战斗日志链录数据就在 config 写 `"client_exe": "kaysan.exe"`（显式值优先）。
+  战斗日志 DLL 要针对 3.5.1 重新逆向 —— **不归工坊**，别在这儿改。
+- ★★ **旧启动器已改名**：`remielle.exe` → `remielle.exe.legacy-350`、`thaumiel.dll` → `.legacy-350`。
+  所以 `GAME_MARKERS` 必须有 `cecilia-bootstrap.exe` / `harp.dll`，只靠 `remielle.exe` 认不出游戏根。
+- ★★ **两代会同时装着**（旧端源码留着查旧档）。这时 `config.remielle` 可能还指旧端，
+  而 `save_dir` 已指 `cecilia-storage/players` —— **只看 remielle 定版本会按 protobuf 去读 v15，必炸**。
+  `locate.edition_of_save_dir()` 已改成「先按 save_dir 定版」，并把 remielle 自动切到 `config.cecilia`。
+  `config.json` 里 `remielle` 和 `cecilia` 两个键**都留着是对的**。
+- ★★ **备份目录只读**：`_pre_351_legacy_*` 等（匹配 `_pre_`/`backup`/`backups`）下
+  `/api/bin/build` 的写盘直接 400 拒绝，**force 也不放行** —— 那是唯一的回滚点。
+  旧档（`USD_666.bin`，protobuf）能**只读**解析查看（44 角色/70 音擎），但**不能迁到新端 v15**。
+- ★ `find_zig()` 改成按 `build.zig.zon` 的 `minimum_zig_version` 挑：cecilia 要 **0.17.1**
+  （3.4.x 时代是 0.17.0，**别写死**）。本机 PATH 上是 0.16.0，以前 PATH 优先会编不过。
+- `cecilia-storage/players` 空目录 = 还没登录过，**不是路径错**。
+- 回归：`player_storage_test`(104) · `locate_new`(43) · `build_data`(58) · `server_new`(29) ·
+  `smoke_test.mjs`(447) · `hadal_calendar`(59) · `game_launch`(22) + 旧端全套（locate 28、
+  paths 41、bin_roundtrip 16、…）。
+
 ## ★★ 2026-11-14：工具已**同时支持两代 remielle**，靠 `SAVE_FORMAT` 分流（改这里之前先读这条）
 
 - **旧端（legacy）** = `https://git.xeondev.com/remielle/remielle-legacy`（`0.1.x`，dpsv/sdksv/gamesv/rmctl 那套）。
@@ -12,11 +73,11 @@
 
   | | legacy | remielle2 |
   |---|---|---|
-  | 存档 | `Persistent/LocalStorage/USD_<uid>.bin`（protobuf） | `remielle-storage/players/<uid>.bin`（自定义小端、SoA、`file_version=10`） |
+  | 存档 | `Persistent/LocalStorage/USD_<uid>.bin`（protobuf） | `cecilia-storage/players/<uid>.bin`（自定义小端、SoA；**3.5.1 起 `file_version=15`**，见本文件最上面那条） |
   | 资源表 | `assets/filecfg/*.zon` | `assets/TemplateTb/*.bin`（客户端原始 FlatBuffers） |
   | zig / 端口 | 0.16.0 / UDP 20501+15810、TCP 20100+12401 | **0.17.0** / **TCP** 20501+12401，**无 ctl** |
   | 改动写盘 | 未改动段落原样返回原字节 | 无此机制，**整档重建**（parse→merge→build） |
-  | 没有的东西 | — | 驱动盘/音擎的 level/star、角色 skills、**邦布整块**、rmctl、战斗结算 pb |
+  | 没有的东西 | — | 驱动盘/音擎的 level/star、角色 skills、邦布养成、rmctl、战斗结算 pb（**装扮/形态 v11+ 有**） |
 
 - **分流点只有两处**，别到处散着写字符串比较：
   - `locate.edition_of(dir)` → `EDITION_LEGACY` / `EDITION_NEW`（按 `assets/TemplateTb/AvatarBaseTemplateTb.bin`
@@ -36,6 +97,7 @@
   （2026-11-14 之前有 7 处硬编码，直接搬到新端会让「谁戴着这把」全错）。
 - **新端 UI 要隐藏而不是假装**：邦布面板整块换成说明；驱动盘/音擎的等级星级换成 disabled 的
   「（新端固定）」；`/api/buddy/info` 返回 `unsupported:true` + `reason`。
+  ★ 2026-12-06 更正：**装扮面板不要再隐藏**（v11+ 存档有 dressed_skin_id，见本文件最上面那条）。
 - 完整格式（字节偏移表、bits 位域、equipment 36 字节布局）、`print-player` / `pack-player` 的 zon 通道、
   以及「新端没有战斗结算 pb / 危局是编译期常量 / 旧档不能转新端」这几条结论，
   全在 **`docs/devlog/2026-11-14.md`**，动手前先读那篇。

@@ -2619,6 +2619,57 @@ ok("Esc 关闭面板", !$("#helpPop").classList.contains("show"));
   ok("导出 payload 带 skin / form（同理会抹掉装扮/形态）", pa && "skin" in pa && "form" in pa,
      `${pa && pa.skin} / ${pa && pa.form}`);
 
+  // ★ 2026-12-06：新端（cecilia / file_version 15）也要有装扮面板
+  //   旧结论「新端没有 skin 字段」只对 v10 成立；v11+ 的 bits 里有 dressed_skin_id。
+  w.eval(`
+    G.saveFormat = "remielle2";
+    S.skins = [{ id: 3116310, avatarId: 1631 }, { id: 3116311, avatarId: 1631 }];
+    G.selected = 1631;
+    renderEditor();
+  `);
+  ok("新端：装扮面板是**真的**（不再是一段说明）", !!w.document.querySelector("#eSkin"),
+     w.document.querySelector("#eSkin") ? "有下拉" : "只有说明");
+  ok("新端：装扮下拉列得出该角色的套数",
+     w.document.querySelector("#eSkin") && w.document.querySelector("#eSkin").options.length === 2,
+     w.document.querySelector("#eSkin") ? [...w.document.querySelector("#eSkin").options].map(o => o.textContent).join(" | ") : "无下拉");
+  ok("新端：一键解锁按钮在", !!w.document.querySelector("#eSkinAll"));
+  ok("新端：装扮下拉里就是该角色的两套",
+     w.document.querySelector("#eSkin")
+     && [...w.document.querySelector("#eSkin").options].every(o => /31/.test(o.value)),
+     w.document.querySelector("#eSkin") ? [...w.document.querySelector("#eSkin").options].map(o => o.value).join(",") : "无");
+  w.eval('G.saveFormat = "legacy";');
+
+  // ★★ 2026-12-06 用户报的 bug：「默认档解析失败：这是**旧端**存档…但当前工具处在新端模式」。
+  //   仓库里的 default_save.bin 是旧端 protobuf 档，新端读不了；老代码照样把它喂给
+  //   /api/bin/upload，于是后端按规则**正确拒绝**、用户只看到一条刺眼的红字。
+  //   现在新端直接不发送，并说清下一步怎么做。复现要点：saveFormat 只能问后端 ——
+  //   走到 loadDefaultSeed 时 G.saveFormat 还是默认 "legacy"，用它判端版本永远判错。
+  {
+    let uploadCalls = 0;
+    let seedLog = [];
+    const savedFetch = w.fetch;
+    w.fetch = async (url, opts) => {
+      const u = String(url);
+      if (u.includes("/api/health")) return { ok: true, status: 200, json: async () => ({ ok: true, saveFormat: "remielle2", edition: "remielle2" }) };
+      if (u.includes("/api/bin/upload")) { uploadCalls++; return { ok: false, status: 400, json: async () => ({ ok: false, error: "这是旧端存档" }) }; }
+      if (u.includes("default_save.bin")) return { ok: true, status: 200, arrayBuffer: async () => new ArrayBuffer(64) };
+      return savedFetch(url, opts);
+    };
+    // 直接读界面上真实的日志区（别自己造一份 log 副本，那样测的就不是界面上看到的东西了）
+    const logEl = w.document.querySelector("#log");
+    if (logEl) logEl.textContent = "";
+    await w.eval("loadDefaultSeed()");
+    await sleep(30);
+    const logs = logEl ? logEl.textContent : "";
+    ok("新端：直接把旧端种子档发上去（会被后端拒成红字）", uploadCalls === 0, `upload 调了 ${uploadCalls} 次`);
+    ok("新端：明确说「没有配套种子档」", /没有配套的种子档/.test(logs), logs.slice(0, 60));
+    ok("新端：给下一步（进游戏造档 / 导入 bin / 读 <uid>.bin）",
+       /uid>.bin/.test(logs) && /导入 bin/.test(logs), logs.slice(0, 80));
+    ok("新端：不再出现「默认档解析失败」这种红字",
+       !/默认档解析失败/.test(logs), logs.slice(0, 40));
+    w.fetch = savedFetch;
+  }
+
   // 搜索不因收藏而失效
   w.document.querySelector("#filterAgent").value = String(mid);
   w.renderAgents();

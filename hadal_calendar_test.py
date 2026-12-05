@@ -275,6 +275,72 @@ def main() -> int:
     ok("不存在的短号 99 → None", h3.resolve_zone_short("99") is None)
     ok("乱输 abc → None", h3.resolve_zone_short("abc") is None)
     ok("半截 id 690542 → None（不瞎猜）", h3.resolve_zone_short("690542") is None)
+
+    # --- 6) ★★ 2026-12-06 用户报的 bug：新端（cecilia）危局面板整块是空的 ---
+    #   根因：新端没有 gamesv/Calendar.zig，entrance_names() 直接返回 {} →
+    #   /api/hadal/info 的 entries 为空 → 前端「没有可改的入口」。
+    #   实测本机是**两代同装**（cecilia + remielle），而两端入口枚举下标是同一套
+    #   （free_training=901、adversity=16..19…）。这里用**假目录树**钉住三条口径：
+    #     ① 有 gamesv 的源码 → 用它；② 只有 cecilia → 读 src/Configuration.zig + defaults/cecilia.zon；
+    #     ③ 新端调 save_calendar 必须直接拒绝（它没有 CALENDAR.bin，写它不认的文件=骗人）。
+    fake = tmp / "roots"
+    legacy = fake / "remielle"
+    (legacy / "gamesv" / "src" / "logic").mkdir(parents=True, exist_ok=True)
+    (legacy / "gamesv" / "src" / "logic" / "Calendar.zig").write_text(
+        "pub const Entrance = enum(u32) {\n"
+        "    free_training = 0,\n    hadal_zone_scheduled_1 = 1,\n"
+        "    boss_challenge_adversity_1 = 16,\n    };\n"
+        "const save_version: u32 = 7;\n"
+        "ez[Entrance.free_training.toIndex()] = @enumFromInt(890011);\n",
+        encoding="utf-8")
+
+    newer = fake / "cecilia"
+    (newer / "src").mkdir(parents=True, exist_ok=True)
+    (newer / "defaults").mkdir(parents=True, exist_ok=True)
+    # ★ 真文件枚举中间还嵌一行 `pub const count = @typeInfo(...)`，非贪婪到第一个 `};`
+    #   会把枚举体截成空 —— 照真文件的形状写，才能钉住这个坑。
+    (newer / "src" / "Configuration.zig").write_text(
+        "    pub const EntranceId = enum(u32) {\n"
+        "        hadal_zone_scheduled_1 = 1,\n"
+        "        boss_challenge_adversity_1 = 16,\n"
+        "        boss_challenge_adversity_2 = 17,\n"
+        "        free_training = 901,\n"
+        "\n"
+        "        pub const count = @typeInfo(EntranceId).@\"enum\".field_names.len;\n"
+        "    };\n",
+        encoding="utf-8")
+    (newer / "defaults" / "cecilia.zon").write_text(
+        "    .hadal = .{ .zones = .{\n"
+        "        .{ .entrance = .free_training, .id = 890011 },\n"
+        "        .{ .entrance = .boss_challenge_adversity_1, .id = 690502 },\n"
+        "    } },\n",
+        encoding="utf-8")
+    ok("新端根判得出来（没有 gamesv/Calendar.zig）", h3.is_new_edition_root(newer) is True)
+    ok("旧端根不是新端", h3.is_new_edition_root(legacy) is False)
+    _v, _names, _defs = h3._new_edition_entrances(newer)
+    ok("新端入口枚举能解析（含中间的 @typeInfo 行）",
+       _names.get(16) == "boss_challenge_adversity_1" and _names.get(901) == "free_training",
+       str(sorted(_names.items())[:3]))
+    ok("新端默认期数能从 cecilia.zon 解析",
+       _defs.get(16) == 690502 and _defs.get(901) == 890011, str(_defs))
+    # ★ 必须把 _legacy_root 打成 None 才能测「只有新端」这条路：
+    #   本机是两代同装的，不打桩的话 _legacy_root() 会找到真实的 F:\3.2\remielle，
+    #   等于又去验证旧端了，新端回落根本没被覆盖。
+    _saved_legacy = h3._legacy_root
+    h3._legacy_root = lambda: None
+    try:
+        _names_new = h3.entrance_names(newer)
+    finally:
+        h3._legacy_root = _saved_legacy
+    ok("只有新端时 entrance_names 也不返回空表（用户报的就是这个）",
+       len(_names_new) >= 3, f"{len(_names_new)} 个：{sorted(_names_new)}")
+    _raised = False
+    try:
+        h3.save_calendar({16: 690502}, remielle=newer)
+    except RuntimeError:
+        _raised = True
+    ok("★ 新端 save_calendar 直接拒绝（它没有 CALENDAR.bin 这套）", _raised,
+       "应当 raise RuntimeError")
     print(f"\n结果：{n - len(fails)}/{n} 通过")
 
     if fails:

@@ -327,13 +327,28 @@ def _build_from_tb(root: Path) -> dict:
     weapons.sort(key=lambda w: w["id"])
     awaken_ids = sorted({int(a["avatarId"]) for a in tb.avatar_special_awaken(root)})
 
-    # 新端模板里没有 BuddyBaseTemplateTb（整个 Buddy 模块没搬过来），
-    # 但**中文名表照样要留着**——data.json 是两代共用的；邦布 id 由 buddy_ids 决定，
-    # 新端读不到模板就给空（前端会回退成 #id）。
+    # ★ 2026-12-06（3.5.1）：新端模板里**已经有** BuddyBaseTemplateTb 和
+    #   AvatarSkinBaseTemplateTb 了（3.4.x 那会儿确实没有）。有就读，没有就给空 ——
+    #   老的新端源码树（v14 及以前）仍然没有这两张表，不能假设一定存在。
+    buddy_ids: list[int] = []
+    bpath = root / "BuddyBaseTemplateTb.bin"
+    if bpath.is_file():
+        buddy_ids = sorted({int(it.int_(0)) for it in tb.read_table(bpath)})
+
+    skins: list[dict] = []
+    spath = root / "AvatarSkinBaseTemplateTb.bin"
+    if spath.is_file():
+        # 字段见 build/convert-templatetb.zig 的 AvatarSkinBaseTemplate：
+        #   0 id | 1..3 unk | 4 avatar_id | 5..7 unk | 8 name
+        for it in tb.read_table(spath):
+            sid, aid = int(it.int_(0)), int(it.int_(4))
+            if sid and aid:
+                skins.append({"id": sid, "avatarId": aid})
+        skins.sort(key=lambda x: (x["avatarId"], x["id"]))
+
     return {"agents": agents, "suitIds": suit_ids, "itemIds": item_ids,
-            "weapons": weapons, "awakenIds": awaken_ids, "buddyIds": [],
-            # 新端（remielle2）存档结构里没有 skin 字段，这里恒为空，不影响老端
-            "skins": []}
+            "weapons": weapons, "awakenIds": awaken_ids, "buddyIds": buddy_ids,
+            "skins": skins}
 
 
 def build_data(assets: Path, out_path: Path, version: str | None = None) -> dict:

@@ -44,25 +44,40 @@ for _s in (sys.stdout, sys.stderr):
 
 # ★ 2026-11-14：两代端的 zig 版本不同，按端动态选（见 zig_version_for）
 ZIG_VERSION_LEGACY = "0.16.0"
-ZIG_VERSION_NEW = "0.17.0"   # 新端 build.zig 里 comptime 硬校验，0.16 直接编译失败
+ZIG_VERSION_NEW = "0.17.1"   # 兜底值；实际从 build.zig.zon 的 minimum_zig_version 读
 ZIG_VERSION = ZIG_VERSION_LEGACY  # 兼容旧引用（默认值，实际用 zig_version_for()）
 ZIG_DIST = f"zig-x86_64-windows-{ZIG_VERSION}"
 ZIG_URL = f"https://ziglang.org/download/{ZIG_VERSION}/{ZIG_DIST}.zip"
 
 
 def zig_version_for(remielle: Path) -> str:
-    """按 remielle 属于哪一代端返回需要的 zig 版本。
+    """按 remielle/cecilia 属于哪一代端返回需要的 zig 版本。
 
-    ★ 2026-11-14：旧端（remielle-legacy）要 0.16.0，新端（xeon 重写版）要 0.17.0，
-      而且新端 build.zig 里是 comptime 硬校验 —— 拿错版本只会得到一堆看不懂的编译错误。
+    ★ 2026-11-14：旧端（remielle-legacy）要 0.16.0，新端要 0.17.x。
+    ★★ 2026-12-06 订正：**别硬编码新端的次版本号**。
+      cecilia 的 \`build.zig.zon\` 里写着 \`minimum_zig_version = "0.17.1"\`，
+      而 3.4.x 时代是 0.17.0 —— 写死 0.17.0 会在升级后挑到错版本、编译失败。
+      所以先读 build.zig.zon，读不到才回落到常量。
     """
     try:
         import locate
-        if locate.edition_of(Path(remielle)) == locate.EDITION_NEW:
-            return ZIG_VERSION_NEW
+        rem = Path(remielle)
+        if locate.edition_of(rem) != locate.EDITION_NEW:
+            return ZIG_VERSION_LEGACY
     except Exception:  # noqa: BLE001
-        pass
-    return ZIG_VERSION_LEGACY
+        return ZIG_VERSION_LEGACY
+
+    for name in ("build.zig.zon",):
+        try:
+            text = (Path(remielle) / name).read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        import re as _re
+        m = _re.search(r'\.minimum_zig_version\s*=\s*"([\d.]+)"', text)
+        if m:
+            return m.group(1)
+    return ZIG_VERSION_NEW
+
 
 # 两代端的端口布局不同：
 #   legacy    : sdksv TCP 20100 + dpsv TCP 12401 + gamesv UDP 20501 + ctl UDP 15810
@@ -152,26 +167,58 @@ def resolve_more(cfg: dict) -> dict:
         return {}
 
 
-def find_zig(remielle: Path) -> tuple[str | None, str]:
+def find_zig(remielle: Path | None = None) -> tuple[str | None, str]:
     """返回 (zig 可执行路径, 来源说明)。
 
-    顺序：ZIG 环境变量 → PATH → remielle/.direnv 里 envrc.cmd 下过的 → 无。
+    ★★ 2026-12-06：**必须按端版本挑 zig**，不能无脑用 PATH 上的。
+      旧端（remielle-legacy）要 0.16.0；新端（cecilia）build.zig.zon 里写着
+      \`minimum_zig_version = "0.17.1"\`，用 0.16 编译只会得到一堆看不懂的错。
+      以前这里是「PATH 优先」，本机 PATH 正好是 0.16.0 → 编 cecilia 必炸。
+
+    顺序：ZIG 环境变量（且版本匹配）→ 已知版本目录里找匹配的 → PATH（版本匹配才用）
+          → remielle/.direnv 里下过的 → 无。
     """
+    want = zig_version_for(remielle) if remielle is not None else ZIG_VERSION_LEGACY
+
+    def _matches(cand: str) -> bool:
+        v = zig_version(cand)
+        return v == want or v.startswith(want + ".")
+
     env_zig = os.environ.get("ZIG")
     if env_zig and Path(env_zig).is_file():
-        return env_zig, "ZIG 环境变量"
+        if _matches(env_zig):
+            return env_zig, f"ZIG 环境变量（{zig_version(env_zig)}）"
+        print(f"[!] ZIG 环境变量指向 {env_zig}（{zig_version(env_zig)}），"
+              f"但当前端需要 {want} —— 继续找匹配版本")
+
+    # 本机/工具目录里常见的手动解压位置（按版本号目录名挑）
+    bases = [Path(r"F:\\zzz_upgrade\\tools"), ROOT / "tools"]
+    try:
+        bases.append(Path.home() / "zig")
+    except (RuntimeError, KeyError):
+        pass   # 某些环境（无 USERPROFILE）拿不到 home，跳过这个候选
+    for base in bases:
+        for pat in (f"zig-{want}*/**/zig.exe", f"zig-{want}*/zig.exe"):
+            try:
+                hits = sorted(base.glob(pat))
+            except OSError:
+                continue
+            for h in hits:
+                if h.is_file() and _matches(str(h)):
+                    return str(h), f"tools 目录（{zig_version(str(h))}）"
 
     on_path = shutil.which("zig")
     if on_path:
-        return on_path, "PATH"
+        if _matches(on_path):
+            return on_path, f"PATH（{zig_version(on_path)}）"
+        print(f"[!] PATH 上的 zig 是 {zig_version(on_path)}，但当前端需要 {want}")
 
-    # envrc.cmd 会把 zig 解到 <remielle>/.direnv/zig-x86_64-windows-<ver>/
-    direnv = remielle / ".direnv"
-    if direnv.is_dir():
-        cands = sorted(direnv.glob("zig-*/zig.exe"), reverse=True)
-        if cands:
-            return str(cands[0]), f".direnv ({cands[0].parent.name})"
-    return None, "未找到"
+    direnv = remielle / ".direnv" if remielle is not None else None
+    if direnv is not None and direnv.is_dir():
+        for cand in sorted(direnv.glob("zig-*/zig.exe"), reverse=True):
+            if _matches(str(cand)):
+                return str(cand), f".direnv ({cand.parent.name})"
+    return None, f"未找到 {want}"
 
 
 def zig_version(zig: str) -> str:
@@ -200,14 +247,17 @@ def find_game_root(remielle: Path, cfg: dict | None = None) -> Path:
 def find_client(game_root: Path, cfg: dict | None = None) -> tuple[Path | None, str]:
     """返回 (要执行的文件, 说明)。
 
-    优先 remielle.exe：它是 thaumiel 的 loader，会自己把 DLL 注进去再拉起游戏本体。
-    直接开 ZenlessZoneZeroBeta.exe 是不带模组的原版，连不上私服。
+    ★★ 本机有**两条互斥的启动链**（2026-12-06 用户说明，别再混用）：
+      · kaysan.exe  → 注入 zzzanalpromax.dll（战斗日志，给战绩卡用）
+      · go2k.bat / cecilia-bootstrap.exe → 注入 harp.dll（连 cecilia 私服，玩游戏必须用这条）
+      **两者不能同时用**（两个 loader 各注一份补丁，必冲突）。
 
-    ★ `config.json` 的 `client_exe` 可以覆盖（本机专属，2026-11-10 用户要求）：
-      装了**战斗日志版**客户端补丁时，要开的是 `kaysan.exe`（kaysanrooms 的 launcher）——
-      它挂起 `ZenlessZoneZeroBeta.exe` → 注入 `zzzanalpromax.dll` → 恢复线程。
-      此时**不能**再开 `remielle.exe`：两个 loader 各注一份补丁，必冲突。
-      写 "kaysan.exe"（相对游戏根）或绝对路径都行；文件名不存在就当没配、回退原逻辑。
+    探测顺序（先看出的是哪一代端）：
+      新端（cecilia）: cecilia-bootstrap.exe > remielle.exe > 原版 exe
+      旧端（legacy） : remielle.exe（thaumiel loader）> kaysan.exe > 原版 exe
+
+    config.json 的 client_exe 仍然可以覆盖（本机专属）。写相对游戏根或绝对路径都行；
+    文件不存在就当没配、回退自动探测（并在终端说一句）。
     """
     forced = str((cfg or {}).get("client_exe") or "").strip()
     if forced:
@@ -218,15 +268,40 @@ def find_client(game_root: Path, cfg: dict | None = None) -> tuple[Path | None, 
             return cand, f"{cand.name}（config.json 的 client_exe）"
         print(f"[!] config.json 的 client_exe 指向 {cand}，但文件不存在 —— 回退自动探测")
 
+    # 新端：cecilia 的客户端补丁叫 harp，loader 是 cecilia-bootstrap.exe
+    try:
+        import locate
+        is_new = (locate.edition_of(game_root) == locate.EDITION_NEW
+                  or locate.edition_of(Path(str((cfg or {}).get("cecilia") or game_root)))
+                  == locate.EDITION_NEW)
+    except Exception:  # noqa: BLE001
+        is_new = False
+    if is_new:
+        for name, why in (
+            ("cecilia-bootstrap.exe", "cecilia-bootstrap.exe（harp loader，连 cecilia）"),
+            ("remielle.exe", "remielle.exe（harp loader 的旧名）"),
+        ):
+            cand = game_root / name
+            if cand.is_file():
+                return cand, why
+        client = game_root / "ZenlessZoneZeroBeta.exe"
+        if client.is_file():
+            return client, ("ZenlessZoneZeroBeta.exe"
+                            "（⚠ 没找到 cecilia-bootstrap.exe，原版客户端连不上私服）")
+        return None, "未找到"
+
     loader = game_root / "remielle.exe"
     if loader.is_file():
         return loader, "remielle.exe（thaumiel loader）"
+    kaysan = game_root / "kaysan.exe"
+    if kaysan.is_file():
+        return kaysan, "kaysan.exe（战斗日志 loader —— 注意它不连私服）"
     client = game_root / "ZenlessZoneZeroBeta.exe"
     if client.is_file():
         return client, "ZenlessZoneZeroBeta.exe（⚠ 没找到 loader，这是原版客户端）"
     # 兜底：游戏根里只有 _Data 目录时，exe 可能在上一层（某些装法）
     up = game_root.parent
-    for name in ("remielle.exe", "ZenlessZoneZeroBeta.exe"):
+    for name in ("remielle.exe", "cecilia-bootstrap.exe", "ZenlessZoneZeroBeta.exe"):
         cand = up / name
         if cand.is_file():
             return cand, f"{name}（在上一层的 {up}）"
@@ -333,8 +408,18 @@ def run_zig_build(zig: str, remielle: Path) -> bool:
         print(f"[!] zig build 退出码 {rc}（看上面 zig 的报错）")
         return False
     print(f"[+] 编译完成，用时 {time.time() - t0:.1f}s")
-    rmctl = remielle / "zig-out" / "bin" / "rmctl.exe"
-    print(f"    rmctl: {rmctl}  {'OK' if rmctl.is_file() else '缺失!'}")
+    try:
+        import locate
+        is_new = locate.edition_of(remielle) == locate.EDITION_NEW
+    except Exception:  # noqa: BLE001
+        is_new = False
+    if is_new:
+        exe = remielle / "zig-out" / "bin" / "cecilia.exe"
+        print(f"    cecilia: {exe}  {'OK' if exe.is_file() else '缺失!'}"
+              "（新端没有 rmctl，危局期数只能改 defaults/cecilia.zon 后重编）")
+    else:
+        rmctl = remielle / "zig-out" / "bin" / "rmctl.exe"
+        print(f"    rmctl: {rmctl}  {'OK' if rmctl.is_file() else '缺失!'}")
     return True
 
 
@@ -573,8 +658,18 @@ def main() -> int:
     else:
         print("[*] 启动参数: （无）—— 想在启动时传参就在 config.json 加 \"client_args\": [...]")
     print(f"[*] 服务端  : {'在跑' if server_running(remielle) else '没在跑'}")
-    rmctl = remielle / "zig-out" / "bin" / "rmctl.exe"
-    print(f"[*] rmctl   : {rmctl}  {'OK' if rmctl.is_file() else '(还没编译)'}")
+    try:
+        import locate as _loc
+        _is_new = _loc.edition_of(remielle) == _loc.EDITION_NEW
+    except Exception:  # noqa: BLE001
+        _is_new = False
+    if _is_new:
+        _cex = remielle / "zig-out" / "bin" / "cecilia.exe"
+        print(f"[*] 服务端  : cecilia.exe  {'OK' if _cex.is_file() else '(还没编译)'}"
+              "  · 新端无 rmctl，危局期数改 defaults/cecilia.zon 后重编")
+    else:
+        rmctl = remielle / "zig-out" / "bin" / "rmctl.exe"
+        print(f"[*] rmctl   : {rmctl}  {'OK' if rmctl.is_file() else '(还没编译)'}")
 
     if args.check:
         print("\n(--check：到此为止，什么都没动)")

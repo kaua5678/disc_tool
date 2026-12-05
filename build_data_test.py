@@ -23,7 +23,13 @@ import build_data
 import template_tb as tb
 
 LEGACY = Path(r"F:\3.2\remielle\assets\filecfg")
-NEW = Path(r"F:\tmp\remielle-new\assets\TemplateTb")
+# ★ 2026-12-06：优先用本机真·3.5.1 新端源码树（F:\3.2\cecilia），
+#   老路径 F:\tmp\remielle-new 是 v14 时代拉的，留着当第二选择。
+NEW_CANDIDATES = (
+    Path(r"F:\3.2\cecilia\assets\TemplateTb"),
+    Path(r"F:\tmp\remielle-new\assets\TemplateTb"),
+)
+NEW = next((p for p in NEW_CANDIDATES if p.is_dir()), NEW_CANDIDATES[-1])
 
 results = []
 
@@ -35,6 +41,7 @@ def ok(name, cond, extra=""):
 
 def main() -> int:  # noqa: C901
     # ---- 1. 版本判断 ----
+    print(f"  [note] 新端模板：{NEW}")
     if NEW.is_dir():
         ok("is_new_assets(TemplateTb) = True", build_data.is_new_assets(NEW))
         ok("assets/TemplateTb 目录名也认得", build_data.is_new_assets(NEW))
@@ -50,6 +57,9 @@ def main() -> int:  # noqa: C901
            str(by_id.get(1011)))
         ok("1651 = kafka（新角色在表里）", by_id.get(1651, {}).get("audioEventReplaceParam") == "kafka",
            str(by_id.get(1651)))
+        # ★ 3.5.1 新角色：以前只能靠 PREVIEW 垫片，模板跟上之后要自动让位
+        ok("1691 = hugie（3.5.1 新角色，模板里已有）", by_id.get(1691, {}).get("audioEventReplaceParam") == "hugie",
+           str(by_id.get(1691)))
         ok("codeName 是 _En 后缀那串", str(by_id.get(1011, {}).get("codeName", "")).endswith("_En"))
 
         weapons = tb.weapon(NEW)
@@ -68,6 +78,19 @@ def main() -> int:  # noqa: C901
         eq = tb.equipment(NEW)
         ok("EquipmentTemplate 条数 > 400", len(eq) > 400, str(len(eq)))
         ok("31041（1 号盘）在 itemId 表里", 31041 in eq)
+
+        # ★ 2026-12-06：3.5.1 的 TemplateTb 里有邦布/装扮表了（3.4.x 没有）
+        bpath = NEW / "BuddyBaseTemplateTb.bin"
+        if bpath.is_file():
+            bids = sorted({it.int_(0) for it in tb.read_table(bpath)})
+            ok("BuddyBaseTemplateTb 有 55 个邦布（3.5.1 新增）", len(bids) >= 50, str(len(bids)))
+            ok("邦布 54024 梦游布在模板里", 54024 in bids)
+            spath = NEW / "AvatarSkinBaseTemplateTb.bin"
+            if spath.is_file():
+                rows = tb.read_table(spath)
+                ok("AvatarSkinBaseTemplateTb 有 120+ 装扮", len(rows) >= 120, str(len(rows)))
+                ok("装扮 3110110 属 1011",
+                   any(it.int_(0) == 3110110 and it.int_(4) == 1011 for it in rows))
 
         aw = tb.avatar_special_awaken(NEW)
         ok("潜能激发模板非空", len(aw) > 0, str(len(aw)))
@@ -117,6 +140,21 @@ def main() -> int:  # noqa: C901
                   f"{len(dl['weapons']) - len(dn['weapons'])} 把音擎（上游还没跟到同一版本，属预期）")
             ok("agents 条数至少 60（新端自己那份也要够用）", len(dn["agents"]) >= 60,
                f"{len(dn['agents'])}")
+
+    # ---- 3b. 3.5.1 起新端模板有装扮/邦布表 → 两代都能给出这两项 ----
+    if NEW.is_dir() and LEGACY.is_dir():
+        with tempfile.TemporaryDirectory() as td:
+            dn = build_data.build_data(NEW, Path(td) / "n.json", version="TEST")
+            dl = build_data.build_data(LEGACY, Path(td) / "l.json", version="TEST")
+            ok("新端也能给出装扮表（v11+ 存档有 skin 字段了）",
+               len(dn["skins"]) > 100, str(len(dn["skins"])))
+            ok("新端也能给出邦布表", len(dn["buddies"]) > 40, str(len(dn["buddies"])))
+            ok("两代邦布 id 集合一致",
+               set(map(int, dn["buddies"])) == set(map(int, dl["buddies"])),
+               str(sorted(set(map(int, dn["buddies"])) ^ set(map(int, dl["buddies"])))[:10]))
+            ok("两代装扮 id 集合一致",
+               {s["id"] for s in dn["skins"]} == {s["id"] for s in dl["skins"]},
+               str(sorted({s["id"] for s in dn["skins"]} ^ {s["id"] for s in dl["skins"]}))[:80])
 
     # ---- 4. 新端没有邦布模板时，不许把邦布名表清空 ----
     if NEW.is_dir():

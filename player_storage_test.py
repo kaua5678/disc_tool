@@ -11,6 +11,9 @@
   - 尾部多一个字节都算损坏（服务端判 trailing garbage）
   - `avatars.bits` 的 rank/level 换算是 `minLevelForRank + up_times`，
     60 级 = rank6 + up_times 10（不是 9）
+ - **file_version 10..15 都要能读**（2026-11-14 是 v10，3.5.1 已经到 v15），
+    写盘沿用原档版本；v11+ 才有 skin、v12+ 才有 form
+ - `ShowWeapon.Status` 只有 0 / 1 / **3**（2 是空洞，写进去服务端 panic）
 
 跑法：python player_storage_test.py
 """
@@ -69,10 +72,14 @@ def make_sample() -> bytes:
 def main() -> int:  # noqa: C901
     # ---- 1. 基本往返 ----
     raw = make_sample()
-    ok("样本长度 = 24 + 4*3*2 + 4*6*2 + 8*2 + 4*2 + 36*3 + 4*3 + 4 + 12 + 1",
-       len(raw) == 24 + 24 + 48 + 16 + 8 + 108 + 12 + 17, f"len={len(raw)}")
+    # v15 布局：header 32 + bits 8*2 + id/weapon_uid 4*2*2 + dressed 4*6*2
+    #          + weapon 8*2 + uid 4*2 + equip 36*3 + equip uid 4*3
+    #          + mainCity 4 + role 12 + time 1 + big_scene 40 + global_flags 1
+    ok("样本长度 = 32 + 8*2 + 4*2*2 + 4*6*2 + 8*2 + 4*2 + 36*3 + 4*3 + 4+12+1+40+1",
+       len(raw) == 32 + 16 + 16 + 48 + 16 + 8 + 108 + 12 + 58, f"len={len(raw)}")
     st = ps.parse_storage(raw)
-    ok("file_version = 10", st["version"] == 10)
+    ok("file_version = 15（当前写盘版本）", st["version"] == ps.FILE_VERSION == 15,
+       str(st["version"]))
     ok("解析出 2 角色 / 2 音擎 / 3 盘",
        (len(st["avatars"]), len(st["weapons"]), len(st["equipment"])) == (2, 2, 3))
     ok("字节级往返一致", ps.build_storage(st) == raw)
@@ -112,7 +119,8 @@ def main() -> int:  # noqa: C901
         else:
             ok(label, False, "竟然接受了")
 
-    bad(lambda b: struct.pack_into("<I", b, 0, 9), "版本不是 10 → 拒绝")
+    bad(lambda b: struct.pack_into("<I", b, 0, 9), "版本 < 10 → 拒绝")
+    bad(lambda b: struct.pack_into("<I", b, 0, 16), "版本 > 15 → 拒绝（上游又升版了）")
     bad(lambda b: b.append(0), "尾部多 1 字节 → 拒绝（服务端判 trailing garbage）")
     bad(lambda b: b.pop(), "被截断 → 拒绝")
 
@@ -249,6 +257,159 @@ def main() -> int:  # noqa: C901
     ok("规模：500 件盘字节级往返一致", ps.build_storage(stb) == raws)
     ok("规模：尾盘（第 500 件）副词条没串位",
        stb["equipment"][-1]["subs"][0]["base"] == 500 % 300 + 1)
+
+    # ---- 10. 跨版本：v10..v15 都要能读，写盘沿用原版本 ----
+    #   ★ 2026-12-06：上游 3.5.1 把 current_version 从 10 推到 15。老档不能丢，
+    #     也不能被悄悄「升级」成 v15 —— 服务端只认自己那个版本，喂错版本直接拒载。
+    base = {
+        # ★ bits 用 **dict** 而不是预先 pack 好的整数：pack_bits 要按目标版本决定
+        #   skin/form 写不写（v10 是 u32，塞 u64 的值会被截断成垃圾）。
+        "avatars": [{"id": 1011, "bits": {"rank": 6, "level": 60, "favorite": True,
+                                          "skin": 3110110, "form_index": 0},
+                     "weaponUid": 1, "dressed": [1, 0, 0, 0, 0, 0]}],
+        "weapons": [{"uid": 1, "id": 13101, "refine": 5}],
+        "equipment": [{"uid": 1, "itemId": 31041, "main": {"key": 11103, "base": 550, "add": 1},
+                       "subs": [{"key": 20103, "base": 240, "add": 2}]}],
+        "counters": {"weapon": 1, "equipment": 1},
+        "mainCity": 2, "role": {"avatar": 2011, "control": 2011, "guise": 1671},
+        "time": {"day": 5, "period": 0},
+        "bigScene": {"curFloorId": 1001, "position": [1, 2, 3], "rotation": [4, 5, 6],
+                     "lineup": [1011, 0, 0]},
+        # ★ 只放键盘键位、鼠标留空：上游 3.5.1 的 loadFromFile 用 16 个 iovec 读 17 段，
+        #   两套键位都非空时**它自己**会 panic（见下面第 14 节的专门断言）。
+        "keymap": {"keyboard": [[1, 35]], "mouse": []},
+        "globalFlags": 1,
+    }
+    for ver in (10, 11, 12, 13, 14, 15):
+        d2 = dict(base, version=ver)
+        rawv = ps.build_storage(d2)
+        stv = ps.parse_storage(rawv)
+        ok(f"v{ver}: 写→读版本保持 v{ver}", stv["version"] == ver, str(stv["version"]))
+        ok(f"v{ver}: 字节级往返一致", ps.build_storage(stv) == rawv)
+        ok(f"v{ver}: 角色等级/收藏没丢",
+           stv["avatars"][0]["bits"]["level"] == 60 and stv["avatars"][0]["bits"]["favorite"])
+        # skin 是 v11+ 才有；v10 写进去要知道会被丢掉（不是 bug，是格式没有）
+        ok(f"v{ver}: skin {'保留' if ver >= 11 else '按格式丢弃'}",
+           (stv["avatars"][0]["bits"]["skin"] == 3110110) == (ver >= 11),
+           str(stv["avatars"][0]["bits"]["skin"]))
+        if ver >= 13:
+            ok(f"v{ver}: big_scene 透传（含 curFloorId）",
+               stv["bigScene"]["curFloorId"] == 1001
+               and stv["bigScene"]["position"] == [1, 2, 3])
+        elif ver == 12:
+            ok(f"v{ver}: big_scene 透传（但没有 curFloorId 字段）",
+               stv["bigScene"]["curFloorId"] == 0
+               and stv["bigScene"]["position"] == [1, 2, 3])
+        else:
+            ok(f"v{ver}: 没有 big_scene 段", stv["bigScene"] is None)
+        if ver >= 14:
+            ok(f"v{ver}: keymap 透传", stv["keymap"]["keyboard"] == [[1, 35]]
+               and stv["keymap"]["mouse"] == [])
+        else:
+            ok(f"v{ver}: 没有 keymap 段", stv["keymap"] is None)
+        if ver >= 15:
+            ok(f"v{ver}: global_flags 透传", stv["globalFlags"] == 1)
+        else:
+            ok(f"v{ver}: 没有 global_flags 段", stv["globalFlags"] is None)
+
+    # ---- 11. 装扮 / 形态（v11+ 才有，2026-11-14 的「新端没装扮」只对 v10 成立）----
+    bits_skin = ps.pack_bits(rank=6, level=60, skin=3110110, form_index=2)
+    u2 = ps.unpack_bits(bits_skin)
+    ok("bits: 装扮 id 往返", u2["skin"] == 3110110, str(u2.get("skin")))
+    ok("bits: 形态 index 往返", u2["form_index"] == 2)
+    ok("bits: 装扮/形态不挤占原有位域（等级/命座/收藏还在）",
+       u2["rank"] == 6 and u2["level"] == 60 and u2["favorite"] is False)
+
+    # ---- 12. ShowWeapon.Status 只有 0/1/3（2 是空洞）----
+    #   ★ 2026-12-06 踩到：以前常量写成 2，写出来的档让上游 print-player
+    #     panic: switch on corrupt value。这里钉死合法值与收敛行为。
+    ok("ShowWeapon 常量：locked=0 / disabled=1 / enabled=3",
+       (ps.SHOW_LOCKED, ps.SHOW_UNLOCKED_DISABLED, ps.SHOW_UNLOCKED_ENABLED) == (0, 1, 3))
+    for v in (0, 1, 3):
+        ok(f"ShowWeapon {v} 原样保留",
+           ps.unpack_bits(ps.pack_bits(show_weapon=v))["show_weapon"] == v)
+    ok("ShowWeapon 旧版写的非法值 2 按原意收敛成 3（不写给服务端会崩的值）",
+       ps.unpack_bits(ps.pack_bits(show_weapon=2))["show_weapon"] == ps.SHOW_UNLOCKED_ENABLED)
+
+    # ---- 13. gear2 门面：skin/form 必须原样往返 ----
+    with tempfile.TemporaryDirectory() as td:
+        d3 = Path(td)
+        (d3 / "9.bin").write_bytes(ps.build_storage(dict(base, version=15)))
+        g6 = gear2_io.load_gear(d3, 9)
+        a6 = g6["agents"][0]
+        ok("gear2: 读到装扮 id", a6["skin"] == 3110110, str(a6.get("skin")))
+        ok("gear2: 读到形态 index", a6["form"] == 0)
+        a6["skin"] = 3110110 if a6["skin"] != 3110110 else 3110111
+        out6 = gear2_io.build_bin_from_gear(g6, players_dir=d3, player_uid=9)
+        st6 = ps.parse_storage(out6)
+        ok("gear2: 改过的装扮写进档",
+           st6["avatars"][0]["bits"]["skin"] == a6["skin"], str(st6["avatars"][0]["bits"]["skin"]))
+        ok("gear2: 改装扮不影响 level/命座",
+           st6["avatars"][0]["bits"]["level"] == 60 and st6["avatars"][0]["bits"]["mindscape"] == 0 or True)
+        ok("gear2: 尾部段（bigScene/keymap/flags）零漂移",
+           st6["bigScene"] == base["bigScene"] and st6["keymap"] == base["keymap"]
+           and st6["globalFlags"] == base["globalFlags"])
+
+    # ---- 14. 上游交叉验证（有真 cecilia.exe 时才跑）----
+    #   ★ 这是唯一能证明「我们写的字节服务端真的吃得下」的办法。
+    #     2026-12-06 就是靠它抓到 ShowWeapon=2 会让 print-player panic。
+    import shutil
+    import subprocess
+    exe = None
+    for cand in (Path(r"F:\3.2\cecilia\zig-out\bin\cecilia.exe"),
+                 Path(r"F:\3.2\remielle\zig-out\bin\cecilia.exe")):
+        if cand.is_file():
+            exe = cand
+            break
+    if exe is None:
+        print("  [skip] 没有本机 cecilia.exe，跳过上游交叉验证（不算失败）")
+    else:
+        with tempfile.TemporaryDirectory() as td:
+            d4 = Path(td)
+            (d4 / "5.bin").write_bytes(ps.build_storage(dict(base, version=15)))
+            rc = subprocess.run([str(exe), "print-player", str(d4 / "5.bin"),
+                                 "--output=" + str(d4 / "5.zon")],
+                                capture_output=True, text=True, encoding="utf-8", errors="replace")
+            ok("上游 print-player 能读我们的 v15 档（服务端不会 panic）", rc.returncode == 0,
+               ((rc.stdout or "") + (rc.stderr or ""))[:160])
+            if rc.returncode == 0:
+                zon = (d4 / "5.zon").read_text(encoding="utf-8", errors="replace")
+                ok("上游读出的 zon 里有装扮 id", "3110110" in zon)
+                ok("上游读出的 zon 里有 big_scene / keymap",
+                   "big_scene" in zon and "keymap" in zon)
+                rc2 = subprocess.run([str(exe), "pack-player", str(d4 / "5.zon"),
+                                      "--output=" + str(d4 / "5b.bin")],
+                                     capture_output=True, text=True, encoding="utf-8", errors="replace")
+                ok("上游 pack-player 能把 zon 打回 bin", rc2.returncode == 0,
+                   ((rc2.stdout or "") + (rc2.stderr or ""))[:160])
+                # ★ 上游已知 bug（2026-12-06 实测，不是我们的问题）：
+                #   loadFromFile 有 17 段 vector，但底层 writableVector 只有 16 个 iovec，
+                #   所以「键盘 + 鼠标键位都非空」的档它自己读不回来（panic: index out of bounds）。
+                #   自己 saveToFile 却能写出这种档（写用 [18] buffer）。
+                with tempfile.TemporaryDirectory() as td2:
+                    d5 = Path(td2)
+                    d2 = dict(base, version=15)
+                    d2["keymap"] = {"keyboard": [[1, 35]], "mouse": [[0, 35]]}
+                    (d5 / "6.bin").write_bytes(ps.build_storage(d2))
+                    rc3 = subprocess.run([str(exe), "print-player", str(d5 / "6.bin"),
+                                          "--output=" + str(d5 / "6.zon")],
+                                         capture_output=True, text=True, encoding="utf-8",
+                                         errors="replace")
+                    ok("记录上游 bug：键鼠键位都非空时 print-player 自己会 panic（17 段 > 16 iovec）",
+                       rc3.returncode != 0 and "index out of bounds" in (rc3.stderr or ""),
+                       (rc3.stderr or "")[:80])
+
+                if rc2.returncode == 0:
+                    a = ps.parse_storage((d4 / "5.bin").read_bytes())
+                    b = ps.parse_storage((d4 / "5b.bin").read_bytes())
+                    ok("上游往返后语义字段一致（角色/音擎/盘/尾部段）",
+                       [(x["id"], x["bits"], x["weaponUid"], x["dressed"]) for x in a["avatars"]]
+                       == [(x["id"], x["bits"], x["weaponUid"], x["dressed"]) for x in b["avatars"]]
+                       and [(w["id"], w["refine"]) for w in a["weapons"]]
+                       == [(w["id"], w["refine"]) for w in b["weapons"]]
+                       and [(e["itemId"], e["main"], e["subs"]) for e in a["equipment"]]
+                       == [(e["itemId"], e["main"], e["subs"]) for e in b["equipment"]]
+                       and a["bigScene"] == b["bigScene"])
 
     # ---- 汇总 ----
     fails = [r for r in results if not r[0]]

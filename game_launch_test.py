@@ -99,6 +99,53 @@ def main() -> int:
     ok("什么都不给 + 老安装 → 开（迁移）",
        app_mod.decide_launch_game({"game_root": r"F:\3.2"}) is True)
 
+    # ---------------- ①b 两条启动链（2026-12-06 用户说明） ----------------
+    #   kaysan.exe  → 注入 zzzanalpromax.dll（战斗日志）
+    #   go2k.bat / cecilia-bootstrap.exe → 注入 harp.dll（连 cecilia）
+    #   **两者不能同时用**，所以「自动挑哪个 loader」必须按端版本走。
+    with tempfile.TemporaryDirectory() as td:
+        g = Path(td)
+        (g / "ZenlessZoneZeroBeta.exe").write_bytes(b"MZ")
+        (g / "cecilia-bootstrap.exe").write_bytes(b"MZ")
+        (g / "kaysan.exe").write_bytes(b"MZ")
+        nm = g / "remielle"
+        (nm / "assets" / "TemplateTb").mkdir(parents=True)
+        (nm / "assets" / "TemplateTb" / "AvatarBaseTemplateTb.bin").write_bytes(b"\x00" * 8)
+        (nm / "defaults").mkdir(parents=True)
+        (nm / "defaults" / "cecilia.zon").write_text(".{}", encoding="utf-8")
+        (nm / "build.zig.zon").write_text('.{ .minimum_zig_version = "0.17.1", }', encoding="utf-8")
+
+        got, why = launch.find_client(g, {"cecilia": str(nm)})
+        ok("★ 新端：自动选 cecilia-bootstrap.exe（harp 链），不选 kaysan（战斗日志链）",
+           got is not None and got.name == "cecilia-bootstrap.exe", f"{got} / {why}")
+        ok("新端：所需 zig 从 build.zig.zon 读（0.17.1，不是写死的 0.17.0）",
+           launch.zig_version_for(nm) == "0.17.1", launch.zig_version_for(nm))
+
+        # 旧端目录：没有 TemplateTb，应该走 remielle.exe / kaysan
+        lg = Path(td) / "legacy"
+        (lg / "assets" / "filecfg").mkdir(parents=True)
+        (lg / "assets" / "filecfg" / "AvatarBaseTemplateTb.zon").write_text("", encoding="utf-8")
+        ok("旧端：所需 zig 仍是 0.16.0", launch.zig_version_for(lg) == "0.16.0",
+           launch.zig_version_for(lg))
+        # 旧端 loader 是 remielle.exe（这台机器上用户把它改名成 .legacy-350 了，
+        # 所以测试样本里自己造一个；真实环境里「没有 remielle.exe」会回落到 kaysan）
+        (g / "remielle.exe").write_bytes(b"MZ")
+        got2, why2 = launch.find_client(g, {})
+        ok("★ 旧端：自动选 remielle.exe（thaumiel 链）", got2 is not None
+           and got2.name == "remielle.exe", f"{got2} / {why2}")
+
+        # 没有 remielle.exe（用户把它改名 .legacy-350 防误用）→ 回落到 kaysan，并说明它不连私服
+        (g / "remielle.exe").unlink()
+        got2b, why2b = launch.find_client(g, {})
+        ok("旧端没有 remielle.exe 时回落 kaysan，且提示它不连私服",
+           got2b is not None and got2b.name == "kaysan.exe" and "不连私服" in why2b,
+           f"{got2b} / {why2b}")
+
+        # 显式 client_exe 仍然最高优先（用户可能就是想开战斗日志那条去录数据）
+        got3, why3 = launch.find_client(g, {"cecilia": str(nm), "client_exe": "kaysan.exe"})
+        ok("★ client_exe 显式指定时压过自动探测（要开战斗日志链时用）",
+           got3 is not None and got3.name == "kaysan.exe", f"{got3} / {why3}")
+
     # ---------------- ②③ 真 HTTP（沙箱） ----------------
     bak = CFG.read_bytes() if CFG.exists() else None
     tmp = Path(tempfile.mkdtemp(prefix="game_launch_"))

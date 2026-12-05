@@ -53,25 +53,33 @@ STRONG_MARKERS = (
     # ★ 2026-11-14 新端（xeon 重写版，单 exe）：模板是客户端原始 FlatBuffers，
     #   放在 assets/TemplateTb/*.bin，没有 filecfg。见 docs/devlog/2026-11-14.md
     ("assets", "TemplateTb", "AvatarBaseTemplateTb.bin"),
+    # 2026-11-29 上游把项目改名 cecilia：defaults/remielle.zon -> defaults/cecilia.zon
+    ("defaults", "cecilia.zon"),
     ("defaults", "remielle.zon"),
 )
 WEAK_MARKERS = (
     ("Persistent", "LocalStorage"),
     # 新端的存档根（<启动目录>/remielle-storage/players/<uid>.bin）；
     # 本身也可能是「只有存档没有源码」的目录，所以算弱特征。
+    ("cecilia-storage", "players"),
     ("remielle-storage", "players"),
 )
 # 兼容旧代码引用
 MARKERS = STRONG_MARKERS + WEAK_MARKERS
 
 # 游戏根（客户端所在层）的特征文件
-GAME_MARKERS = ("remielle.exe", "ZenlessZoneZeroBeta.exe", "version_info")
+# ★ 2026-12-06：新端客户端补丁改名 harp，loader 是 cecilia-bootstrap.exe；
+#   旧的 remielle.exe 已被用户改名成 remielle.exe.legacy-350（防误用）。
+GAME_MARKERS = ("cecilia-bootstrap.exe", "remielle.exe", "harp.dll",
+                "ZenlessZoneZeroBeta.exe", "version_info")
 
 # remielle 可能要往下找的子目录名（游戏根下常见写法）
-REMIELLE_SUBDIRS = ("remielle", "remielle-src", "remielle_master", "Remielle")
+# 2026-11-29 上游改名 cecilia；两代可能同时装着（旧端当备份），都要认
+REMIELLE_SUBDIRS = ("cecilia", "remielle", "cecilia-src", "remielle-src",
+                    "remielle_master", "Remielle")
 
 # 扫盘时优先看的目录名（小写匹配，含子串即算候选）
-HINT_WORDS = ("remielle", "zzz", "zenless", "绝区零", "3.", "game", "mihoyo",
+HINT_WORDS = ("cecilia", "remielle", "zzz", "zenless", "绝区零", "3.", "game", "mihoyo",
               "hoyoverse", "zzz_upgrade", "私服", "客户端")
 
 # 整棵跳过的大目录（进去只会浪费时间，remielle 不可能在里面）
@@ -175,8 +183,14 @@ def rmctl_in(p: Path) -> Path:
 EDITION_LEGACY = "legacy"
 EDITION_NEW = "remielle2"
 
+# ★ 2026-11-29 上游把 remielle 改名成 cecilia：storage 根 / 源码目录两个名字都要认
+NEW_STORAGE_DIR_NAMES = ("cecilia-storage", "remielle-storage")
+NEW_SOURCE_DIR_NAMES = ("cecilia", "remielle")
+
 NEW_EDITION_MARKERS = (
     ("assets", "TemplateTb", "AvatarBaseTemplateTb.bin"),
+    # 2026-11-29 改名后是 cecilia.zon；老的新端装还是 remielle.zon，两个都认
+    ("defaults", "cecilia.zon"),
     ("defaults", "remielle.zon"),
 )
 
@@ -192,6 +206,37 @@ def edition_of(p: Path) -> str:
     return EDITION_LEGACY
 
 
+def edition_of_save_dir(p) -> str:
+    """存档目录自己说明它是哪一代（新端 players 目录 / 旧端 LocalStorage）。
+
+    ★ 为什么要它：两代可以同时装在同一个游戏根里（旧端源码留着查旧档，cecilia 在跑）。
+      只看 config 的 remielle 会把「存档已经指向 cecilia-storage」的情况判成 legacy，
+      然后按 protobuf 去读 v15 → 必然报 USD_<uid>.bin 不存在。
+    """
+    try:
+        p = Path(p)
+    except (TypeError, ValueError):
+        return ""
+    try:
+        if not p.is_dir():
+            return ""
+    except OSError:
+        return ""
+    low = p.name.lower()
+    if low == "players":
+        return EDITION_NEW
+    if low == "localstorage":
+        return EDITION_LEGACY
+    try:
+        if any(p.glob("USD_*.bin")):
+            return EDITION_LEGACY
+        if any(x.is_file() and x.suffix == ".bin" and x.stem.isdigit() for x in p.iterdir()):
+            return EDITION_NEW
+    except OSError:
+        pass
+    return ""
+
+
 def save_dir_in(p: Path, edition: str | None = None) -> Path:
     """存档目录。
 
@@ -203,12 +248,21 @@ def save_dir_in(p: Path, edition: str | None = None) -> Path:
     """
     ed = edition or edition_of(p)
     if ed == EDITION_NEW:
-        return p / "remielle-storage" / "players"
+        # 2026-11-29 改名后默认根是 cecilia-storage；老装还在用 remielle-storage。
+        # 已存在的目录优先（除非两边都在，那就用新的）。
+        for name in NEW_STORAGE_DIR_NAMES:
+            if (p / name).is_dir():
+                return p / name / "players"
+        return p / NEW_STORAGE_DIR_NAMES[0] / "players"
     return p / "Persistent" / "LocalStorage"
 
 
 def find_new_storage(*bases: Path) -> Path | None:
-    """在若干候选目录里找新端的 players 目录（remielle-storage/players）。"""
+    """在若干候选目录里找新端的 players 目录。
+
+    ★ 2026-11-29 上游改名 cecilia，storage 根从 `remielle-storage` 变成
+      `cecilia-storage`；两种都认（老装还在用旧名）。
+    """
     for base in bases:
         if not base:
             continue
@@ -216,13 +270,15 @@ def find_new_storage(*bases: Path) -> Path | None:
             base = Path(base)
         except (TypeError, ValueError):
             continue
-        for root in (base / "remielle-storage", base / "remielle" / "remielle-storage"):
-            players = root / "players"
-            try:
-                if players.is_dir():
-                    return players
-            except OSError:
-                continue
+        for name in NEW_STORAGE_DIR_NAMES:
+            for src in ("", *NEW_SOURCE_DIR_NAMES):
+                root = (base / src / name) if src else (base / name)
+                players = root / "players"
+                try:
+                    if players.is_dir():
+                        return players
+                except OSError:
+                    continue
     return None
 
 
@@ -387,8 +443,8 @@ def _describe(remielle: Path | None, game: Path | None) -> dict:
         out["saveDir"] = str(sdir)
         # 这是**说明**不是问题（问题是「你得去修什么」），放 notes 里免得前端标红
         out.setdefault("notes", []).append(
-            "识别为新端（xeon 重写版）：没有 rmctl，危局期数只能改 defaults/remielle.zon 后重编译；"
-            "存档在 remielle-storage/players/<uid>.bin")
+            "识别为新端（xeon 重写版，现名 cecilia）：没有 rmctl，危局期数只能改 "
+            "defaults/cecilia.zon 后重编译；存档在 cecilia-storage/players/<uid>.bin")
     else:
         sdir = save_dir_in(remielle, ed)
         # 存档目录允许「还没生成」：内容是 remielle 推导出来的，写盘时会建
@@ -439,7 +495,7 @@ def locate_from(raw: str) -> dict:
             got["candidates"] = [c for c in _scan_under(game, depth=2) if c["remielle"]]
             res.update(got)
             return res
-        # 新端存档：<...>/remielle-storage/players/<uid>.bin
+        # 新端存档：<...>/cecilia-storage|remielle-storage/players/<uid>.bin
         if p.suffix.lower() == ".bin" and p.stem.isdigit() and p.parent.name.lower() == "players":
             players = p.parent
             root = players.parent                    # remielle-storage
@@ -486,7 +542,7 @@ def locate_from(raw: str) -> dict:
         return res
     try:
         is_new_players = low_name == "players" or (
-            low_name == "remielle-storage"
+            low_name in NEW_STORAGE_DIR_NAMES
             and (p / "players").is_dir())
     except OSError:
         is_new_players = False
@@ -871,6 +927,7 @@ def resolve_paths(cfg: dict) -> dict:
         "game_root": "",
         "client": "",
         "edition": "",
+        "cecilia": "",
         "detected": False,
         "reason": "",
         "problems": [],
@@ -932,14 +989,45 @@ def resolve_paths(cfg: dict) -> dict:
             out["rmctl"] = str(cand)
 
     # ---- 端版本 + 存档目录 ----
-    # 新端（remielle2）和旧端（legacy）的存档路径完全不同，先判版本再推路径。
+    # ★★ 2026-12-06：新端改名 cecilia 之后，**两代可以同时装在同一个游戏根里**
+    #   （旧端源码留着当备份/查旧档，cecilia 才是实际在跑的那个）。这时光看
+    #   config 的 remielle 会判成 legacy，而 save_dir 已经指向 cecilia-storage/players
+    #   → 工具按 protobuf 去读 v15，必然报「USD_<uid>.bin 不存在」。
+    #   所以：**先用 save_dir 自己的特征定版**，再让 remielle 跟着端版本走。
+    env_cecilia = os.environ.get("CECILIA") or cfg.get("cecilia") or ""
+    cecilia_root: Path | None = None
+    if env_cecilia:
+        cand = Path(env_cecilia)
+        if cand.is_dir() and edition_of(cand) == EDITION_NEW:
+            cecilia_root = cand
+            out["cecilia"] = str(cand)
+
+    save_edition = edition_of_save_dir(env_save) if env_save else ""
+
     edition = ""
     if out["remielle"]:
         edition = edition_of(Path(out["remielle"]))
     elif out["game_root"]:
         edition = edition_of(Path(out["game_root"]))
+    # save_dir 说的是新端，但 remielle 指向旧端 → 以 save_dir 为准，并切到 cecilia 根
+    if save_edition == EDITION_NEW and edition != EDITION_NEW:
+        if cecilia_root is not None:
+            out["remielle"] = str(cecilia_root)
+            out["rmctl"] = ""
+            rem = cecilia_root
+            edition = EDITION_NEW
+            out["problems"].append(
+                f"config 的 remielle（{cfg.get('remielle') or '?'}）是旧端，"
+                f"但存档目录是 cecilia-storage → 已按新端（{cecilia_root}）处理")
+        else:
+            edition = EDITION_NEW
+            out["problems"].append(
+                "存档目录是 cecilia-storage（新端），但找不到新端源码目录；"
+                "请到「路径」里把 remielle 指到 cecilia 的目录")
+    # 反过来：remielle 已是新端，但 config 里另外给了 cecilia 根 —— 无冲突，不动
     out["edition"] = edition
 
+    # 新端（remielle2）和旧端（legacy）的存档路径完全不同，先判版本再推路径。
     if env_save and Path(env_save).is_dir():
         out["save_dir"] = env_save
     elif edition == EDITION_NEW:
@@ -950,9 +1038,9 @@ def resolve_paths(cfg: dict) -> dict:
             out["save_dir"] = str(found)
         else:
             base = Path(out["game_root"] or out["remielle"])
-            out["save_dir"] = str(base / "remielle-storage" / "players")
+            out["save_dir"] = str(base / NEW_STORAGE_DIR_NAMES[0] / "players")
             out["problems"].append(
-                "还没找到新端存档目录（remielle-storage/players）；"
+                "还没找到新端存档目录（cecilia-storage/players）；"
                 "第一次启动服务端后它才会生成")
     elif out["remielle"]:
         out["save_dir"] = str(save_dir_in(Path(out["remielle"]), edition or EDITION_LEGACY))

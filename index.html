@@ -810,7 +810,31 @@ function updateLocalSaveEcho(savedAt) {
     : "浏览器草稿（刷新不丢，不是游戏存档）：空";
 }
 // 首次启动默认档（项目内的 USD_666 种子）：解析不写盘，仅载入编辑器
+//
+// ★★ 2026-12-06 用户报的 bug：「默认档解析失败：这是旧端存档…但当前工具处在新端模式」。
+//   根因：仓库里的 `default_save.bin` 是**旧端 protobuf 档**（2026-09-15 从 USD_666 复制来的），
+//   而新端（cecilia，v10..v15）读的是另一种二进制 —— 种子档跟端版本不配套。
+//   旧端存档**不能**转成新端（字段对不上，见 AGENTS.md），所以这里不再拿它硬喂：
+//     ① 新端 + 种子是旧端档 → **根本不发送**，直接说清「新端没有种子档」并给下一步怎么做；
+//        （别把后端必然拒绝的东西发过去，用户只会在日志里看到一条吓人的红字）
+//     ② 旧端 → 照原样载入种子（老行为不变）。
+//   新端第一次登录时服务端自己会 initDefaults 造满档，所以正常路径是「进游戏 → 退 → 读档」。
 async function loadDefaultSeed() {
+  // ★ 端版本必须问后端（/api/health 的 saveFormat 是权威）：走到这儿说明磁盘存档和草稿都没读到，
+  //   `G.saveFormat` 此时还是默认值 "legacy"（只有 applyGear 才会改它），拿它判端版本**永远判成旧端**。
+  let fmt = "";
+  try {
+    const h = await api("/api/health");
+    fmt = String(h.saveFormat || "");
+  } catch (e) { /* 后端不通就按老路子试一次，让下面的错误自己说话 */ }
+  if (fmt === "remielle2") {
+    log("新端（cecilia）没有配套的种子档：仓库里的 default_save.bin 是旧端 protobuf 档，"
+        + "旧端存档不能转成新端（字段对不上），这次不载入它。", "warn");
+    log("想看配装数据：① 开一次游戏（服务端会自己造 <uid>.bin）→ 退到标题；"
+        + "② 刷新本页，工具会自动读 cecilia-storage/players/<uid>.bin；"
+        + "③ 或者用「导入 bin」直接选一份新端存档。", "warn");
+    return;
+  }
   log("载入默认档 default_save.bin …");
   try {
     const res = await fetch("default_save.bin?_=" + Date.now());
@@ -917,8 +941,16 @@ async function deployToLocalInner() {
   //   为什么这样反而更快：以前是「PowerShell 查 15810 端口（1.3 s）→ 在线才踢 → 等落定」。
   //   现在直接踢 —— rmctl 的 no_entry 是秒回的，不在线时一步到位、还省掉等待；
   //   真在线时才需要 `waitDiskSettled`（那本来就必须等，不等就是白写）。
+  // ★ 2026-12-06：新端（cecilia）没有 ctl 协议 → 后端直接回 noCtl（不是踢成功）。
+  //   别把它当成「确认没人在线」：在线时新端每个请求都整档重写，写进去会被下一份存档盖掉。
   const kick = await api("/api/remielle/kick", { uid });
-  if (!kick || !kick.ok) {
+  if (kick && kick.noCtl) {
+    const go = confirm("当前连的是新端（cecilia）：它没有 ctl/rmctl，工具踢不了在线角色。\n\n"
+      + "请先让角色退回标题（或退出客户端）再部署 —— 在线时写进去的档，"
+      + "会被服务端下一次存档覆盖。\n\n确认角色已经不在线、现在就写盘吗？");
+    if (!go) { log("部署已取消（先在游戏里退回标题再点一次）", "err"); return; }
+    log("新端没有 ctl：按你说的「角色已退出」直接写盘", "warn");
+  } else if (!kick || !kick.ok) {
     log("部署已中止：无法确认服务端会话状态（" + ((kick && (kick.error || kick.detail)) || "?") + "）", "err");
     return;
   }
@@ -2280,14 +2312,6 @@ function renderEditor() {
       </div>
     </section>
 
-    ${isNewSave() ? `
-    <div class="sec" aria-labelledby="dress-title">
-      <div class="sec-head"><h3 id="dress-title">装扮（皮肤）</h3></div>
-      <div class="hint" style="color:var(--warn);line-height:1.7">
-        当前连的是<b>新端</b>（remielle2）：它的存档结构里<b>没有 skin 字段</b>（只有 bits / id / weapon_uid / dressed），
-        所以这里没有可改的东西。要改装扮请连旧端（remielle-legacy）。
-      </div>
-    </div>` : `
     <div class="sec" aria-labelledby="dress-title">
       <div class="sec-head">
         <h3 id="dress-title">装扮（皮肤）</h3>
@@ -2307,7 +2331,6 @@ function renderEditor() {
         注意：「原始装扮」就是角色默认那套，穿它等于没换。多套角色点「一键全部解锁」会换到另一套；只有一套的角色换了肉眼也没区别。名字游戏里有，这里不重复。
       </div>
     </div>
-    `}
 
 
     <div class="sec">
@@ -2971,7 +2994,8 @@ function renderEditor() {
     }
   }
   fillSkinSel();
-  // ★ 新端（remielle2）没有 skin 字段，装扮区整块换成说明 → 这两个控件不存在
+  // ★ 2026-12-06：新端 v11+ 的 bits 里有 dressed_skin_id，装扮区两代都能用。
+  //   （旧注释写「新端没有 skin 字段」是 v10 时代的结论，已经过期。）
   if ($("eSkin")) $("eSkin").onchange = () => {
     a.skin = Number($("eSkin").value) || 0;
     setDirty(true, { agentId: a.id, label: "换皮肤" });
@@ -5254,7 +5278,15 @@ async function openHadalModal() {
         查不到就渲染空白。这一点改服务端源码也解决不了（2026-11-13 实测过两轮）。</span>
       </div>
       <div class="hint" style="margin-top:6px">
-        ${info.rmctlOk === false ? `
+        ${info.ctlSupported === false ? `
+        <div style="color:var(--warn);line-height:1.7;margin-bottom:6px">
+          ⚠ <b>当前连的是新端（cecilia）：这一页只能看，不能改。</b><br>
+          新端<b>没有 ctl/rmctl</b>（外侧改不了内存），也<b>没有 CALENDAR.bin</b> ——
+          入口 → 期数是编译期常量 + <code>defaults/cecilia.zon</code> 的 <code>.hadal.zones</code>。<br>
+          要换期数：改 <code>defaults/cecilia.zon</code> 里对应入口的 <code>.id</code>，再<b>重启服务端</b>。<br>
+          <span style="color:var(--muted)">下面列出的期数都是**本机资源表里真实存在的**——
+          可以先在这儿查到 id，再抄进 .zon（纯只读，不碰游戏数据）。</span>
+        </div>` : (info.rmctlOk === false ? `
         <div style="color:var(--err);line-height:1.7;margin-bottom:6px">
           ⚠ <b>没找到 rmctl.exe</b> —— 这个功能要靠它，改不了期数。<br>
           <span style="color:var(--muted)">通常是 remielle 还没编译（或编译失败）。
@@ -5263,12 +5295,14 @@ async function openHadalModal() {
             <button class="ghost" id="hdBuild" style="width:auto">编译 remielle（zig build）</button>
           </div>
           <div class="gen-pv" id="hdBuildOut" style="display:none"></div>
-        </div>` : ""}
+        </div>` : "")}
         <span class="${info.serverRunning ? "hd-ok" : "hd-err"}">
           服务端：${info.serverRunning ? "在跑（可以改）" : "没在跑 —— rmctl 会连不上 15810/udp，先启动服务端"}
         </span>
-        · 日历文件：${info.calendarExists ? "已有 CALENDAR.bin" : "还没有（首次改会创建）"}
-        · save_version ${info.version}
+        · 日历文件：${info.calendarSupported === false
+           ? "新端不用 CALENDAR.bin（改 defaults/cecilia.zon）"
+           : (info.calendarExists ? "已有 CALENDAR.bin" : "还没有（首次改会创建）")}
+        · save_version ${info.calendarSupported === false ? "—（新端不适用）" : info.version}
       </div>
       ${rowsHtml}
       <div class="gen-pv" id="hdPreview"></div>
@@ -5389,7 +5423,11 @@ async function openHadalModal() {
       txt = "还没选任何要改的入口 —— 在要改的那一行选一个目标期数、输个短号，或直接手填 zone_id；没填的不会动。";
     }
     $("hdPreview").textContent = txt;
-    $("hdGo").disabled = !info.serverRunning || changed.length === 0 || bad.length > 0 || badShort.length > 0;
+    // ★ 2026-12-06：新端没有 ctl/rmctl，也没有 CALENDAR.bin —— 连「改」都不该给点。
+    //   （后端 /api/hadal/set 在新端也会直接拒绝写 CALENDAR，别让用户白点一次再看到报错）
+    $("hdGo").disabled = (info.ctlSupported === false)
+      || !info.serverRunning || changed.length === 0 || bad.length > 0 || badShort.length > 0;
+    if (info.ctlSupported === false) $("hdGo").textContent = "新端不能改（改 defaults/cecilia.zon）";
   };
   mask.querySelectorAll("select,.hd-manual,.hd-short").forEach((el) => {
     el.onchange = preview;
