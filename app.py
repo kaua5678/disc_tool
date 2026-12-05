@@ -477,6 +477,11 @@ def prepare_app_profile(profile_dir: Path) -> None:
                 # 明确关掉「继续上次浏览」；Edge 有些版本会读 session.restore_on_startup
                 sess = data.setdefault("session", {})
                 if isinstance(sess, dict):
+                    # ★ 这一项的"要不要写盘"也算进 changed —— 以前只看 exit_type/exited_cleanly，
+                    #   两者本来就正常时**整个文件不写**，restore_on_startup 永远落不下去
+                    #   （2026-12-05 app_profile_test 抓到的真 bug）。
+                    if sess.get("restore_on_startup") != 5 or "startup_urls" in sess:
+                        changed = True
                     sess["restore_on_startup"] = 5      # 5 = 打开新标签页（不恢复）
                     sess.pop("startup_urls", None)
                 if changed:

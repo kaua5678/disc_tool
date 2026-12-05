@@ -371,6 +371,9 @@ button:active:not(:disabled){transform:translateY(1px)}
 .hd-sel select{min-width:0}
 .hd-manual{min-width:0;font-family:var(--mono,monospace);font-size:12px}
 .hd-manual:placeholder-shown{border-color:var(--line);opacity:.85}
+/* 绝境短号输入（输 54 = 6905421，自动补齐） */
+.hd-short{min-width:0;font-family:var(--mono,monospace);font-size:12px}
+.hd-short:placeholder-shown{border-color:var(--line);opacity:.85}
 @media(max-width:600px){.hd-sel{grid-template-columns:minmax(0,1fr)}}
 .hd-ok{color:var(--ok)}
 .hd-err{color:var(--err)}
@@ -5076,11 +5079,18 @@ async function openHadalModal() {
   //   木桩的内部名 `free_training` 两个前缀都不匹配 → 被扔到最后的「其它」，
   //   还裸着显示 free_training，用户完全对不上游戏界面。
   //   游戏顺序：普通 ×3 → 木桩 → 绝境 ×4，然后才是式舆/周期那组。
+  // ★★ 2026-12-05 用户朋友的要求（原话）：
+  //   「你应该弄一个输入数字转绝境，现在还要6905421多麻烦。反正绝境就一个入口，
+  //     就留一行，然后列表写数字和选项。你弄三个绝境入口没啥用，
+  //     然后第一个要输入完整数字还容易不检验出错」
+  //   → 绝境**合并成一行**，输入**短号**（52/54…）自动补齐成完整 zone_id。
+  //   短号 = zone_id 第 4、5 位（跳过 690 前缀），后端 hadal.zone_short 是唯一实现。
   const GROUP_ORDER = ["危局 · 普通", "木桩（死路屠夫）", "危局 · 绝境", "式舆 / 周期", "其它"];
+  const isAdversity = (name) => /^boss_challenge_adversity_\d+$/.test(name);
   const groupOf = (name) => {
     if (name === "free_training") return "木桩（死路屠夫）";
     if (/^boss_challenge_trial_\d+$/.test(name)) return "危局 · 普通";
-    if (/^boss_challenge_adversity_\d+$/.test(name)) return "危局 · 绝境";
+    if (isAdversity(name)) return "危局 · 绝境";
     if (/^boss_challenge_/.test(name)) return "危局 · 普通";
     if (/^hadal_zone_/.test(name)) return "式舆 / 周期";
     return "其它";
@@ -5100,10 +5110,6 @@ async function openHadalModal() {
     boss_challenge_trial_1: "危局普通 1",
     boss_challenge_trial_2: "危局普通 2",
     boss_challenge_trial_3: "危局普通 3",
-    boss_challenge_adversity_1: "危局绝境 1",
-    boss_challenge_adversity_2: "危局绝境 2",
-    boss_challenge_adversity_3: "危局绝境 3",
-    boss_challenge_adversity_4: "危局绝境 4",
     hadal_zone_scheduled_1: "式舆周期 1",
     hadal_zone_scheduled_2: "式舆周期 2",
     hadal_zone_scheduled_3: "式舆周期 3",
@@ -5114,62 +5120,94 @@ async function openHadalModal() {
   const entryLabel = (name) =>
     ENTRY_CN[name] || name.replace(/^boss_challenge_/, "").replace(/^hadal_zone_/, "式舆 ");
 
-  // ★ 关键：ctl/rmctl 没有查询命令，读不到服务端内存里"现在生效"的期数。
-  //   下拉默认**不选中任何项**（空选项 = 不动这一行），避免把磁盘记录冒充成现状。
-  //   「磁盘记录」只作为参考显示，并明确标注它不等于当前生效值。
-  // 只在**本入口**的可选项里找名字：同一个 zone_id 在 ZoneInfoTemplateTb 里可能出现
-  // 在多个 entrance 块下，全局查会串到别的入口去（曾经把 690522 显示成"未知"）。
+  // 共用：期数怎么描述（关数，不是表里的行数）
+  const stageTxt = (o) => {
+    const st = o.stages || o.layers;
+    const base = st === o.layers ? `${st} 关` : `${st} 关（表里 ${o.layers} 条）`;
+    return o.style === "new" ? `${base} · 新式舆` : o.style === "old" ? `${base} · 老式舆` : base;
+  };
+  const nmOf = (o) => (o && (o.names || []).join("/")) || "";
+
+  // 只在**本入口**的可选项里找名字：同一个 zone_id 在 ZoneInfoTemplateTb 里可能出现在
+  // 多个 entrance 块下，全局查会串到别的入口去（曾经把 690522 显示成"未知"）。
   const fx = (e, id) => {
     for (const o of (e.options || [])) if (o.id === id) return o;
     return null;
   };
 
-  const rowsHtml = groupKeys.map((g) => `
-    <h4 style="margin-top:10px">${g}</h4>
-    ${groups[g].map(e => {
-      const opts = e.options || [];
-      const dOpt = fx(e, e.disk);
-      // ★ 期数要按「关数」说，不能按表里的行数说（2026-11-13 用户指出）：
-      //   老式舆是 7 关，新式舆是 5 关 —— 新式舆第 5 关下面挂了 3 个冲击子场，
-      //   所以 ZoneInfoTemplateTb 里是 8 行。以前直接显示 `o.layers` 会写成「8 层」，
-      //   看着像「8 关的期数」。有 stages 就按关数显示，行数只在多出来时括号备注。
-      const stageTxt = (o) => {
-        const st = o.stages || o.layers;
-        const base = st === o.layers ? `${st} 关` : `${st} 关（表里 ${o.layers} 条）`;
-        // 老式舆 7 间 / 新式舆 5 间（2.0 改版）——用户按这个认期数，标出来省得一个个数。
-        return o.style === "new" ? `${base} · 新式舆` : o.style === "old" ? `${base} · 老式舆` : base;
-      };
-      const nmOf = (o) => (o && (o.names || []).join("/")) || "";
-      const diskTxt = e.fromDisk
-        ? (dOpt
-            ? `磁盘记录 ${e.disk}${nmOf(dOpt) ? " · " + nmOf(dOpt) : ""}（${stageTxt(dOpt)}）`
-            : `磁盘记录 ${e.disk} · 该入口下无此期数`)
-        : `磁盘没记录（默认 ${e.default}）`;
-      // ★ 只有 6206xx（6 位）是真期数；700001~700071 那 71 个是资源表里的无名占位（各 1 条），
-      //   以前混在同一个下拉里，入口 1 变成 111 项、没法找。分两个 optgroup，保留但不挡路。
-      const optHtml = (o) => {
-        const nm = (o.names || []).join("/") || "";
-        return `<option value="${o.id}">${o.id}${nm ? " · " + nm : ""} · ${stageTxt(o)}${o.id === e.default ? "（默认）" : ""}</option>`;
-      };
-      const realOpts = opts.filter(o => o.id < 700000);
-      const fillerOpts = opts.filter(o => o.id >= 700000);
-      let sel = `<option value="">— 不改（现在是什么不知道）—</option>`;
-      if (realOpts.length) sel += `<optgroup label="期数（${realOpts.length}）">${realOpts.map(optHtml).join("")}</optgroup>`;
-      if (fillerOpts.length) sel += `<optgroup label="其它 · 无名占位（${fillerOpts.length}）">${fillerOpts.map(optHtml).join("")}</optgroup>`;
-      if (!opts.length) sel = `<option value="">此入口无可选项</option>`;
-      return `<div class="hd-row" data-index="${e.index}" data-default="${e.default}">
-        <div>
-          <div class="hd-name" title="${esc(e.name)}">${esc(entryLabel(e.name))}</div>
-          <div class="hd-cur">${diskTxt}</div>
-        </div>
-        <div class="hd-sel">
-          <select class="hd-suit" aria-label="${esc(entryLabel(e.name))} · 目标期数">${sel}</select>
-          <input class="hd-manual" type="number" inputmode="numeric" placeholder="手填 zone_id"
-                 aria-label="${esc(entryLabel(e.name))} · 手填 zone_id" title="资源表里还没有的期数可以在这里直接填 zone_id（6/7 位数字）。填了就优先用它。">
-        </div>
-      </div>`;
-    }).join("")}
-  `).join("");
+  // --- 普通行（危局普通 / 木桩 / 式舆）：一个入口一行，下拉 + 手填 zone_id ---
+  const normalRow = (e) => {
+    const opts = e.options || [];
+    const dOpt = fx(e, e.disk);
+    const diskTxt = e.fromDisk
+      ? (dOpt
+          ? `磁盘记录 ${e.disk}${nmOf(dOpt) ? " · " + nmOf(dOpt) : ""}（${stageTxt(dOpt)}）`
+          : `磁盘记录 ${e.disk} · 该入口下无此期数`)
+      : `磁盘没记录（默认 ${e.default}）`;
+    // ★ 只有 6206xx（6 位）是真期数；700001~700071 那 71 个是资源表里的无名占位（各 1 条），
+    //   以前混在同一个下拉里，入口 1 变成 111 项、没法找。分两个 optgroup，保留但不挡路。
+    const optHtml = (o) => {
+      const nm = (o.names || []).join("/") || "";
+      return `<option value="${o.id}">${o.id}${nm ? " · " + nm : ""} · ${stageTxt(o)}${o.id === e.default ? "（默认）" : ""}</option>`;
+    };
+    const realOpts = opts.filter(o => o.id < 700000);
+    const fillerOpts = opts.filter(o => o.id >= 700000);
+    let sel = `<option value="">— 不改（现在是什么不知道）—</option>`;
+    if (realOpts.length) sel += `<optgroup label="期数（${realOpts.length}）">${realOpts.map(optHtml).join("")}</optgroup>`;
+    if (fillerOpts.length) sel += `<optgroup label="其它 · 无名占位（${fillerOpts.length}）">${fillerOpts.map(optHtml).join("")}</optgroup>`;
+    if (!opts.length) sel = `<option value="">此入口无可选项</option>`;
+    return `<div class="hd-row" data-index="${e.index}" data-default="${e.default}">
+      <div>
+        <div class="hd-name" title="${esc(e.name)}">${esc(entryLabel(e.name))}</div>
+        <div class="hd-cur">${diskTxt}</div>
+      </div>
+      <div class="hd-sel">
+        <select class="hd-suit" aria-label="${esc(entryLabel(e.name))} · 目标期数">${sel}</select>
+        <input class="hd-manual" type="number" inputmode="numeric" placeholder="手填 zone_id"
+               aria-label="${esc(entryLabel(e.name))} · 手填 zone_id" title="资源表里还没有的期数可以在这里直接填 zone_id（6/7 位数字）。填了就优先用它。">
+      </div>
+    </div>`;
+  };
+
+  // --- 绝境：**4 个入口合并成一行**，短号优先 ---
+  const advEntries = (groups["危局 · 绝境"] || []);
+  // ★ 候选表**只从后端拿**（`/api/hadal/info` 的 `adversity`）—— 短号规则
+  //   （zone_id 第 4、5 位）在 `hadal.zone_short()` 里只实现一次，前端别自己再算一遍，
+  //   否则两边哪天不一致，界面显示 54 而后端解析成 55，谁也查不出来。
+  const advOpts = (info.adversity || []).slice();
+  const advByShort = new Map(advOpts.filter(o => o.short).map(o => [o.short, o]));
+  const advRow = () => {
+    if (!advOpts.length) return "";
+    // 磁盘记录：4 个入口各记各的，挑第一个非 0 的显出来
+    const diskBits = advEntries
+      .filter(e => e.fromDisk && e.disk)
+      .map(e => {
+        const o = advOpts.find(x => x.id === e.disk);
+        return o && o.short ? `${o.short}（${e.disk}）` : `${e.disk}`;
+      });
+    const diskTxt = diskBits.length ? `磁盘记录 ${diskBits.join(" / ")}` : `磁盘没记录`;
+    const optHtml = (o) =>
+      `<option value="${o.id}">${o.short ? o.short + " · " : ""}${o.id}${nmOf(o) ? " · " + nmOf(o) : ""}</option>`;
+    const sel = `<option value="">— 不改（现在是什么不知道）—</option>` + advOpts.map(optHtml).join("");
+    return `<div class="hd-row hd-adv" data-adv="1">
+      <div>
+        <div class="hd-name" title="boss_challenge_adversity_1..4（4 个入口合并成一行）">危局 · 绝境</div>
+        <div class="hd-cur">${diskTxt}</div>
+      </div>
+      <div class="hd-sel">
+        <select class="hd-suit" aria-label="危局绝境 · 目标期数">${sel}</select>
+        <input class="hd-short" type="number" inputmode="numeric" placeholder="输短号 如 54"
+               aria-label="危局绝境 · 短号" title="输短号（42~56）就能自动补齐成完整 zone_id；输 7 位完整 id 也认。填了就优先用它。">
+      </div>
+    </div>`;
+  };
+
+  const rowsHtml = groupKeys.map((g) => {
+    if (g === "危局 · 绝境") {
+      return `<h4 style="margin-top:10px">${g}</h4>${advRow()}`;
+    }
+    return `<h4 style="margin-top:10px">${g}</h4>` + groups[g].map(normalRow).join("");
+  }).join("");
 
   const mask = document.createElement("div");
   mask.className = "modal-mask";
@@ -5182,6 +5220,13 @@ async function openHadalModal() {
         服务端内存里的当前值从外部读不到。下表左边的「磁盘记录」只是 <code>CALENDAR.bin</code> 里存的值——
         服务端在跑时它<b>可能落后于内存</b>，<b>不代表你现在玩的那一期</b>。
         所以你只需要：<b>把要改的那一行选成目标期数</b>，没选的行走 "不改"。
+      </div>
+      <div class="hint" style="line-height:1.6;margin-top:4px">
+        <b>绝境只占一行</b>：游戏里「绝境」就是一处，服务端底下的 4 个入口是历史槽位，
+        合起来给你 <b>15 个候选</b>。左边下拉写「短号 · 完整 id」，右边可以直接<b>输短号</b>
+        （<code>54</code> = <code>6905421</code>，会自动补齐）—— 不用记 7 位数字。
+        短号就是 <code>zone_id</code> 的第 4、5 位：<code>6905<b>4</b><b>2</b>1 → 54</code>、
+        <code>6905<b>2</b><b>2</b> → 52</code>。同一期的普通/绝境共用短号，绝境用的是尾号 2 那个。
       </div>
       <div class="hint" style="line-height:1.6;margin-top:4px">
         相当于 <code>zig build ctl -- mod-hadal-entrance &lt;入口&gt; &lt;zone_id&gt;</code>。
@@ -5200,7 +5245,7 @@ async function openHadalModal() {
         <b>危局（boss_challenge）不一样</b>：它是累积的，历史期全在表里，所以能挑老版本。
       </div>
       <div class="hint" style="line-height:1.6;margin-top:4px">
-        <b>下拉里没有？直接在右边手填 zone_id</b>——资源表更新总比官服慢一步，这一栏就是给那段时间用的。
+        <b>下拉里没有？直接在右边手填 zone_id</b>（绝境那一行填短号就行）——资源表更新总比官服慢一步，这一栏就是给那段时间用的。
         你自己查到的期数（比如官服 62061 对应 CNBeta 的 <code>620611</code>）填进去就行，不用等我们发版。<br>
         后端会先确认「这个 zone 在本机 <b>服务端</b>表里有没有层」：<br>
         · <b>有层</b> → 照常下发（服务端只校验这一条，不校验它挂在哪个入口；不属于本入口的会给你一条黄色提醒）<br>
@@ -5256,35 +5301,97 @@ async function openHadalModal() {
     };
   }
 
-  // ★ 2026-11-28：一行有两个输入源 —— 下拉（本入口已有的期数）+ 手填（资源表里还没有的）。
-  //   手填优先，因为用户手填就是为了绕开「下拉里没有」。
-  const readChanged = () => [...mask.querySelectorAll(".hd-row")].map(r => {
-    const idx = +r.dataset.index;
-    const e = entries.find((x) => x.index === idx);
-    const selEl = r.querySelector(".hd-suit");
-    const manEl = r.querySelector(".hd-manual");
-    const manRaw = (manEl ? manEl.value : "").trim();
-    const manual = manRaw === "" ? null : Number(manRaw);
-    const selVal = selEl.value === "" ? null : +selEl.value;
-    const to = manual !== null && !Number.isNaN(manual) ? manual : selVal;
-    return { index: idx, name: e.name, to, manual: manual !== null, sel: selEl, man: manEl };
-  }).filter((x) => x.to !== null);
+  // ★ 2026-12-05：三种输入源，优先级「短号 > 手填 zone_id > 下拉」。
+  //   · 短号（只绝境行有）：输 54 = 6905421，自动补齐，人不用记 7 位数字
+  //   · 手填 zone_id：资源表里还没有的期数直接填完整 id
+  //   · 下拉：从本入口已有的期数里挑
+  //   没填的行走「不改」。
+  const readChanged = () => {
+    const out = [];
+    for (const r of mask.querySelectorAll(".hd-row")) {
+      const selEl = r.querySelector(".hd-suit");
+      const manEl = r.querySelector(".hd-manual");
+      const shortEl = r.querySelector(".hd-short");
+      const selVal = selEl && selEl.value !== "" ? +selEl.value : null;
+
+      if (r.dataset.adv === "1") {
+        // 绝境行：短号优先，其次下拉。短号要能对上候选表，对不上就判错（别静默发完整 id）。
+        const rawShort = (shortEl ? shortEl.value : "").trim();
+        if (rawShort !== "") {
+          const key = rawShort.replace(/^0+/, "") || "0";
+          const hit = advByShort.get(key) || advOpts.find(o => String(o.id) === rawShort);
+          // ★ 输成**普通**那个（尾号 1）时别只说「没有」——直接告诉他同短号的绝境。
+          //   用户朋友的原话就是「690522 690521 只有 52 是有用的」，人很容易抄错那一位。
+          let wrongKind = null;
+          if (!hit) {
+            const n = Number(rawShort);
+            const s = String(n);
+            if (s.length >= 6 && s.startsWith("690") && s[5] === "1") {
+              wrongKind = advByShort.get(s.slice(3, 5)) || null;
+            }
+          }
+          out.push({
+            index: hit ? hit.index : null,
+            name: "危局 · 绝境",
+            to: hit ? hit.id : NaN,
+            manual: true,
+            short: rawShort,
+            badShort: !hit,
+            wrongKind,
+            sel: selEl, man: shortEl,
+          });
+          continue;
+        }
+        if (selVal !== null) {
+          const hit = advOpts.find(o => o.id === selVal);
+          out.push({ index: hit ? hit.index : null, name: "危局 · 绝境", to: selVal,
+                     manual: false, short: hit ? hit.short : "", sel: selEl, man: shortEl });
+        }
+        continue;
+      }
+
+      const manRaw = (manEl ? manEl.value : "").trim();
+      const manual = manRaw === "" ? null : Number(manRaw);
+      const to = manual !== null && !Number.isNaN(manual) ? manual : selVal;
+      if (to === null) continue;
+      const e = entries.find((x) => x.index === +r.dataset.index);
+      out.push({ index: +r.dataset.index, name: e ? e.name : r.dataset.index,
+                 to, manual: manual !== null, sel: selEl, man: manEl });
+    }
+    return out;
+  };
 
   const preview = () => {
     const changed = readChanged();
-    const bad = changed.filter((c) => !Number.isInteger(c.to) || c.to <= 0 || c.to > 99999999);
-    $("hdPreview").textContent = bad.length
-      ? "这些 zone_id 看着不对（要正整数）：\n" + bad.map((c) => `${c.name} → ${c.to}`).join("\n")
-      : changed.length
-      ? changed.map((c) => `${c.name} → ${c.to}${c.manual ? "（手填）" : ""}`).join("\n") +
+    const badShort = changed.filter((c) => c.badShort);
+    const bad = changed.filter((c) => !c.badShort && (!Number.isInteger(c.to) || c.to <= 0 || c.to > 99999999));
+    let txt;
+    if (badShort.length) {
+      const withHint = badShort.filter((c) => c.wrongKind);
+      txt = "绝境里没有这些短号：\n" +
+        badShort.map((c) => `${c.short}（可选 ${[...advByShort.keys()].join(" / ")}）`).join("\n");
+      if (withHint.length) {
+        // 输成普通那个（尾号 1）→ 直接点名该用哪个
+        txt = withHint.map((c) =>
+          `${c.short} 是**普通**危局，绝境要用 ${c.wrongKind.short}（${c.wrongKind.id}）`).join("\n") +
+          "\n\n" + txt;
+      }
+    } else if (bad.length) {
+      txt = "这些 zone_id 看着不对（要正整数）：\n" + bad.map((c) => `${c.name} → ${c.to}`).join("\n");
+    } else if (changed.length) {
+      txt = changed.map((c) => `${c.name} → ${c.to}` +
+        (c.short ? `（短号 ${c.short}，自动补齐）` : c.manual ? "（手填）" : "")).join("\n") +
         `\n\n共 ${changed.length} 项（其余不动）` +
-        (changed.some((c) => c.manual)
+        (changed.some((c) => c.manual && !c.short)
           ? `\n\n手填的 zone_id 会先问后端「资源表里有没有这一期」，没有的话服务端一定会拒绝。`
-          : "")
-      : "还没选任何要改的入口 —— 在要改的那一行选一个目标期数，或直接在右边手填 zone_id；没填的不会动。";
-    $("hdGo").disabled = !info.serverRunning || changed.length === 0 || bad.length > 0;
+          : "");
+    } else {
+      txt = "还没选任何要改的入口 —— 在要改的那一行选一个目标期数、输个短号，或直接手填 zone_id；没填的不会动。";
+    }
+    $("hdPreview").textContent = txt;
+    $("hdGo").disabled = !info.serverRunning || changed.length === 0 || bad.length > 0 || badShort.length > 0;
   };
-  mask.querySelectorAll("select,.hd-manual").forEach((el) => {
+  mask.querySelectorAll("select,.hd-manual,.hd-short").forEach((el) => {
     el.onchange = preview;
     el.oninput = preview;
   });
@@ -5295,6 +5402,13 @@ async function openHadalModal() {
   $("hdGo").onclick = async () => {
     const changed = readChanged();
     if (!changed.length) return;
+    // ★ 绝境行如果短号没对上候选表，readChanged 会给 index=null / to=NaN —— 宁可不动也别乱写
+    const broken = changed.filter((c) => c.index == null || !Number.isInteger(c.to));
+    if (broken.length) {
+      log("绝境短号没对上候选期数，已中止：" + broken.map((c) => c.short || c.to).join("、"), "err");
+      toast("短号不对，看看预览里可选的号");
+      return;
+    }
     $("hdGo").disabled = true;
     let okN = 0;
     const fails = [];
@@ -5303,11 +5417,13 @@ async function openHadalModal() {
         const r = await (await fetch(API + "/api/hadal/set", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ index: c.index, zoneId: c.to }),
+          // ★ 绝境行送短号，后端解析成完整 zone_id + 它自己的入口 index
+          //   （短号只在绝境那 15 个候选里唯一，交给后端一处实现，前端不重复算）
+          body: JSON.stringify(c.short ? { short: c.short } : { index: c.index, zoneId: c.to }),
         })).json();
         if (r.ok) {
           okN++;
-          log(`危局期数：${c.name} → ${c.to}` +
+          log(`危局期数：${c.name} → ${c.to}` + (c.short ? `（短号 ${c.short}）` : "") +
               (r.persisted ? `（已写入 CALENDAR.bin，重启后保留）` : `（只改了内存：${r.persistError || "未写盘"}）`));
           // 软提醒：zone 存在但不属于这个入口 —— 服务端照样收，但进副本可能空白
           for (const w of (r.warnings || [])) log(w, "warn");

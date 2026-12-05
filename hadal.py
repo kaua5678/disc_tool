@@ -420,6 +420,164 @@ def zones_by_entrance(remielle: Path | None = None) -> dict[int, list[dict]]:
     return by_index
 
 
+ADVERSITY_PREFIX = "boss_challenge_adversity_"
+
+
+def adversity_indexes(remielle: Path | None = None) -> list[int]:
+    """绝境的 4 个入口下标（16/17/18/19），从小到大。"""
+    names = entrance_names(remielle)
+    return sorted(i for i, n in names.items() if n.startswith(ADVERSITY_PREFIX))
+
+
+def zone_short(zone_id: int) -> str:
+    """期数短号 = `zone_id` 的**第 4、5 位**（跳过 `690` 前缀）。
+
+    ★ 这是用户朋友定的口径（2026-12-05）：「690522 / 690521 只有 52 是有用的」
+      —— 同一期的「普通」和「绝境」共用同一个短号，绝境那个（尾号 2）才是有用的。
+
+        690422  -> "42"      690432 -> "43"  ...  690532 -> "53"
+        6905421 -> "54"      6905521 -> "55"     6905621 -> "56"
+
+    ★ 所以短号**只在绝境候选内唯一**，别拿它做全表查表（690521/690522 都是 "52"）。
+      绝境候选（entrance 16~19 合并）实测 42..56 共 15 个、0 冲突。
+    非 690 段返回空串。
+    """
+    s = str(int(zone_id))
+    return s[3:5] if len(s) >= 5 and s.startswith("690") else ""
+
+
+ZONE_KIND_TRIAL = "trial"
+ZONE_KIND_ADVERSITY = "adversity"
+
+
+def zone_kind(zone_id: int) -> str:
+    """这个 zone 是「普通」还是「绝境」——**看编号里的种类位**。
+
+    ★ 2026-12-05 用户朋友指出、我拿全部 76 个 690 段 zone 验过的规律：
+
+        690 + 短号(2位) + 种类位(1位) + 其余
+                          ↑ 1 = 普通  2 = 绝境
+
+        690421 = 普通   /  690422 = 绝境     （同属短号 42）
+        690521 = 普通   /  690522 = 绝境     （同属短号 52）
+        6905411 = 普通  /  6905421 = 绝境    （同属短号 54）
+
+      实测：绝境 15/15 全部是 2，普通（6/7 位那批）17/17 全部是 1，**0 例外**。
+      ★ 用户原话「690522 690521 只有 52 是有用的」= 只有尾号 2 那个是绝境，
+        普通那个（尾号 1）对这个功能没用。
+
+    ★ 5 位老格式（69001~69041）没有种类位，返回空串 —— 那是早期危局，全挂在
+      `boss_challenge_trial_1` 下，不是绝境。
+
+    ★ 别改成「按 entrance 判」：entrance 只是服务端的槽位编号（16~19 还是历史平移过的），
+      编号本身的种类位才是**数据自己**说的；而且 private server 换版本时 entrance 会挪，
+      编号规律不会（用户原话「我不知道私服咋写的」→ 所以两处都算、不一致就报警）。
+    """
+    s = str(int(zone_id))
+    if not s.startswith("690") or len(s) < 6:
+        return ""
+    kind = s[5]
+    if kind == "1":
+        return ZONE_KIND_TRIAL
+    if kind == "2":
+        return ZONE_KIND_ADVERSITY
+    return ""
+
+
+def adversity_options(remielle: Path | None = None) -> list[dict]:
+    """**全部绝境候选**，把 4 个 adversity 入口合并成一串（前端只显示一行）。
+
+    ★ 为什么要合并（2026-12-05 用户朋友原话）：「绝境就一个入口，就留一行，
+      你弄三个绝境入口没啥用」。游戏里「绝境」就是一处，底下 4 个入口是服务端
+      的历史槽位；分开列只会让人对不上。
+
+    ★ 但**提交时仍然写到它自己那个入口**（每项带 `index`）—— 服务端虽然不校验
+      「zone 属于哪个 entrance」，客户端渲染是按入口取的，乱写会让副本显示空白。
+
+    返回项：{id, short, index, layers, stages, style, names}
+    """
+    zones = zones_by_entrance(remielle)
+    adv_idx = set(adversity_indexes(remielle))
+    out: list[dict] = []
+    seen: set[int] = set()
+
+    # ① 主判据：编号种类位 == 2（见 zone_kind 的 docstring，15/15 实测）
+    for idx, rows in zones.items():
+        for z in rows:
+            if z["id"] in seen:
+                continue
+            if zone_kind(z["id"]) != ZONE_KIND_ADVERSITY:
+                continue
+            seen.add(z["id"])
+            # 写回哪个槽：优先它自己挂的入口；万一它挂在别的 entrance 下（资源表串了），
+            # 退回第一个绝境槽（服务端只校验「有层」，不校验属于哪个入口）。
+            home = idx if idx in adv_idx else (min(adv_idx) if adv_idx else idx)
+            out.append({**z, "index": home, "short": zone_short(z["id"]),
+                        "kind": ZONE_KIND_ADVERSITY})
+
+    # ② 兜底：万一哪天编号规则变了，把「挂在绝境入口下、但种类位不是 2」的也收进来，
+    #    免得悄悄消失。这类项 `kind` 标成空串，前端会显示出来供核对。
+    for idx in sorted(adv_idx):
+        for z in zones.get(idx, []):
+            if z["id"] in seen:
+                continue
+            seen.add(z["id"])
+            out.append({**z, "index": idx, "short": zone_short(z["id"]), "kind": ""})
+    # 按短号排（42,43,…,56）；没有短号的排最后
+    out.sort(key=lambda x: (x["short"] or "99", x["id"]))
+    return out
+
+
+def suggest_adversity_for(zone_id: int, remielle: Path | None = None) -> dict | None:
+    """输了一个**普通**的 zone_id 时，给出同短号的那个绝境。
+
+    ★ 用户朋友原话：「690522 690521 只有 52 是有用的」。人很容易把普通那个
+      （尾号 1）抄进来 —— 这时别只说「找不到」，直接告诉他尾号 2 的那个是哪个。
+    """
+    if zone_kind(zone_id) != ZONE_KIND_TRIAL:
+        return None
+    short = zone_short(zone_id)
+    if not short:
+        return None
+    for o in adversity_options(remielle):
+        if o["short"] == short:
+            return o
+    return None
+
+
+def resolve_zone_short(short_or_id: str | int, remielle: Path | None = None) -> dict | None:
+    """把「用户输的东西」解析成一条绝境候选。
+
+    接受三种写法，省得人记 7 位数字：
+      · 短号       "54"      → 6905421
+      · 完整 id     "6905421" → 6905421
+      · 带前缀      "6905 54" / "54 " 的空白由调用方 strip
+
+    ★ 只认**绝境**候选（种类位 = 2）。输成普通那个（690521）会返回 None，
+      调用方可以再用 `suggest_adversity_for()` 告诉用户正确的那个。
+
+    找不到返回 None。
+    """
+    raw = str(short_or_id).strip()
+    if not raw:
+        return None
+    opts = adversity_options(remielle)
+    # 完整 id 优先（避免 "54" 和某个 6 位 id 撞）
+    try:
+        n = int(raw)
+    except ValueError:
+        return None
+    for o in opts:
+        if o["id"] == n:
+            return o
+    # 再按短号（允许 "054" 这种带前导零的写法）
+    key = raw.lstrip("0") or "0"
+    for o in opts:
+        if o["short"] == key:
+            return o
+    return None
+
+
 def entrance_ids(remielle: Path | None = None) -> dict[str, int]:
     """入口名 → entrance_id（ZoneInfoTemplateTb 里用的那个 id）。
 

@@ -1648,6 +1648,11 @@ class Handler(SimpleHTTPRequestHandler):
                     "rmctlPath": str(RMCTL) if RMCTL_RAW else "",
                     # 读不到内存值：服务端在跑时尤其要说清楚
                     "canReadLive": False,
+                    # ★ 2026-12-05：绝境 4 个入口给前端**合并成一行**用（用户朋友要求
+                    #   「绝境就一个入口，就留一行」「输 54 直接补齐」）。
+                    #   每项都带自己的 index，提交时各回各的入口 —— 服务端不校验 zone 属于
+                    #   哪个 entrance，但客户端渲染按入口取，乱写会让副本空白。
+                    "adversity": hadal.adversity_options(),
                     "entries": entries,
                 })
             except Exception as e:  # noqa: BLE001
@@ -2300,8 +2305,34 @@ class Handler(SimpleHTTPRequestHandler):
             # 改期数：rmctl mod-hadal-entrance（改 gamesv 内存）→ 再写 CALENDAR.bin（防重启丢）
             try:
                 import hadal
-                index = int(payload.get("index"))
-                zone_id = int(payload.get("zoneId"))
+                # ★ 2026-12-05：前端绝境行可以只送 `short`（54），由后端解析成 6905421。
+                #   解析只用 hadal.adversity_options()（短号只在那 15 个候选里唯一）。
+                short_in = str(payload.get("short") or "").strip()
+                if short_in:
+                    hit = hadal.resolve_zone_short(short_in)
+                    if not hit:
+                        opts = hadal.adversity_options()
+                        # ★ 用户朋友原话「690522 690521 只有 52 是有用的」：
+                        #   人很容易把普通那个（尾号 1）抄进来，这时直接告诉他该用哪个。
+                        try:
+                            hint = hadal.suggest_adversity_for(int(short_in))
+                        except ValueError:
+                            hint = None
+                        extra = ""
+                        if hint:
+                            extra = (f"（{short_in} 是**普通**危局，同期的绝境是 "
+                                     f"{hint['short']} = {hint['id']}）")
+                        self._json(400, {
+                            "ok": False,
+                            "error": f"绝境里没有 {short_in} 这一期{extra}。"
+                                     f"可选短号：{' / '.join(o['short'] for o in opts if o['short'])}",
+                        })
+                        return
+                    index = int(payload.get("index") or hit["index"])
+                    zone_id = int(hit["id"])
+                else:
+                    index = int(payload.get("index"))
+                    zone_id = int(payload.get("zoneId"))
                 names = hadal.entrance_names()
                 entrance = names.get(index)
                 if not entrance:

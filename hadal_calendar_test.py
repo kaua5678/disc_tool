@@ -198,7 +198,85 @@ def main() -> int:
            "negative acknowledgement" in (r_fail.get("error") or ""),
            repr((r_fail.get("error") or "")[:80]))
 
+
+    # ======================================================================
+    # ★ 2026-12-05：绝境短号（用户朋友：「输 54 直接帮我补齐」）
+    # ======================================================================
+    os.environ["SAVE_DIR"] = str(tmp)
+    import hadal as h3
+
+    idxs = h3.adversity_indexes()
+    ok("绝境入口下标是 16/17/18/19", idxs == [16, 17, 18, 19], str(idxs))
+
+    opts = h3.adversity_options()
+    shorts = [o["short"] for o in opts]
+    ok("绝境候选合并后有 15 个", len(opts) == 15, str(len(opts)))
+    ok("短号恰好是 42..56", shorts == [str(x) for x in range(42, 57)], str(shorts))
+    ok("短号在候选内唯一（0 冲突）", len(set(shorts)) == len(shorts))
+    ok("每项都带自己的入口 index（写回各回各的入口）",
+       all(o["index"] in idxs for o in opts),
+       str(sorted({o["index"] for o in opts})))
+
+    # ★★ 编号种类位 = 普通/绝境的判据（用户朋友 2026-12-05 指出）
+    #   "690522 690521 只有 52 是有用的" → 只有尾号 2 那个是绝境。
+    ok("zone_kind(690422) = 绝境（尾号 2）",
+       h3.zone_kind(690422) == h3.ZONE_KIND_ADVERSITY, h3.zone_kind(690422))
+    ok("zone_kind(690421) = 普通（尾号 1）",
+       h3.zone_kind(690421) == h3.ZONE_KIND_TRIAL, h3.zone_kind(690421))
+    ok("zone_kind(690522) = 绝境", h3.zone_kind(690522) == h3.ZONE_KIND_ADVERSITY)
+    ok("zone_kind(690521) = 普通（同短号 52 的另一半）",
+       h3.zone_kind(690521) == h3.ZONE_KIND_TRIAL)
+    ok("zone_kind(6905421) = 绝境（7 位同理）",
+       h3.zone_kind(6905421) == h3.ZONE_KIND_ADVERSITY)
+    ok("zone_kind(6905411) = 普通（7 位同理）",
+       h3.zone_kind(6905411) == h3.ZONE_KIND_TRIAL)
+    ok("5 位老格式没有种类位（69001 → 空）", h3.zone_kind(69001) == "", h3.zone_kind(69001))
+    ok("非 690 段也不瞎判（620661 → 空）", h3.zone_kind(620661) == "", h3.zone_kind(620661))
+
+    # ★★ 两条判据必须一致：编号说绝境 ⇔ 挂在绝境入口下。不一致就是上游改规律了，要人看一眼。
+    _adv_idx = set(h3.adversity_indexes())
+    _zones = h3.zones_by_entrance()
+    _home = {z["id"]: i for i, rows in _zones.items() for z in rows}
+    ok("★ 编号判绝境 与 入口判绝境 两条口径一致（0 冲突）",
+       all(_home.get(o["id"]) in _adv_idx for o in opts)
+       and not [z for i in _adv_idx for z in _zones.get(i, [])
+                if h3.zone_kind(z["id"]) != h3.ZONE_KIND_ADVERSITY],
+       "编号说绝境但不在绝境入口 / 反之都不该有")
+    ok("绝境候选全部标了 kind=adversity",
+       all(o.get("kind") == h3.ZONE_KIND_ADVERSITY for o in opts))
+
+    # ★ 输成普通那个时，要能指出正确的绝境是谁（用户朋友的原始抱怨就是这个）
+    ok("★ 输普通 690521 → resolve 返回 None（不误当绝境）",
+       h3.resolve_zone_short("690521") is None)
+    _sug = h3.suggest_adversity_for(690521)
+    ok("★ 但会建议同短号的绝境 690522", (_sug or {}).get("id") == 690522,
+       str((_sug or {}).get("id")))
+    ok("7 位同理：6905411（普通）→ 建议 6905421",
+       (h3.suggest_adversity_for(6905411) or {}).get("id") == 6905421)
+    ok("输绝境本身不会被「建议」成别的", h3.suggest_adversity_for(690522) is None)
+    ok("非 690 段的 id 不会被瞎建议", h3.suggest_adversity_for(620661) is None)
+
+    # 短号规则 = zone_id 第 4、5 位
+    ok("zone_short(690522) = 52", h3.zone_short(690522) == "52", h3.zone_short(690522))
+    ok("zone_short(6905421) = 54", h3.zone_short(6905421) == "54", h3.zone_short(6905421))
+    ok("zone_short(620661) 不是绝境段，返回空串", h3.zone_short(620661) == "", h3.zone_short(620661))
+
+    # 解析三种写法
+    r54 = h3.resolve_zone_short("54")
+    ok("输 54 → 6905421", r54 is not None and r54["id"] == 6905421,
+       str(r54 and r54["id"]))
+    ok("输 54 的入口是 17（绝境 2）", r54 is not None and r54["index"] == 17,
+       str(r54 and r54["index"]))
+    r52 = h3.resolve_zone_short("52")
+    ok("输 52 → 690522（不是 690521，普通那个没用）",
+       r52 is not None and r52["id"] == 690522, str(r52 and r52["id"]))
+    ok("输完整 id 6905421 也认", (h3.resolve_zone_short("6905421") or {}).get("id") == 6905421)
+    ok("输 054（带前导零）也认", (h3.resolve_zone_short("054") or {}).get("id") == 6905421)
+    ok("不存在的短号 99 → None", h3.resolve_zone_short("99") is None)
+    ok("乱输 abc → None", h3.resolve_zone_short("abc") is None)
+    ok("半截 id 690542 → None（不瞎猜）", h3.resolve_zone_short("690542") is None)
     print(f"\n结果：{n - len(fails)}/{n} 通过")
+
     if fails:
         print("失败：" + "、".join(fails))
     return 0 if not fails else 1

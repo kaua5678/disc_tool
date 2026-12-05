@@ -593,17 +593,31 @@ ok("Esc 关闭面板", !$("#helpPop").classList.contains("show"));
 // ★ 设计要点：ctl/rmctl 没有查询命令，读不到内存里"现在生效"的值，所以下拉**不预选**，
 //   只有「磁盘记录」作为参考显示。断言要按这个语义写，别指望它显示 current。
 {
+  // ★ 2026-12-05：绝境 4 个入口合并成一行，候选表由后端给（短号在后端算，前端不重复实现）。
+  //   这里模拟 /api/hadal/info 的 adversity 字段：短号 42..56，各带自己的 index。
+  const ADV_OPTS = [
+    { id: 690482, short: "48", index: 16, layers: 1, stages: 1, names: ["GirReborn_HC"] },
+    { id: 690502, short: "50", index: 16, layers: 1, stages: 1, names: ["Girtablu_HC"] },
+    { id: 690522, short: "52", index: 16, layers: 1, stages: 1, names: ["GirReborn_HC"] },
+    { id: 690532, short: "53", index: 16, layers: 1, stages: 1, names: ["GirReborn_HC"] },
+    { id: 6905421, short: "54", index: 17, layers: 1, stages: 1, names: ["Larval_EX"] },
+    { id: 6905521, short: "55", index: 18, layers: 1, stages: 1, names: ["ClonedBlackWolf"] },
+    { id: 6905621, short: "56", index: 19, layers: 1, stages: 1, names: ["Larval_EX"] },
+  ];
   const HADAL_INFO = {
     ok: true, version: 3, calendarPath: "X:/CALENDAR.bin", calendarExists: true,
     diskOk: true, serverRunning: true, canReadLive: false,
+    adversity: ADV_OPTS,
     entries: [
       { index: 16, name: "boss_challenge_adversity_1", disk: 690522, default: 690502,
         fromDisk: true,
-        options: [
-          { id: 690482, layers: 1, names: ["GirReborn_HC"] },
-          { id: 690502, layers: 1, names: ["Girtablu_HC"] },
-          { id: 690532, layers: 1, names: ["GirReborn_HC"] },
-        ] },
+        options: ADV_OPTS.filter(o => o.index === 16) },
+      { index: 17, name: "boss_challenge_adversity_2", disk: 6905421, default: 6905421,
+        fromDisk: true, options: ADV_OPTS.filter(o => o.index === 17) },
+      { index: 18, name: "boss_challenge_adversity_3", disk: 6905521, default: 6905521,
+        fromDisk: true, options: ADV_OPTS.filter(o => o.index === 18) },
+      { index: 19, name: "boss_challenge_adversity_4", disk: 6905621, default: 6905621,
+        fromDisk: true, options: ADV_OPTS.filter(o => o.index === 19) },
       { index: 9, name: "boss_challenge_trial_1", disk: 6905111, default: 6905111,
         fromDisk: true,
         options: [{ id: 6905111, layers: 3, names: ["HollowVenger", "Mutant"] }] },
@@ -645,7 +659,12 @@ ok("Esc 关闭面板", !$("#helpPop").classList.contains("show"));
   $("#btnHadal").click();
   await sleep(60);
   const rows = $$("#hdMask .hd-row");
-  ok("弹窗列出全部入口（按危局/式舆分组）", rows.length === 5, `${rows.length} 行`);
+  // ★ 2026-12-05：绝境 4 个入口**合并成 1 行**（用户朋友：「绝境就一个入口，就留一行」）
+  //   非绝境 4 行（普通/木桩/稳定/周期1）+ 绝境 1 行 = 5 行
+  ok("弹窗列出全部入口（绝境 4 个入口合并成 1 行）", rows.length === 5, `${rows.length} 行`);
+  ok("绝境只占一行（不再是 4 行）",
+     $$("#hdMask .hd-row.hd-adv").length === 1 && $$("#hdMask .hd-row[data-index='17']").length === 0,
+     `绝境行 ${$$("#hdMask .hd-row.hd-adv").length} 个`);
   ok("分组标题存在（危局普通 / 木桩 / 危局绝境 + 式舆周期）",
      /危局 · 普通/.test($("#hdMask").textContent) && /木桩/.test($("#hdMask").textContent)
      && /危局 · 绝境/.test($("#hdMask").textContent) && /式舆 \/ 周期/.test($("#hdMask").textContent));
@@ -666,17 +685,21 @@ ok("Esc 关闭面板", !$("#helpPop").classList.contains("show"));
   ok("明确告知「看不到当前生效值」（ctl 没有查询命令）",
      /看不到「现在生效的是哪一期」/.test($("#hdMask").textContent));
 
-  const row16 = $("#hdMask .hd-row[data-index='16']");
+  const row16 = $("#hdMask .hd-row.hd-adv");
   const sel16 = row16.querySelector("select");
   ok("下拉默认不预选（不把磁盘记录冒充成现状）", sel16.value === "",
      `value=${sel16.value}`);
   ok("下拉第一项是「不改」空选项", /不改/.test(sel16.options[0].textContent),
      sel16.options[0].textContent.trim());
-  ok("下拉列出全部可选期数（3 个 + 1 个空选项）",
-     sel16.querySelectorAll("option").length === 4,
+  ok("下拉列出全部绝境候选（7 个 + 1 个空选项）",
+     sel16.querySelectorAll("option").length === ADV_OPTS.length + 1,
      `${sel16.querySelectorAll("option").length} 个`);
-  ok("磁盘记录单独显示、并标注它不等于现状",
-     /磁盘记录 690522/.test(row16.textContent) && /GirReborn_HC/.test(row16.textContent),
+  ok("下拉每项都写「短号 · 完整 id」",
+     /54 · 6905421/.test(sel16.textContent) && /52 · 690522/.test(sel16.textContent),
+     [...sel16.options].slice(1, 3).map(o => o.textContent).join(" | "));
+  ok("合并行的磁盘记录按短号显示（4 个入口各记各的）",
+     /磁盘记录/.test(row16.querySelector(".hd-cur").textContent) &&
+     /52/.test(row16.querySelector(".hd-cur").textContent),
      row16.querySelector(".hd-cur").textContent);
   ok("磁盘没记录的入口如实写「磁盘没记录」",
      /磁盘没记录/.test($("#hdMask .hd-row[data-index='2'] .hd-cur").textContent),
@@ -699,55 +722,86 @@ ok("Esc 关闭面板", !$("#helpPop").classList.contains("show"));
 
   // ★ 2026-11-28：资源表还没有的期数 → 每行右侧手填 zone_id（用户朋友要求「自己填写」）
   //   服务端只校验「zone 有层」，不校验它挂在哪个入口，所以手填是有意义的。
-  ok("每一行都有「手填 zone_id」输入框",
-     $$("#hdMask .hd-row").every((r) => !!r.querySelector(".hd-manual")),
-     `${$("#hdMask .hd-manual").length} 个输入框`);
-  ok("手填框有说明（placeholder 能看懂）",
-     /手填 zone_id/.test($("#hdMask .hd-row[data-index='16'] .hd-manual").placeholder));
+  ok("普通行有「手填 zone_id」、绝境行有「短号」输入框",
+     $$("#hdMask .hd-row:not(.hd-adv)").every((r) => !!r.querySelector(".hd-manual")) &&
+     $$("#hdMask .hd-row.hd-adv .hd-short").length === 1,
+     `手填 ${$$("#hdMask .hd-manual").length} / 短号 ${$$("#hdMask .hd-short").length}`);
+  ok("短号输入框的 placeholder 就是「输短号 如 54」",
+     /输短号/.test($("#hdMask .hd-short").placeholder), $("#hdMask .hd-short").placeholder);
+  ok("普通行的占位提示说清是 zone_id",
+     /手填 zone_id/.test($("#hdMask .hd-row[data-index='9'] .hd-manual").placeholder),
+     $("#hdMask .hd-row[data-index='9'] .hd-manual").placeholder);
   ok("弹窗里说明了「下拉里没有可以手填」",
      /直接在右边手填 zone_id/.test($("#hdMask").textContent));
   ok("弹窗里说明手填的两种后果（有层就下发 / 没层直接拒）",
      /有层/.test($("#hdMask").textContent) && /没层/.test($("#hdMask").textContent));
   ok("弹窗如实说「服务端收下 ≠ 客户端能渲染」",
      /客户端有自己的一份 zone 表/.test($("#hdMask").textContent));
-  ok("手填框默认是空的（不预填、不冒充现状）",
-     $$("#hdMask .hd-manual").every((el) => el.value === ""));
+  ok("输入框默认都是空的（不预填、不冒充现状）",
+    $$("#hdMask .hd-manual, #hdMask .hd-short").every((el) => el.value === ""));
 
-  const man16 = $("#hdMask .hd-row[data-index='16'] .hd-manual");
-  man16.value = "6909999";
+  // ★★ 2026-12-05 用户朋友的核心诉求：「输 54 直接帮我补齐」
+  const man16 = $("#hdMask .hd-short");
+  man16.value = "54";
   man16.dispatchEvent(new w.Event("input", { bubbles: true }));
   await sleep(20);
-  ok("手填后预览标出「（手填）」", /6909999（手填）/.test($("#hdPreview").textContent),
+  ok("★ 输短号 54 → 自动补齐成 6905421",
+     /6905421/.test($("#hdPreview").textContent),
      $("#hdPreview").textContent.split("\n")[0]);
-  ok("手填优先于下拉（下拉还是空的也能提交）", $("#hdGo").disabled === false);
-  man16.value = "-5";
+  ok("★ 预览标明「短号 54，自动补齐」",
+     /短号 54，自动补齐/.test($("#hdPreview").textContent),
+     $("#hdPreview").textContent.split("\n")[0]);
+  ok("输短号后按钮可用（下拉是空的也能提交）", $("#hdGo").disabled === false);
+
+  // ★ 输成**普通**那个（尾号 1）→ 必须直接指出该用哪个，别只说「没有」
+  man16.value = "690521";
   man16.dispatchEvent(new w.Event("input", { bubbles: true }));
   await sleep(20);
-  ok("手填非法值 → 按钮禁用并提示",
-     $("#hdGo").disabled === true && /看着不对/.test($("#hdPreview").textContent),
+  ok("★ 输普通 690521 → 提示「这 是普通危局，绝境要用 52（690522）」",
+     /普通/.test($("#hdPreview").textContent) && /690522/.test($("#hdPreview").textContent),
+     $("#hdPreview").textContent.replace(/\n/g, " ").slice(0, 160));
+  ok("输普通 id 时按钮禁用（不让人误提交）", $("#hdGo").disabled === true);
+
+  man16.value = "99";
+  man16.dispatchEvent(new w.Event("input", { bubbles: true }));
+  await sleep(20);
+  ok("★ 短号不存在 → 按钮禁用并列出可选号",
+     $("#hdGo").disabled === true && /绝境里没有这些短号/.test($("#hdPreview").textContent),
      $("#hdPreview").textContent.split("\n")[0]);
+  ok("提示里把能选的短号都列出来（42 / 54 / 56 …）",
+     /48/.test($("#hdPreview").textContent) && /56/.test($("#hdPreview").textContent),
+     $("#hdPreview").textContent.replace(/\n/g, " ").slice(0, 160));
+
+  man16.value = "6905421";
+  man16.dispatchEvent(new w.Event("input", { bubbles: true }));
+  await sleep(20);
+  ok("输 7 位完整 id 也认（不用记的短号不强求）",
+     $("#hdGo").disabled === false && /6905421/.test($("#hdPreview").textContent),
+     $("#hdPreview").textContent.split("\n")[0]);
+
   man16.value = "";
   man16.dispatchEvent(new w.Event("input", { bubbles: true }));
   await sleep(20);
-  ok("清空手填后回到「不改」",
+  ok("清空后回到「不改」",
      /还没选任何要改的入口/.test($("#hdPreview").textContent) && $("#hdGo").disabled === true);
 
-  // 选成 690532（用户例子里的那个）
-  sel16.value = "690532";
-  sel16.dispatchEvent(new w.Event("change", { bubbles: true }));
+  // 用短号提交（54 = 6905421，走的是 index 17 那个入口）
+  man16.value = "54";
+  man16.dispatchEvent(new w.Event("input", { bubbles: true }));
   await sleep(20);
-  ok("选了之后预览列出目标期数", /adversity_1 → 690532/.test($("#hdPreview").textContent),
+  ok("选了短号之后预览列出目标期数", /6905421/.test($("#hdPreview").textContent),
      $("#hdPreview").textContent.split("\n")[0]);
   ok("改了之后按钮可用", $("#hdGo").disabled === false);
 
   $("#hdGo").click();
   await sleep(120);
-  ok("提交时只发改过的入口", postCalls.length === 1 && postCalls[0].index === 16 && postCalls[0].zoneId === 690532,
+  ok("★ 绝境行只发短号（短号→zone_id 的解析在后端一处实现）",
+     postCalls.length === 1 && postCalls[0].short === "54",
      JSON.stringify(postCalls));
   ok("没选的行不会被提交", postCalls.length === 1, JSON.stringify(postCalls));
   ok("成功后弹窗关闭", !$("#hdMask"));
-  ok("日志记录这次改动（含「重启后保留」）",
-     /危局期数.*adversity_1 → 690532/.test($("#log").textContent)
+  ok("日志记录这次改动（含短号 + 重启后保留）",
+     /危局期数.*绝境/.test($("#log").textContent) && /短号 54/.test($("#log").textContent)
      && /重启后保留/.test($("#log").textContent),
      ($("#log").textContent.split("\n").filter(l => l.includes("危局")).pop() || "").slice(0, 70));
 
@@ -768,9 +822,10 @@ ok("Esc 关闭面板", !$("#helpPop").classList.contains("show"));
   const INFO = {
     ok: true, version: 3, calendarPath: "X:/CALENDAR.bin", calendarExists: false,
     diskOk: false, serverRunning: true, canReadLive: false, rmctlOk: false, rmctlPath: "",
+    adversity: [{ id: 6905421, short: "54", index: 17, layers: 1, stages: 1, names: ["Larval_EX"] }],
     entries: [
-      { index: 16, name: "boss_challenge_adversity_1", disk: 690502, default: 690502,
-        fromDisk: false, options: [{ id: 690532, layers: 1, names: ["GirReborn_HC"] }] },
+      { index: 17, name: "boss_challenge_adversity_2", disk: 6905421, default: 6905421,
+        fromDisk: false, options: [{ id: 6905421, layers: 1, names: ["Larval_EX"] }] },
     ],
   };
   const HINT = "没找到 rmctl.exe。★ 这是 remielle 上游 build.zig 的问题…";
@@ -795,9 +850,9 @@ ok("Esc 关闭面板", !$("#helpPop").classList.contains("show"));
      /没找到 rmctl\.exe/.test($("#hdMask").textContent));
   ok("缺 rmctl 时弹窗里有「编译 remielle（zig build）」按钮", !!$("#hdBuild"));
 
-  const sel = $("#hdMask .hd-row[data-index='16'] select");
-  sel.value = "690532";
-  sel.dispatchEvent(new w.Event("change", { bubbles: true }));
+  const shortEl = $("#hdMask .hd-short");
+  shortEl.value = "54";
+  shortEl.dispatchEvent(new w.Event("input", { bubbles: true }));
   await sleep(20);
   $("#hdGo").click();
   await sleep(150);
@@ -826,9 +881,10 @@ ok("Esc 关闭面板", !$("#helpPop").classList.contains("show"));
   const INFO2 = {
     ok: true, version: 3, calendarPath: "X:/CALENDAR.bin", calendarExists: true,
     diskOk: true, serverRunning: true, canReadLive: false,
+    adversity: [{ id: 6905421, short: "54", index: 17, layers: 1, stages: 1, names: ["Larval_EX"] }],
     entries: [
-      { index: 16, name: "boss_challenge_adversity_1", disk: 690522, default: 690502,
-        fromDisk: true, options: [{ id: 690532, layers: 1, names: ["GirReborn_HC"] }] },
+      { index: 17, name: "boss_challenge_adversity_2", disk: 6905421, default: 6905421,
+        fromDisk: true, options: [{ id: 6905421, layers: 1, names: ["Larval_EX"] }] },
     ],
   };
   let mode = "silent";   // silent = rmctl 没输出；stderr = 有真实报错
@@ -853,9 +909,9 @@ ok("Esc 关闭面板", !$("#helpPop").classList.contains("show"));
     mode = m;
     $("#btnHadal").click();
     await sleep(80);
-    const sel2 = $("#hdMask .hd-row[data-index='16'] select");
-    sel2.value = "690532";
-    sel2.dispatchEvent(new w.Event("change", { bubbles: true }));
+    const sel2 = $("#hdMask .hd-short");
+    sel2.value = "54";
+    sel2.dispatchEvent(new w.Event("input", { bubbles: true }));
     await sleep(20);
     const before = $("#log").textContent.length;
     $("#hdGo").click();
