@@ -2639,35 +2639,56 @@ ok("Esc 关闭面板", !$("#helpPop").classList.contains("show"));
      w.document.querySelector("#eSkin") ? [...w.document.querySelector("#eSkin").options].map(o => o.value).join(",") : "无");
   w.eval('G.saveFormat = "legacy";');
 
-  // ★★ 2026-12-06 用户报的 bug：「默认档解析失败：这是**旧端**存档…但当前工具处在新端模式」。
-  //   仓库里的 default_save.bin 是旧端 protobuf 档，新端读不了；老代码照样把它喂给
-  //   /api/bin/upload，于是后端按规则**正确拒绝**、用户只看到一条刺眼的红字。
-  //   现在新端直接不发送，并说清下一步怎么做。复现要点：saveFormat 只能问后端 ——
-  //   走到 loadDefaultSeed 时 G.saveFormat 还是默认 "legacy"，用它判端版本永远判错。
+  // ★★★ 2026-12-06 种子档（第三次订正，用户当场指出自相矛盾）：
+  //   ① 最早：旧端种子档直接 POST → 后端正确拒绝 → 一片红字（用户报 bug）。
+  //   ② 我改成「新端不发、提示没有配套种子档」—— 那是**转换器还没有**时的临时办法。
+  //   ③ 转换器上线后，②那句提示就成了谎话（同一份档明明能转），用户原话：
+  //      「你把旧格式改成新格式啊。转不了的就丢了，难道新端玩不了装备命座武器自定义吗」。
+  //   现在：种子档一律发给后端；后端会转换并回 migrated/report，前端必须**如实收支**。
+  //   ★ 判端版本仍要看 /api/health 的 saveFormat —— 走到 loadDefaultSeed 时
+  //     G.saveFormat 还是默认 "legacy"，拿它判永远判错（②阶段踩过的坑，别再踩）。
   {
     let uploadCalls = 0;
-    let seedLog = [];
     const savedFetch = w.fetch;
     w.fetch = async (url, opts) => {
       const u = String(url);
       if (u.includes("/api/health")) return { ok: true, status: 200, json: async () => ({ ok: true, saveFormat: "remielle2", edition: "remielle2" }) };
-      if (u.includes("/api/bin/upload")) { uploadCalls++; return { ok: false, status: 400, json: async () => ({ ok: false, error: "这是旧端存档" }) }; }
+      if (u.includes("/api/bin/upload")) {
+        uploadCalls++;
+        // 模拟后端自动转换后的真实响应形状
+        return { ok: true, status: 200, json: async () => ({
+          ok: true, migrated: true, bytes: 17330, sourceBytes: 28665, format: "remielle2",
+          gear: { agents: [{ id: 1061, discs: [], skills: [] }], weapons: [], bagDiscs: [], extraFields: {}, origRaw: null },
+          report: { avatars: 43, weapons: 70, equipment: 367, mindscape_migrated: 34,
+                    favorite_migrated: 0, skin_migrated: 0, form_migrated: 0,
+                    dropped: { skills: 43, buddy: true } },
+        }) };
+      }
       if (u.includes("default_save.bin")) return { ok: true, status: 200, arrayBuffer: async () => new ArrayBuffer(64) };
       return savedFetch(url, opts);
     };
-    // 直接读界面上真实的日志区（别自己造一份 log 副本，那样测的就不是界面上看到的东西了）
     const logEl = w.document.querySelector("#log");
     if (logEl) logEl.textContent = "";
     await w.eval("loadDefaultSeed()");
     await sleep(30);
     const logs = logEl ? logEl.textContent : "";
-    ok("新端：直接把旧端种子档发上去（会被后端拒成红字）", uploadCalls === 0, `upload 调了 ${uploadCalls} 次`);
-    ok("新端：明确说「没有配套种子档」", /没有配套的种子档/.test(logs), logs.slice(0, 60));
-    ok("新端：给下一步（进游戏造档 / 导入 bin / 读 <uid>.bin）",
-       /uid>.bin/.test(logs) && /导入 bin/.test(logs), logs.slice(0, 80));
-    ok("新端：不再出现「默认档解析失败」这种红字",
+    ok("★ 种子档照常发给后端（旧档由后端自动转换，不再自己拦着）",
+       uploadCalls === 1, `upload 调了 ${uploadCalls} 次`);
+    ok("★ 不再说「没有配套种子档 / 转不了」这种过期结论",
+       !/没有配套的种子档/.test(logs) && !/不能转成新端/.test(logs), logs.slice(0, 80));
+    ok("★ 如实报「已自动转成新端格式」+ 字节变化",
+       /已自动转成新端格式/.test(logs) && /28665/.test(logs) && /17330/.test(logs), logs.slice(0, 100));
+    ok("★ 如实报搬过来的（命座 34 / 音擎 70 / 盘 367）",
+       /命座 34/.test(logs) && /音擎 70/.test(logs) && /驱动盘 367/.test(logs), logs.slice(0, 120));
+    ok("★ 如实报丢掉的（技能等级 43 + 邦布）",
+       /技能等级 43/.test(logs) && /邦布养成/.test(logs), logs.slice(0, 120));
+    ok("没有「默认档解析失败」红字",
        !/默认档解析失败/.test(logs), logs.slice(0, 40));
     w.fetch = savedFetch;
+    // ★ 这个块会真的 applyGear(假的 1 角色 gear)，后面的「搜索/键盘导航」用例
+    //   依赖原来的 fixture —— 必须还原，否则它们会莫名其妙地红（本次踩到）。
+    w.applyGear(fixture);
+    await sleep(30);
   }
 
   // 搜索不因收藏而失效

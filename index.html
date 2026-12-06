@@ -811,30 +811,16 @@ function updateLocalSaveEcho(savedAt) {
 }
 // 首次启动默认档（项目内的 USD_666 种子）：解析不写盘，仅载入编辑器
 //
-// ★★ 2026-12-06 用户报的 bug：「默认档解析失败：这是旧端存档…但当前工具处在新端模式」。
-//   根因：仓库里的 `default_save.bin` 是**旧端 protobuf 档**（2026-09-15 从 USD_666 复制来的），
-//   而新端（cecilia，v10..v15）读的是另一种二进制 —— 种子档跟端版本不配套。
-//   旧端存档**不能**转成新端（字段对不上，见 AGENTS.md），所以这里不再拿它硬喂：
-//     ① 新端 + 种子是旧端档 → **根本不发送**，直接说清「新端没有种子档」并给下一步怎么做；
-//        （别把后端必然拒绝的东西发过去，用户只会在日志里看到一条吓人的红字）
-//     ② 旧端 → 照原样载入种子（老行为不变）。
-//   新端第一次登录时服务端自己会 initDefaults 造满档，所以正常路径是「进游戏 → 退 → 读档」。
+// ★★★ 2026-12-06（第二次订正）：**旧端种子档现在会自动转成新端格式载入**。
+//   历史：① 最早这里直接把旧端 protobuf 发给后端 → 被正确拒绝 → 用户看到一片红字；
+//         ② 我把它改成「新端干脆不发、提示没有配套种子档」—— 那在**转换器写好之前**是对的；
+//         ③ 后来 `migrate_legacy.py` 上线（用户原话：「你把旧格式改成新格式啊。
+//            转不了的就丢了，难道新端玩不了装备命座武器自定义吗」），
+//            所以第 ② 步那段提示**已经过期**，还留着就变成自相矛盾的谎话（用户当场指出）。
+//   现在：不管哪一端，种子档都发给后端 —— 后端认得旧端档就会自动转，
+//         并回 `migrated/report` 告诉我们搬了什么、丢了什么。
+//   新端第一次登录时服务端自己也会 initDefaults 造档，但那是「另一条路」，不是唯一的路。
 async function loadDefaultSeed() {
-  // ★ 端版本必须问后端（/api/health 的 saveFormat 是权威）：走到这儿说明磁盘存档和草稿都没读到，
-  //   `G.saveFormat` 此时还是默认值 "legacy"（只有 applyGear 才会改它），拿它判端版本**永远判成旧端**。
-  let fmt = "";
-  try {
-    const h = await api("/api/health");
-    fmt = String(h.saveFormat || "");
-  } catch (e) { /* 后端不通就按老路子试一次，让下面的错误自己说话 */ }
-  if (fmt === "remielle2") {
-    log("新端（cecilia）没有配套的种子档：仓库里的 default_save.bin 是旧端 protobuf 档，"
-        + "旧端存档不能转成新端（字段对不上），这次不载入它。", "warn");
-    log("想看配装数据：① 开一次游戏（服务端会自己造 <uid>.bin）→ 退到标题；"
-        + "② 刷新本页，工具会自动读 cecilia-storage/players/<uid>.bin；"
-        + "③ 或者用「导入 bin」直接选一份新端存档。", "warn");
-    return;
-  }
   log("载入默认档 default_save.bin …");
   try {
     const res = await fetch("default_save.bin?_=" + Date.now());
@@ -850,7 +836,22 @@ async function loadDefaultSeed() {
       $("saveUid").value = 666;
       applyGear(data.gear);
       scheduleSaveWork(); // 把默认档固化为本地存档，下次直接恢复
-      toast("已载入默认档");
+      // ★ 种子档是旧端 protobuf，后端会自动转成新端格式（见文件头的 2026-12-06 订正）。
+      //   转换必须**如实收支**：搬了什么、丢了什么都要说出来，不能只报「已载入」。
+      if (data.migrated) {
+        const r = data.report || {};
+        const left = r.dropped || {};
+        toast("默认档是旧端格式，已自动转换成新端");
+        log(`默认档是旧端存档，已自动转成新端格式：${data.sourceBytes} → ${data.bytes} 字节`, "warn");
+        log(`  搬过来：命座 ${r.mindscape_migrated || 0} 个角色 · 收藏 ${r.favorite_migrated || 0} · `
+            + `装扮 ${r.skin_migrated || 0} · 形态 ${r.form_migrated || 0} · `
+            + `音擎 ${r.weapons || 0} · 驱动盘 ${r.equipment || 0}`);
+        log(`  丢掉（新端存储里没有这些字段）：技能等级 ${left.skills || 0} 个角色`
+            + (left.buddy ? " · 邦布养成" : "")
+            + " · 盘/音擎的等级星级", "warn");
+      } else {
+        toast("已载入默认档");
+      }
       log(`已载入默认档：${data.gear.agents.length} 角色 · ${data.gear.weapons.length} 武器 · ${data.gear.bagDiscs.length} 背包盘`);
     } else {
       log("默认档解析失败：" + (data.error || "?"), "err");

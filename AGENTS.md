@@ -32,8 +32,11 @@
   找不到才用新端自己的 `src/Configuration.zig` + `defaults/cecilia.zon`（**两端入口下标是同一套**）。
   `save_calendar()` 在新端**直接 raise**（新端源码 0 处引用 `CALENDAR.bin`，写它不认的文件=骗人），
   `/api/hadal/info` 带 `ctlSupported/calendarSupported`，前端据此改成「只能看不能改」。
-  ★ 新端种子档：仓库里的 `default_save.bin` 是**旧端 protobuf**，新端读不了 → `loadDefaultSeed()`
-  **不再发送**它（以前会 POST 上去然后被后端正确拒绝，用户看到一片红字）。
+  ★★★ 新端种子档（2026-12-06 三次订正后的**最终口径**）：仓库里的 `default_save.bin` 是**旧端 protobuf**，
+  但**能转** → `loadDefaultSeed()` **一律发给后端**，由 `/api/bin/upload` 自动转换并回 `migrated/report`，
+  前端如实打印「搬过来什么 / 丢掉什么」。
+  （历史：曾经「直接 POST → 被拒 → 红字」，又曾经「新端干脆不发 + 提示没有配套种子档」——
+   后者在转换器上线后就是谎话，用户当场指出。**别再改回「不发」那一版。**）
   ⚠ 判端版本要看 `/api/health` 的 `saveFormat`：走到 `loadDefaultSeed()` 时 `G.saveFormat` 还是 `"legacy"`。
 - ★★ **服务端产物也叫 `cecilia.exe`，不是 `remielle.exe`**（2026-12-06 用户报「启动不了」）。
   `F:\3.2\cecilia\zig-out\bin\` 里只有 `cecilia.exe`。`server_console.build_server_cmd()`
