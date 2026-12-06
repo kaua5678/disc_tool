@@ -492,9 +492,8 @@ button:active:not(:disabled){transform:translateY(1px)}
       <h3>存档状态</h3>
       <div class="hint" id="localSaveEcho" title="这是浏览器 localStorage 里的草稿，不是游戏存档。启动时优先读磁盘上的 USD_<uid>.bin；只有磁盘读不到时才回退到这份草稿。">浏览器草稿（刷新不丢，不是游戏存档）：空</div>
       <input type="file" id="fileBin" accept=".bin,application/octet-stream,*/*" style="display:none" data-page-node-id="FmVNP9eMgqyJ5THxElBsHY"/>
-      <div class="hint" data-page-node-id="r9WYyE92bQR3CRDAz8ygQr">
-        导入 = 选文件；导出 = 浏览器下载（不会写进任何游戏目录）。<br data-page-node-id="TyjeGgPiU0M78uABIL7OJV"/>
-        下载后自己复制到私服的 <code data-page-node-id="4BgWFUaB6zuPLeieHujnUa">Persistent/LocalStorage/</code> 即可。
+      <div class="hint" id="exportWhere" data-page-node-id="r9WYyE92bQR3CRDAz8ygQr">
+        导入 = 选文件；导出 = 浏览器下载（不会写进任何游戏目录）。
       </div>
       <div class="hint" id="gearStat" data-page-node-id="Ajm6wBEOMFxTM2sjnUDpdJ"></div>
       <div class="log" id="log" data-page-node-id="WKPYN5MH5V4tm31cCa4gol">先「导入 bin」或「读本机存档」，再选角色配装。</div>
@@ -597,6 +596,83 @@ function bagEquipUidOf(equipUid) {
   const raw = Number(equipUid || 0);
   if (!raw) return null;
   return isNewSave() ? raw : (raw - EQUIP_UID_OFFSET);
+}
+
+
+/**
+ * 背包里下一个可用的 uid。
+ *
+ * ★★★ 2026-12-08（真 bug，用户报「音擎 uid 非法（0，服务端要求 >=1）」）：
+ *   以前这里写死 `reduce((m, x) => Math.max(m, x.uid), -1)`，空背包时算出 -1，
+ *   加出来的东西 uid = 0 —— **新端 uid 从 1 起，0 非法**（服务端直接拒这个档）。
+ *   旧端 uid 从 0 起（0x010000 才是「没戴」），所以下限要按端区分，不能一刀切。
+ */
+function nextBagUid(list) {
+  const floor = isNewSave() ? 1 : 0;
+  const maxUid = (list || []).reduce((m, x) => Math.max(m, Number(x.uid) || 0), floor - 1);
+  return maxUid + 1;
+}
+
+
+function repairBadUids() {
+  // ★★★ 2026-12-08（真 bug，用户报「音擎 uid 非法（0，服务端要求 >=1）」）：
+  //   新端 uid 从 1 起，**0 非法**（服务端直接拒这个档）。
+  //   老草稿（localStorage）里存着 uid 0 的条目 —— 那是空背包时用旧算法
+  //   （`reduce(..., -1)`）加出来的。载入后每次自定/导出都会被后端拒。
+  //
+  //   旧端 uid 合法从 0 起（0x010000 才是「没戴」），所以**只在新端修**。
+  //   只修 uid <= 0；重复 uid 交给后端 gear2_io（它会重新发号）。
+  if (!isNewSave() || !G.data) return 0;
+  let fixed = 0;
+  // 音擎和盘是**两套独立的 uid 空间**（存档里 counters 也是 weapon / equipment 分开），
+  //   所以不能共用一个 used 集合 —— 否则音擎占了 1，盘就跳到 2，白白浪费号。
+  const usedW = new Set();
+  const usedE = new Set();
+  const fresh = (used) => { let u = 1; while (used.has(u)) u++; used.add(u); return u; };
+
+  // ---- 音擎 ----
+  // uid <= 0 的音擎本来就没被任何角色指着（新端 weaponUid 0 = 没戴），
+  //   所以重新发号不会弄丢佩戴关系。
+  for (const w of (G.data.weapons || [])) {
+    const u = Number(w.uid) || 0;
+    if (u <= 0) {
+      const nu = fresh(usedW);
+      w.uid = nu;
+      fixed++;
+    } else {
+      usedW.add(u);
+    }
+  }
+
+  // ---- 驱动盘 ----
+  // 同一件盘可能同时出现在「角色的盘位」和「背包」里（卸下又穿回会留引用），
+  //   那是**同一件盘**，必须拿到同一个新号，不能拆成两件。
+  //   按**对象身份**去重：穿在身上时两处是同一个 JS 对象。
+  const discObjs = [];
+  const seenObj = new Set();
+  const pushDisc = (d) => {
+    if (!d || seenObj.has(d)) return;
+    seenObj.add(d);
+    discObjs.push(d);
+  };
+  for (const a of (G.data.agents || [])) {
+    for (const d of (a.discs || [])) pushDisc(d);
+  }
+  for (const d of (G.data.bagDiscs || [])) pushDisc(d);
+
+  // 先把合法的 uid 占住，再给非法的重新发号。
+  for (const d of discObjs) {
+    const u = Number(d.uid) || 0;
+    if (u > 0) usedE.add(u);
+  }
+  for (const d of discObjs) {
+    const u = Number(d.uid) || 0;
+    if (u <= 0) {
+      d.uid = fresh(usedE);
+      fixed++;
+    }
+  }
+  return fixed;
 }
 
 function discStar() {
@@ -722,6 +798,10 @@ function serializeWork() {
   return {
     v: 1,
     savedAt: new Date().toISOString(),
+    // ★ 2026-12-08：端版本必须进草稿。以前没存，restoreWork() 载入时 applyGear
+    //   看不到 format → G.saveFormat 退回默认 "legacy" → 新端档在草稿里
+    //   被当成旧端（音擎/盘的 uid 偏移算错，穿戴关系全乱）。
+    format: d.format || G.saveFormat || "legacy",
     playerUid: d.playerUid ?? (+$("saveUid").value || 666),
     agents: d.agents || [],
     weapons: d.weapons || [],
@@ -770,10 +850,27 @@ function clearWork() {
   localStorage.removeItem(WORK_KEY);
   updateLocalSaveEcho(null);
 }
+/**
+ * 老草稿（2026-12-08 之前存的）没有 format 字段。
+ * 用 origRaw 的头 4 字节判断：新端存档的 file_version 是 10..15 的小端 u32，
+ * 旧端 protobuf 开头不是这个范围。猜不出来就返回 null（前端按 legacy 处理）。
+ */
+function guessFormatFromOrigRaw(origRaw) {
+  if (!origRaw) return null;
+  try {
+    const bin = atob(origRaw);
+    if (bin.length < 4) return null;
+    const v = (bin.charCodeAt(0) | (bin.charCodeAt(1) << 8)
+      | (bin.charCodeAt(2) << 16) | (bin.charCodeAt(3) << 24)) >>> 0;
+    return (v >= 10 && v <= 15) ? "remielle2" : "legacy";
+  } catch (e) { return null; }
+}
 function restoreWork() {
   const snap = loadWork();
   if (!snap) return false;
   applyGear({
+    // ★ 2026-12-08：把草稿里的端版本带回来（老草稿没这个键就按 origRaw 头猜）。
+    format: snap.format || guessFormatFromOrigRaw(snap.origRaw),
     playerUid: snap.playerUid,
     extraFields: snap.extraFields,
     origRaw: snap.origRaw,
@@ -809,17 +906,21 @@ function updateLocalSaveEcho(savedAt) {
     ? "浏览器草稿（刷新不丢，不是游戏存档）：" + new Date(savedAt).toLocaleString()
     : "浏览器草稿（刷新不丢，不是游戏存档）：空";
 }
-// 首次启动默认档（项目内的 USD_666 种子）：解析不写盘，仅载入编辑器
+// 首次启动默认档（项目内的种子档 default_save.bin）：解析不写盘，仅载入编辑器
 //
-// ★★★ 2026-12-06（第二次订正）：**旧端种子档现在会自动转成新端格式载入**。
-//   历史：① 最早这里直接把旧端 protobuf 发给后端 → 被正确拒绝 → 用户看到一片红字；
-//         ② 我把它改成「新端干脆不发、提示没有配套种子档」—— 那在**转换器写好之前**是对的；
-//         ③ 后来 `migrate_legacy.py` 上线（用户原话：「你把旧格式改成新格式啊。
-//            转不了的就丢了，难道新端玩不了装备命座武器自定义吗」），
-//            所以第 ② 步那段提示**已经过期**，还留着就变成自相矛盾的谎话（用户当场指出）。
-//   现在：不管哪一端，种子档都发给后端 —— 后端认得旧端档就会自动转，
-//         并回 `migrated/report` 告诉我们搬了什么、丢了什么。
-//   新端第一次登录时服务端自己也会 initDefaults 造档，但那是「另一条路」，不是唯一的路。
+// ★★★ 2026-12-07（**口径已变，用户要求**）：「把默认直接转化为新端，然后把新端存为默认不就行了，
+//   为什么要找兜底还要转化呢」。
+//   → 仓库里的 `default_save.bin` 现在**就是新端格式（v15）**，不再是旧端 protobuf。
+//     所以正常情况下这里**走不到「转换」那条路**，直接就是原样载入。
+//   → 只有用户自己拿一份**旧端**档去「导入 bin」时才需要转换（`/api/bin/upload` 仍然自动转，
+//     那条能力没删，用户 2026-12-06 明确要求过「转不了的就丢了，难道新端玩不了…」）。
+//
+//   历史（别再改回去）：
+//     ① 种子档曾是旧端 protobuf → 新端直接 POST 被拒 → 一片红字；
+//     ② 改成「新端不发、提示没有配套种子档」→ 转换器上线后成了谎话；
+//     ③ 改成「一律发给后端自动转换」→ 能用，但每次启动都在屏幕上打「旧端转新端」，
+//        用户看到就懵：「我已经转化过了，为什么还要转」。
+//     ④ 现在：**种子档本身就是新端**，载入即用，一个字不用转。
 async function loadDefaultSeed() {
   log("载入默认档 default_save.bin …");
   try {
@@ -831,14 +932,31 @@ async function loadDefaultSeed() {
     const chunk = 0x8000;
     for (let i = 0; i < u8.length; i += chunk) s += String.fromCharCode.apply(null, u8.subarray(i, i + chunk));
     const b64 = btoa(s);
-    const data = await api("/api/bin/upload", { playerUid: 666, base64: b64, fileName: "default_save.bin" });
+    // ★★★ 2026-12-07 用户问「你确定我载入这个存档会有效吗 进去不是全空么」——**他是对的**。
+    //   以前这里 uid 写死 666：`playerUid: 666` + 载入后把输入框也设成 666，
+    //   于是「载入默认档 → 部署」写的是 `666.bin`，而服务端读的是 `<账号uid>.bin`
+    //   （本机是 `players/1.bin`）→ 部署完游戏里**一点变化都没有**，看着就是「全空」。
+    //   实测：沙箱里部署后只有 666.bin，服务端要的 1.bin 根本不存在。
+    //   现在：uid 取「这台机器上服务端真正会读的那个」——/api/saves 里已有的那份；
+    //         没有就用 1（新端 uid 从 1 起，cecilia initDefaults 也是 1），绝不再用 666。
+    let seedUid = 1;
+    try {
+      const r = await api("/api/saves");
+      const list = (r && r.saves) || [];
+      if (list.length) {
+        const newest = list.slice().sort((a, b) => (b.mtime || 0) - (a.mtime || 0))[0];
+        if (Number(newest.uid)) seedUid = Number(newest.uid);
+      }
+    } catch { /* 读不到就用 1 */ }
+    const data = await api("/api/bin/upload", { playerUid: seedUid, base64: b64, fileName: "default_save.bin" });
     if (data.ok && data.gear) {
-      $("saveUid").value = 666;
+      // ★ 输入框必须跟过去，否则后面「部署」还会写错 uid
+      $("saveUid").value = seedUid;
+      G.uidTouched = false;   // 这是我们替他定的，不算「用户手填」
       applyGear(data.gear);
       scheduleSaveWork(); // 把默认档固化为本地存档，下次直接恢复
-      // ★ 种子档是旧端 protobuf，后端会自动转成新端格式（见文件头的 2026-12-06 订正）。
-      //   转换必须**如实收支**：搬了什么、丢了什么都要说出来，不能只报「已载入」。
       if (data.migrated) {
+        // 理论走不到（仓库种子已是新端）。万一用户换了份旧种子，仍然如实收支，不假装。
         const r = data.report || {};
         const left = r.dropped || {};
         toast("默认档是旧端格式，已自动转换成新端");
@@ -848,11 +966,13 @@ async function loadDefaultSeed() {
             + `音擎 ${r.weapons || 0} · 驱动盘 ${r.equipment || 0}`);
         log(`  丢掉（新端存储里没有这些字段）：技能等级 ${left.skills || 0} 个角色`
             + (left.buddy ? " · 邦布养成" : "")
+            + (left.awake_no_template ? ` · 潜能激发（新端没这些角色的模板）${left.awake_no_template} 个` : "")
             + " · 盘/音擎的等级星级", "warn");
       } else {
         toast("已载入默认档");
       }
-      log(`已载入默认档：${data.gear.agents.length} 角色 · ${data.gear.weapons.length} 武器 · ${data.gear.bagDiscs.length} 背包盘`);
+      log(`已载入默认档（${data.format === "remielle2" ? "新端 v15" : "旧端"}，目标 uid ${seedUid}）：`
+          + `${data.gear.agents.length} 角色 · ${data.gear.weapons.length} 武器 · ${data.gear.bagDiscs.length} 背包盘`);
     } else {
       log("默认档解析失败：" + (data.error || "?"), "err");
     }
@@ -914,6 +1034,23 @@ async function deployToLocal() {
   }
 }
 
+/**
+ * 部署前核对 uid：这台机器上服务端真正会读的是哪个文件？
+ *
+ * ★★★ 2026-12-07 用户问「你确定我载入这个存档会有效吗 进去不是全空么」：
+ *   如果输入框写 666、目录里只有 1.bin，我们会**默默写一个 666.bin**，
+ *   服务端永远不读它 —— 表现就是「部署成功、游戏里全空」。这种静默失败必须拦。
+ *   返回 {ok, uid, files, fixable}：fixable=true 表示「目录里只有另一个 uid 的档」。
+ */
+async function checkDeployUid(uid) {
+  try {
+    const r = await api("/api/saves");
+    const saves = (r && r.saves) || [];
+    if (!saves.length) return { ok: true, uid, files: [], fixable: false };   // 空目录 = 首次建号，写哪个都对
+    if (saves.some(s => Number(s.uid) === Number(uid))) return { ok: true, uid, files: saves, fixable: false };
+    return { ok: false, uid, files: saves, fixable: true };
+  } catch { return { ok: true, uid, files: [], fixable: false }; }   // 接口挂了不拦（宁可放行也不卡死）
+}
 async function deployToLocalInner() {
   if (!G.data) { log("先载入存档", "err"); return; }
   // ★ 只按「存档目录能不能写」判断，不要看状态徽章的 class：
@@ -927,11 +1064,45 @@ async function deployToLocalInner() {
     return;
   }
   if (h.saveDirOk !== true) {
-    log(`存档目录不可用${h.saveDir ? "：" + h.saveDir : ""}`
-      + "（点右上角「📁 路径」指定 remielle / 存档目录，或先「导出 bin」手动部署）", "err");
+    // ★★ 2026-12-08（朋友那台机器的真实诉求）：
+    //   「服务端还没下好，能不能让我改盘子导出？」—— **能**。
+    //   以前这里是直接 return + 一句红字，用户就以为整个功能废了。
+    //   现在：**自动降级成「导出 bin（下载）」**（导出不需要存档目录），
+    //   并说清文件该放到哪（按工作集的真实格式给路径）。
+    //   用户原话：「他暂时重新下载服务器，这时候能让他改盘子导出吗」→ 能。
+    const isNew = G.saveFormat === "remielle2";
+    const where = isNew
+      ? "新端服务端的 cecilia-storage\\players\\ 目录（文件名就是 <uid>.bin）"
+      : "私服的 Persistent\\LocalStorage\\ 目录";
+    log("存档目录还没探到" + (h.saveDir ? "（" + h.saveDir + "）" : "")
+      + " —— 服务端没装好时也能改盘：现在直接导出 bin，"
+      + "下载后把文件放到 " + where + " 即可。", "warn");
+    toast("存档目录没探到，已改为导出 bin");
+    await exportBin();
     return;
   }
-  const uid = +$("saveUid").value || 666;
+  let uid = +$("saveUid").value || 666;
+
+  // ★★★ 2026-12-07：先确认「这个 uid 的档服务端真的会读」。
+  //   以前写 666 而目录里只有 1.bin 时，会**悄悄写一个没人读的 666.bin**，
+  //   界面上还报「部署成功」—— 用户看到的就是「进去全空」（用户原话：
+  //   「你确定我载入这个存档会有效吗 进去不是全空么」）。
+  {
+    const chk = await checkDeployUid(uid);
+    if (!chk.ok) {
+      const others = chk.files.map(s => `${s.name}（uid ${s.uid}）`).join("、");
+      const go = confirm(
+        `存档目录里没有 uid ${uid} 的档，实际只有：${others}。\n\n`
+        + `继续写会生成 ${uid}.bin —— 服务端只读它自己那个 uid 的文件，`
+        + `所以游戏里不会有任何变化。\n\n`
+        + `点「确定」改成写 ${chk.files[0].uid}.bin（推荐）`
+        + `，点「取消」中止。`);
+      if (!go) { log(`部署已取消：目录里没有 uid ${uid} 的档（实际有 ${others}）`, "err"); return; }
+      uid = Number(chk.files[0].uid);
+      $("saveUid").value = String(uid);
+      log(`已把目标 uid 改成 ${uid}（目录里真实存在的那个档）`, "warn");
+    }
+  }
 
   // ★★★ 2026-12-04 重做：**踢人是唯一权威**，不再用日志推在线状态当闸门。
   //
@@ -978,7 +1149,7 @@ async function deployToLocalInner() {
 
   const elsewhere = await diskChangedElsewhere();
   if (elsewhere && !confirm(
-    `注意：磁盘上的 USD_${uid}.bin 在 ${new Date(elsewhere.mtime * 1000).toLocaleString()} 被别处改过`
+    `注意：磁盘上的 ${saveFileNameLabel(uid)} 在 ${new Date(elsewhere.mtime * 1000).toLocaleString()} 被别处改过`
     + `（这个页面载入的是 ${new Date(G.diskMtime * 1000).toLocaleString()} 那份）。\n`
     + `继续会用**当前页面**的工作集覆盖它，别处的改动会丢。确定要覆盖吗？`)) return;
 
@@ -1013,7 +1184,7 @@ async function deployToLocalInner() {
   }
   if (typeof data.mtime === "number") G.diskMtime = data.mtime;
   G.diskWarned = false;
-  log(`已部署到本机 USD_${uid}.bin（${data.bytes} 字节）${problems.length ? " · 带着坏盘位强行写入" : ""}`);
+  log(`已部署到本机 ${saveFileNameLabel(uid)}（${data.bytes} 字节）${problems.length ? " · 带着坏盘位强行写入" : ""}`);
   toast("已部署到本机存档");
 }
 
@@ -1181,7 +1352,20 @@ async function api(path, body) {
       body: body ? JSON.stringify(body) : undefined,
     });
   } catch (e) {
-    return { ok: false, error: `连不上后端 ${API}（server.py 没在跑？）` };
+    // ★ 2026-12-08（用户报「启动游戏失败：连不上后端（server.py 没在跑？）」）：
+    //   这句话太吓人，而且没说清「那游戏还能不能玩」。真相是：
+    //   **游戏服务端（cecilia/remielle）和工具后端（server.py）是两个东西** ——
+    //   工具后端挂了只影响「读写存档/改盘」，**不影响游戏本身**，
+    //   游戏服务端照样能跑，你照样能登录玩。
+    //   所以这句话要说清楚，别让人以为整个游戏都不能玩了。
+    return {
+      ok: false,
+      error: `连不上工具后端 ${API}（server.py 进程不在了或崩了）。`
+        + `这**不影响游戏**——游戏服务端是另一个进程，照常能玩；`
+        + `只是这里的「导出/部署存档」暂时用不了。`
+        + `关掉工具重开一次即可（后端的崩溃日志在 logs/backend.log）。`,
+      backendDown: true,
+    };
   }
   const data = await res.json().catch(() => ({}));
   if (!res.ok && !data.error) {
@@ -2649,8 +2833,8 @@ function renderEditor() {
     }
     const refine = +$("eWeaponAddRefine").value || 5;
     const star = +$("eWeaponAddStar").value || 5;
-    const maxUid = (G.data.weapons || []).reduce((m, x) => Math.max(m, x.uid), -1);
-    const w = { uid: maxUid + 1, id, level: 60, star, refine };
+    // ★ 2026-12-08：别再用 `reduce(..., -1)` —— 空背包时会算出 uid 0（新端非法）。
+    const w = { uid: nextBagUid(G.data.weapons), id, level: 60, star, refine };
     const existed = (G.data.weapons || []).some(x => x.id === id);
     G.data.weapons = [...(G.data.weapons || []), w].sort((x, y) => x.uid - y.uid);
     G.data.changedWeapons = true;   // 不改词条也要重编码，否则武器段走「原样保留原档字节」
@@ -3813,6 +3997,26 @@ function applyRetrofit(ag, changed, stat) {
 /** 顶部状态行「存档角色 / 穿着 / 背包」。
  *  以前只在「载入存档」时算一次，编辑过程中从不刷新，看着就像「加了盘子仓库数量不变」——
  *  所以现在每次重绘角色列表/编辑器都按当前数据现算。 */
+/**
+ * 「导出后要放到哪」—— 按**当前工作集的格式**说，不按服务端装没装。
+ *
+ * ★ 2026-12-08（朋友那台机器）：服务端还没下好时，工具探不到新端目录，
+ *   以前这里只会说「复制到 Persistent/LocalStorage/」—— 那是**旧端**的路径，
+ *   新端放那儿服务端根本不读 → 玩家看到的就是「改了没用」。
+ *   现在按工作集的真实格式给对应路径（后端已按内容认格式了）。
+ */
+function updateExportWhere() {
+  const el = $("exportWhere");
+  if (!el) return;
+  const isNew = G.saveFormat === "remielle2";
+  el.innerHTML = isNew
+    ? '导入 = 选文件；导出 = 浏览器下载（不会写进任何游戏目录）。<br>'
+      + '下载后把文件放到新端服务端目录的 <code>cecilia-storage/players/</code> '
+      + '（文件名就是 <code>&lt;uid&gt;.bin</code>）。'
+    : '导入 = 选文件；导出 = 浏览器下载（不会写进任何游戏目录）。<br>'
+      + '下载后自己复制到私服的 <code>Persistent/LocalStorage/</code> 即可。';
+}
+
 function updateGearStat() {
   const el = $("gearStat");
   if (!el) return;
@@ -3821,13 +4025,18 @@ function updateGearStat() {
   const worn = (d.agents || []).reduce((n, a) => n + (a.discs || []).filter(Boolean).length, 0);
   const bag = (d.bagDiscs || []).filter(Boolean).length;
   const rosterN = (d.roster || S.roster || []).length;
+  const bare = (d.agents || []).filter(a => !(a.discs || []).some(Boolean)).length;
   el.textContent =
-    `存档角色 ${(d.agents || []).length} / 资源表 ${rosterN} · 穿着 ${worn} · 背包 ${bag}`;
+    `存档角色 ${(d.agents || []).length} / 资源表 ${rosterN} · 穿着 ${worn} · 背包 ${bag}`
+    // ★ 2026-12-07：用户看到「6 个空格」会以为装备全丢了（那个角色本来就没穿）。
+    //   把「几件在角色身上 / 几件在背包 / 几个角色空身」直接摊在状态行上。
+    + (worn ? `（${bare} 个角色身上没盘，装备在「仓库」里）` : "");
   el.title =
     `穿着 ${worn} 件（戴在角色身上）· 背包 ${bag} 件（空闲盘）。\n`
     + `把盘退回背包的三种操作：拖到虚线区卸下 / 点「清空该位置」/ 「一键生成」覆盖时旧盘自动退回。\n`
     + `注意：在「编辑位置」里点「应用到该位置」是**改写这一件盘**（uid 不变，所以背包数量不变）；`
     + `想保留原来那件，先点「清空该位置」让它退回背包，再配新的。`;
+  updateExportWhere();
 }
 
 function applyGear(g) {
@@ -3910,8 +4119,20 @@ function applyGear(g) {
   if (_staleStatNameCount > 0) {
     log(`已按资源表校正 ${_staleStatNameCount} 件盘的词条名（不影响写盘，存档里只存 key）`);
   }
+  // ★ 2026-12-08：老草稿里存着 uid=0 的音擎/盘（新端 uid 必须 >= 1）——
+  //   不修的话每次自定/导出都被后端拒（「音擎 uid 非法（0…）」）。
+  const _fixedUids = repairBadUids();
+  if (_fixedUids > 0) {
+    log(`已修正 ${_fixedUids} 条 uid 非法的条目（新端 uid 必须 >= 1）`);
+  }
 
-  G.selected = agents[0]?.id ?? null;
+  // ★★★ 2026-12-07 用户报「我默认档的装备全没有啊」：
+  //   数据其实一件没少（种子 236 件穿着 + 131 件背包），但**默认选中第一个角色**，
+  //   而存档里排最前的 1061（可琳）本来就没穿盘 —— 一打开就是 6 个空格，
+  //   看着就像「装备全没了」。改成优先选**第一个身上有装备的角色**，
+  //   全都空才退回第一个（并让顶部状态行把「穿着 / 背包」说清楚）。
+  const firstWithGear = agents.find(a => (a.discs || []).some(Boolean));
+  G.selected = (firstWithGear || agents[0])?.id ?? null;
   G.slot = 0;
   setDirty(false);
   updateGearStat();
@@ -3924,7 +4145,7 @@ function applyGear(g) {
 async function importBinFile(file) {
   const uidInput = $("saveUid");
   // 文件名带 uid（USD_123.bin）时自动带上，省得导出时 uid 对不上
-  const m = /USD_(\d+)\.bin$/i.exec(file.name);
+  const m = /(?:USD_)?(\d+)\.bin$/i.exec(file.name);
   if (m && +m[1] !== (+uidInput.value || 666)) {
     uidInput.value = m[1];
     log(`UID 已按文件名设为 ${m[1]}`);
@@ -4017,15 +4238,29 @@ async function exportBin() {
   // 软提醒：不拦下载（2026-11-07 用户要求「只做软提醒，不要强制不准导出」）
   const ew = (data.check && data.check.warnings) || [];
   if (ew.length) log("提醒（不影响导出）：" + ew.join("；"), "warn");
-  const bin = Uint8Array.from(atob(data.base64), c => c.charCodeAt(0));
-  downloadBlob(new Blob([bin], { type: "application/octet-stream" }), `USD_${$("saveUid").value||666}.bin`);
+  // ★ 2026-12-08：atob 对非法 base64 会抛 DOMException（InvalidCharacterError），
+  //   而 exportBin 是 await 链上的 —— 抛出去会让整个调用链崩掉（页面直接白屏/无响应）。
+  //   后端要是没给 base64（比如 stub/异常返回），这里要优雅降级，别炸。
+  let bin;
+  try {
+    bin = Uint8Array.from(atob(String(data.base64 || "")), c => c.charCodeAt(0));
+  } catch (e) {
+    log("导出失败：后端返回的文件数据不合法（" + (e && e.message ? e.message : e) + "）", "err");
+    return;
+  }
+  if (!bin.length) {
+    log("导出失败：后端没返回文件内容", "err");
+    return;
+  }
+  downloadBlob(new Blob([bin], { type: "application/octet-stream" }),
+    saveFileNameLabel(+$("saveUid").value || 666));
   setDirty(false);
-  log(`已下载 USD_${$("saveUid").value||666}.bin（${data.bytes} 字节）— 字段 ${(data.check?.fields||[]).join(",")}`);
+  log(`已下载 ${saveFileNameLabel(+$("saveUid").value || 666)}（${data.bytes} 字节）— 字段 ${(data.check?.fields||[]).join(",")}`);
 }
 
 async function loadLocal() {
   const uid = +$("saveUid").value || 666;
-  log(`读本机 USD_${uid}.bin …`);
+  log(`读本机 ${saveFileNameLabel(uid)} …`);
   const data = await api(`/api/gear?uid=${uid}`);
   if (data.error) { log("读取失败: " + data.error, "err"); return; }
   applyGear(data);
@@ -4052,7 +4287,13 @@ async function refreshHealth() {
       d.remiellePath ? `remielle：${d.remiellePath}` : "remielle：未探测到",
       d.rmctlPath ? `rmctl：${d.rmctlPath}` : "rmctl：未找到（remielle 没编译？）",
       d.saveDir ? `存档目录：${d.saveDir}${d.saveDirOk === false ? "（不存在！）" : ""}` : "存档目录：未找到",
-      d.clientPath ? `客户端：${d.clientPath}` : "客户端：未找到",
+      d.clientPath ? `客户端（探测）：${d.clientPath}` : "客户端（探测）：未找到",
+      // ★ 2026-12-08：clientPath 是 locate.client_in() 的探测值，clientRunPath 才是
+      //   真启动会用的那个（config.json 的 client_exe 优先）。两者不同源，别只报一个。
+      d.clientRunPath ? `客户端（真启动会用）：${d.clientRunPath}` : "客户端（真启动会用）：未找到",
+      d.clientRunPath && d.clientPath && d.clientRunPath !== d.clientPath
+        ? "⚠ 探测到的和真启动用的不是同一个！config.json 的 client_exe 决定了真启动用哪个"
+        : "",
       d.pathSource ? `路径来源：${d.pathSource}` : "",
       ...(d.pathProblems || []).map(p => "! " + p),
       d.pathsOk === false ? "点这里打开「路径设置」手动指定" : "点「📁 路径」可查看/修改路径",
@@ -4094,7 +4335,14 @@ function renderGameButtons(st) {
         (st.serverRunning === null || st.serverRunning === undefined)
           ? "点一下启动游戏"
           : (st.serverRunning ? "点一下启动游戏：服务端在跑 → 只补开客户端" : "点一下启动游戏：服务端没跑 → 连服务端一起起"),
-        st.clientExe ? "客户端：" + st.clientExe : "客户端：由 launch.py 自己探测（没探到就去「📁 路径」指定游戏根）",
+        // ★ 2026-12-08：优先报「真启动会用的那个」（clientRunPath），
+        //   clientExe 只是探测值 —— config.json 的 client_exe 会让真启动走另一条链。
+        st.clientRunPath
+          ? "客户端（真启动会用）：" + st.clientRunPath + (st.clientRunWhy ? "  [" + st.clientRunWhy + "]" : "")
+          : (st.clientExe ? "客户端：" + st.clientExe : "客户端：由 launch.py 自己探测（没探到就去「📁 路径」指定游戏根）"),
+        st.clientRunPath && st.clientExe && st.clientRunPath !== st.clientExe
+          ? "⚠ 探测到的客户端和真启动用的不是同一个（config.json 的 client_exe 优先）"
+          : "",
         "只改盘子不用点它；启动过程在它自己的控制台窗口里",
       ].join("\n")
     : "没找到游戏客户端（remielle.exe）—— 先去「📁 路径」指定游戏根，或用 start.bat 起";
@@ -4194,6 +4442,10 @@ $("fileBin").onchange = (e) => {
   if (f) importBinFile(f);
   e.target.value = "";
 };
+// ★ 2026-12-07：用户亲手改过 uid 就别再自动改回去（resolveBootUid 尊重这个标记）
+if ($("saveUid")) {
+  $("saveUid").addEventListener("input", () => { G.uidTouched = true; });
+}
 $("btnExport").onclick = exportBin;
 $("btnLoadLocal").onclick = loadLocal;
 $("btnLoadDefault").onclick = () => {
@@ -4350,6 +4602,47 @@ function agentCodeById(avatarId) {
   return a ? a.name : "";
 }
 
+/**
+ * 这台机器上「该读哪个 uid 的存档」——启动时必须问后端，**不能信输入框里的 666**。
+ *
+ * ★★★ 2026-12-07 用户报：「说什么旧端转化为新端，但是我已经转化过了，为什么不直接加载默认新端？」
+ *   根因：启动时 `const uid = +saveUid.value || 666`（输入框默认 666）。新端（cecilia）的
+ *   存档是 `cecilia-storage/players/<uid>.bin`，**服务端给的 uid 是 1**（不是 666）。
+ *   于是 `/api/gear?uid=666` 404 → 磁盘读不到 → 回退浏览器草稿 → 再回退**旧端种子档**
+ *   → 界面上就打出「默认档是旧端格式，已自动转换成新端」—— 用户明明已经转过、也该读真实档。
+ *
+ * 现在的顺序：① 输入框里**用户自己动过**的值（最高优先，他想看别的 uid 就看）
+ *             ② 存档目录里**唯一/最新的那个** <uid>.bin（/api/saves 给的）
+ *             ③ 都没有才用 666（旧端 USD_666 的老习惯 + 种子档的 uid）。
+ * 返回 {uid, source}，source 只用于日志。
+ */
+/** 当前端版本下的存档文件名（新端 `<uid>.bin` / 旧端 `USD_<uid>.bin`）。
+ *  只是**显示**用：以前日志和弹窗一律写 `USD_<uid>.bin`，新端用户看着对不上号。 */
+function saveFileNameLabel(uid) {
+  return (G.saveFormat === "remielle2" ? `${uid}.bin` : `USD_${uid}.bin`);
+}
+
+async function resolveBootUid() {
+  const el = $("saveUid");
+  const typed = el ? Number(el.value) : NaN;
+  // 用户动过输入框（或在草稿里存过 uid）就尊重他 —— 别拿探测结果去改他填的值。
+  if (el && G.uidTouched && typed) return { uid: typed, source: "输入框（你手填的）" };
+  try {
+    const r = await api("/api/saves");
+    const list = (r && r.saves) || [];
+    if (list.length) {
+      // 最新的一份优先（多账号/多角色时也有确定行为）
+      const newest = list.slice().sort((a, b) => (b.mtime || 0) - (a.mtime || 0))[0];
+      const uid = Number(newest.uid);
+      if (uid) {
+        const many = list.length > 1 ? `（目录里还有 ${list.length - 1} 份，取最新那份）` : "";
+        return { uid, source: `存档目录里的 ${newest.name}${many}` };
+      }
+    }
+  } catch { /* 后端不通就退回 666，下面会用种子档兜底 */ }
+  return { uid: 666, source: "存档目录里没有 <uid>.bin，先用 666" };
+}
+
 // load roster / suits / stats for display + missing agents
 async function loadData() {
   try {
@@ -4367,27 +4660,52 @@ async function loadData() {
     log(`资源表（${S.dataVersion || "版本未知"}）：${S.roster.length} 角色 · ${S.suits.length} 套装 · ${S.stats.length} 词条`);
     if (G.data) { applyGear(G.data); return; }
 
-    // 启动顺序（2026-11 改）：**磁盘上的真实存档优先**
+    // 启动顺序：**磁盘上的真实存档优先**
     //   用户的原话：「默认就该用游戏里的档，每次改动都是基于现状才好」。
     //   以前这里先 restoreWork()（浏览器 localStorage 草稿），会拿旧草稿盖掉
     //   游戏里的最新进度 —— 一旦用户在游戏里练了东西，工具里还是老数据，
     //   改完部署就把进度冲没了。
-    //   现在：① 先读 USD_<uid>.bin（游戏里的现状）
-    //         ② 读不到（没存档目录/没文件）才退回草稿
-    //         ③ 再没有才用内置种子 default_save.bin
+    //   ★★ 2026-12-07 再修一次（用户报「我已经转化过了，为什么不直接加载默认新端」）：
+    //     uid 以前写死取输入框的 666，而新端存档叫 1.bin —— 于是永远 404，
+    //     一路回退到**旧端种子档**，屏幕上就出现「旧端格式已自动转换」那句让人莫名其妙的话。
+    //     现在先问后端「存档目录里实际有哪些 <uid>.bin」，用真实的那个 uid。
+    //   顺序：① 读磁盘上真实存档 → ② 读不到才退回草稿 → ③ 再没有才用内置种子。
+    let bootErr = "";
+    let bootUid = null;
     try {
-      const uid = +(document.getElementById("saveUid")?.value || 666);
+      const pick = await resolveBootUid();
+      const uid = pick.uid;
+      bootUid = uid;
       const r = await fetch(`${API}/api/gear?uid=${uid}&_=${Date.now()}`);
       if (r.ok) {
         const gear = await r.json();
         if (gear && gear.agents && gear.agents.length) {
           applyGear(gear);
+          const el = document.getElementById("saveUid");
+          if (el) el.value = String(uid);
           scheduleSaveWork();
-          log(`已自动读取本机存档 USD_${uid}.bin：${gear.agents.length} 角色 · ${(gear.weapons||[]).length} 武器（改动将基于当前进度）`);
+          log(`已自动读取本机存档（${saveFileNameLabel(uid)}）：${gear.agents.length} 角色 · ${(gear.weapons||[]).length} 武器`
+              + `（uid ${uid} · 来源：${pick.source}；改动将基于当前进度）`);
           return;
         }
+      } else {
+        // ★ 2026-12-08（现象 C）：读档失败**不要静默吞掉**。
+        //   以前这里 catch 掉一切，用户看到的只是「工具里没装上东西」，
+        //   根本不知道自己的存档目录里躺着一个**旧端 protobuf 档**（被改名成了 <uid>.bin）。
+        //   后端会直接说「这不是新端存档：文件开头是旧端 protobuf 的字节」——
+        //   把它显示出来，用户就知道该怎么修。
+        try {
+          const j = await r.json();
+          bootErr = (j && j.error) || `HTTP ${r.status}`;
+        } catch (e) { bootErr = `HTTP ${r.status}`; }
       }
-    } catch (e) { /* 读不到就往下走 */ }
+    } catch (e) { bootErr = String(e); }
+    if (bootErr) {
+      log(`读本机存档（${saveFileNameLabel(bootUid ?? 666)}）失败：${bootErr}`, "err");
+      log("提示：如果是「旧端 protobuf」字样，说明存档目录里躺着一个旧端档"
+        + "（被改名成了 <uid>.bin）。用工具的「导入 bin」会自动转换，"
+        + "或者把那个文件删掉、让服务端自己造一份新档。", "warn");
+    }
 
     // 磁盘读不到：恢复浏览器草稿
     if (restoreWork()) return;
@@ -4555,7 +4873,7 @@ function renderPathsModal(info) {
   const files = info.saveFiles || [];
   const filesTxt = files.length
     ? files.map(f => `${f.name}（${(f.size / 1024).toFixed(0)} KB）`).join("、")
-    : "（这个目录里没有 USD_<uid>.bin）";
+    : "（这个目录里没有存档文件）";
   const probs = (info.problems || []).map(p => `<div class="pwarn">· ${esc(p)}</div>`).join("");
   const cfgSrc = info.source
     ? (info.source === "config" ? "config.json（手动指定）"
@@ -4579,7 +4897,9 @@ function renderPathsModal(info) {
       ${pathRow("游戏根", info.gameRoot, !!info.gameRoot, "客户端 exe（remielle.exe）所在目录")}
       ${pathRow("remielle", info.remielle, !!info.remielleOk, "服务端源码目录，含 assets/filecfg 与 Persistent")}
       ${pathRow("rmctl", info.rmctl, !!info.rmctlOk, "remielle/zig-out/bin/rmctl.exe；没有就先 zig build")}
-      ${pathRow("存档目录", info.saveDir, !!info.saveDirOk, "remielle/Persistent/LocalStorage，USD_<uid>.bin 在这")}
+      ${pathRow("存档目录", info.saveDir, !!info.saveDirOk,
+        info.saveFormat === "remielle2" ? "cecilia-storage/players，<uid>.bin 在这"
+                                         : "remielle/Persistent/LocalStorage，USD_<uid>.bin 在这")}
       ${pathRow("客户端", info.client, !!info.clientOk, "优先 remielle.exe（thaumloader），不是 ZenlessZoneZeroBeta.exe")}
       <div class="hint" style="margin-top:4px">
         存档文件：${esc(filesTxt)}<br>
@@ -5203,6 +5523,8 @@ async function openHadalModal() {
       </div>
       <div class="hd-sel">
         <select class="hd-suit" aria-label="${esc(entryLabel(e.name))} · 目标期数">${sel}</select>
+        <input class="hd-short" type="number" inputmode="numeric" placeholder="输短号"
+               aria-label="${esc(entryLabel(e.name))} · 短号" title="输短号（如 54）自动补齐成完整 zone_id；回车生效。填了就优先用它。">
         <input class="hd-manual" type="number" inputmode="numeric" placeholder="手填 zone_id"
                aria-label="${esc(entryLabel(e.name))} · 手填 zone_id" title="资源表里还没有的期数可以在这里直接填 zone_id（6/7 位数字）。填了就优先用它。">
       </div>
@@ -5218,16 +5540,23 @@ async function openHadalModal() {
   const advByShort = new Map(advOpts.filter(o => o.short).map(o => [o.short, o]));
   const advRow = () => {
     if (!advOpts.length) return "";
-    // 磁盘记录：4 个入口各记各的，挑第一个非 0 的显出来
-    const diskBits = advEntries
-      .filter(e => e.fromDisk && e.disk)
-      .map(e => {
-        const o = advOpts.find(x => x.id === e.disk);
-        return o && o.short ? `${o.short}（${e.disk}）` : `${e.disk}`;
-      });
-    const diskTxt = diskBits.length ? `磁盘记录 ${diskBits.join(" / ")}` : `磁盘没记录`;
+    // ★★★ 2026-12-06 实测：客户端**只读第一个绝境入口**（adversity_1 / ent16），
+    //   另外三个（ent17/18/19 = 54/55/56「困难」期）客户端不显示、也不读。
+    //   → 只显示**客户端在用的那个**的当前值；列 4 个会让用户以为都能改。
+    //   （实测依据：把 adversity_1 配成 690512 → 游戏里立刻显示「异构·库萨里库」；
+    //     而 adversity_2/3/4 配什么都不显示。）
+    const primaryEntry = advEntries.find(e => e.index === (advOpts[0] || {}).index)
+      || advEntries[0];
+    const curId = primaryEntry && primaryEntry.disk ? primaryEntry.disk : 0;
+    const curOpt = curId ? advOpts.find(x => x.id === curId) : null;
+    const diskTxt = curId
+      ? `当前 ${curOpt && curOpt.short ? curOpt.short : curId}` +
+        (curOpt ? `（${curId}）` : `（${curId} · 不在可选期数里）`)
+      : `当前：未设置`;
     const optHtml = (o) =>
       `<option value="${o.id}">${o.short ? o.short + " · " : ""}${o.id}${nmOf(o) ? " · " + nmOf(o) : ""}</option>`;
+    // ★ 绝境候选按**它自己那个入口**分组显示（服务端是 4 个独立槽位，
+    //   写回时各回各家 —— 见 AGENTS.md「绝境 4 个入口合并成一行」那条）。
     const sel = `<option value="">— 不改（现在是什么不知道）—</option>` + advOpts.map(optHtml).join("");
     return `<div class="hd-row hd-adv" data-adv="1">
       <div>
@@ -5236,8 +5565,8 @@ async function openHadalModal() {
       </div>
       <div class="hd-sel">
         <select class="hd-suit" aria-label="危局绝境 · 目标期数">${sel}</select>
-        <input class="hd-short" type="number" inputmode="numeric" placeholder="输短号 如 54"
-               aria-label="危局绝境 · 短号" title="输短号（42~56）就能自动补齐成完整 zone_id；输 7 位完整 id 也认。填了就优先用它。">
+        <input class="hd-short hd-adv-short" type="number" inputmode="numeric" placeholder="输短号 如 54"
+               aria-label="危局绝境 · 短号" title="输短号（42~56）就能自动补齐成完整 zone_id；输 7 位完整 id 也认。**按回车生效**，会自动选中下面的下拉。">
       </div>
     </div>`;
   };
@@ -5262,11 +5591,12 @@ async function openHadalModal() {
         所以你只需要：<b>把要改的那一行选成目标期数</b>，没选的行走 "不改"。
       </div>
       <div class="hint" style="line-height:1.6;margin-top:4px">
-        <b>绝境只占一行</b>：游戏里「绝境」就是一处，服务端底下的 4 个入口是历史槽位，
-        合起来给你 <b>15 个候选</b>。左边下拉写「短号 · 完整 id」，右边可以直接<b>输短号</b>
-        （<code>54</code> = <code>6905421</code>，会自动补齐）—— 不用记 7 位数字。
-        短号就是 <code>zone_id</code> 的第 4、5 位：<code>6905<b>4</b><b>2</b>1 → 54</code>、
-        <code>6905<b>2</b><b>2</b> → 52</code>。同一期的普通/绝境共用短号，绝境用的是尾号 2 那个。
+        <b>绝境只占一行</b>：游戏里「绝境」就是一处，客户端只认服务端底下的第一个绝境入口
+        （<code>adversity_1</code>），这里给你 <b>12 个候选（42~53 期）</b>。
+        左边下拉写「短号 · 完整 id」，右边可以直接<b>输短号</b>
+        （<code>52</code> = <code>690522</code>，会自动补齐）—— 不用记 7 位数字。
+        短号就是 <code>zone_id</code> 的第 4、5 位：<code>6905<b>2</b><b>2</b> → 52</code>、
+        <code>6905<b>1</b><b>2</b> → 51</code>。同一期的普通/绝境共用短号，绝境用的是尾号 2 那个。
       </div>
       <div class="hint" style="line-height:1.6;margin-top:4px">
         相当于 <code>zig build ctl -- mod-hadal-entrance &lt;入口&gt; &lt;zone_id&gt;</code>。
@@ -5294,14 +5624,15 @@ async function openHadalModal() {
         查不到就渲染空白。这一点改服务端源码也解决不了（2026-11-13 实测过两轮）。</span>
       </div>
       <div class="hint" style="margin-top:6px">
-        ${info.ctlSupported === false ? `
+        ${info.zonSupported ? `
         <div style="color:var(--warn);line-height:1.7;margin-bottom:6px">
-          ⚠ <b>当前连的是新端（cecilia）：这一页只能看，不能改。</b><br>
-          新端<b>没有 ctl/rmctl</b>（外侧改不了内存），也<b>没有 CALENDAR.bin</b> ——
-          入口 → 期数是编译期常量 + <code>defaults/cecilia.zon</code> 的 <code>.hadal.zones</code>。<br>
-          要换期数：改 <code>defaults/cecilia.zon</code> 里对应入口的 <code>.id</code>，再<b>重启服务端</b>。<br>
-          <span style="color:var(--muted)">下面列出的期数都是**本机资源表里真实存在的**——
-          可以先在这儿查到 id，再抄进 .zon（纯只读，不碰游戏数据）。</span>
+          ⚠ <b>当前连的是新端（cecilia）</b>：新端<b>没有 rmctl</b>、也<b>没有 CALENDAR.bin</b>，
+          但<b>照样能改危局期数</b> —— 走的是服务端启动时读的 <code>cecilia.zon</code>
+          （工作目录根下那份）。<br>
+          工具会<b>直接改那份 <code>.zon</code></b>（只改对应入口那一行，其余一个字节不动），
+          <b>改完需要重启服务端才生效</b>（配置是启动时读的，没有热重载）。<br>
+          <span style="color:var(--muted)">⚠ 别去改 <code>defaults/cecilia.zon</code> —— 那是编译期内嵌的默认值，
+          改了要重编译才生效。下面的期数都是**本机资源表里真实存在的**。</span>
         </div>` : (info.rmctlOk === false ? `
         <div style="color:var(--err);line-height:1.7;margin-bottom:6px">
           ⚠ <b>没找到 rmctl.exe</b> —— 这个功能要靠它，改不了期数。<br>
@@ -5313,7 +5644,9 @@ async function openHadalModal() {
           <div class="gen-pv" id="hdBuildOut" style="display:none"></div>
         </div>` : "")}
         <span class="${info.serverRunning ? "hd-ok" : "hd-err"}">
-          服务端：${info.serverRunning ? "在跑（可以改）" : "没在跑 —— rmctl 会连不上 15810/udp，先启动服务端"}
+          服务端：${info.zonSupported
+            ? (info.serverRunning ? "在跑（改完要重启才生效）" : "没在跑（改完启动服务端就生效）")
+            : (info.serverRunning ? "在跑（可以改）" : "没在跑 —— rmctl 会连不上 15810/udp，先启动服务端")}
         </span>
         · 日历文件：${info.calendarSupported === false
            ? "新端不用 CALENDAR.bin（改 defaults/cecilia.zon）"
@@ -5324,7 +5657,8 @@ async function openHadalModal() {
       <div class="gen-pv" id="hdPreview"></div>
       <div class="acts">
         <button class="ghost" id="hdCancel">关闭</button>
-        <button class="primary" id="hdGo" ${info.serverRunning ? "" : "disabled"}>改期数</button>
+        ${info.zonSupported ? `<button class="ghost" id="hdRestart" title="重启服务端，让改好的 cecilia.zon 生效">重启服务端（让改动生效）</button>` : ""}
+        <button class="primary" id="hdGo">改期数</button>
       </div>
     </div>`;
   document.body.appendChild(mask);
@@ -5385,6 +5719,7 @@ async function openHadalModal() {
             name: "危局 · 绝境",
             to: hit ? hit.id : NaN,
             manual: true,
+            adv: true,
             short: rawShort,
             badShort: !hit,
             wrongKind,
@@ -5395,18 +5730,62 @@ async function openHadalModal() {
         if (selVal !== null) {
           const hit = advOpts.find(o => o.id === selVal);
           out.push({ index: hit ? hit.index : null, name: "危局 · 绝境", to: selVal,
-                     manual: false, short: hit ? hit.short : "", sel: selEl, man: shortEl });
+                     manual: false, adv: true, short: hit ? hit.short : "", sel: selEl, man: shortEl });
         }
         continue;
       }
 
+      // 普通行：短号 > 手填 zone_id > 下拉
+      //   ★ 短号是**本入口口径**（后端给的 options[].short），
+      //     普通危局和绝境口径不同（5 位老格式 69001 -> "01"，7 位 6905411 -> "54"），
+      //     所以只能用后端给的 short，别在前端自己切字符串。
+      const e = entries.find((x) => x.index === +r.dataset.index);
+      const rowShort = (shortEl ? shortEl.value : "").trim();
+      if (rowShort !== "") {
+        // ★ 用统一的 resolveShort（普通/绝境同一套口径）
+        const rs = resolveShort(r, rowShort);
+        if (rs.ambiguous) {
+          // ★ 短号在本入口里对应多个期数（普通危局实测 `03`/`27` 会撞）——
+          //   **别判成 badShort**（那是「没有这个短号」，是错话，也是「变灰」的元凶：
+          //   用户报「改一次后修改zon就变成灰色不让点了」）。
+          //   ★ 这时**回落到手填框**：回车补齐时手填框已经填了 id，
+          //     用户也可以直接在手填框里改 —— 两个框都能用。
+          const ambMan = (manEl ? manEl.value : "").trim();
+          const ambManual = ambMan === "" ? null : Number(ambMan);
+          const ambTo = ambManual !== null && !Number.isNaN(ambManual) ? ambManual : selVal;
+          out.push({
+            index: +r.dataset.index, name: e ? e.name : r.dataset.index,
+            to: ambTo === null ? NaN : ambTo,
+            manual: ambTo !== null, adv: false, short: "",
+            badShort: false, ambiguous: rs.ambiguous, wrongKind: null,
+            sel: selEl, man: manEl,
+          });
+          continue;
+        }
+        // ★ 短号已经回填过（applyShort 把 id 写进了手填框和下拉）——
+        //   这时短号框里留着的字和下拉是同一件事，
+        //   别让它**盖掉**用户后来在下拉里做的选择。
+        //   判据：短号解析出来的 id == 下拉当前选中的 id → 两者一致，用下拉即可。
+        const sameAsSel = rs.hit && selVal !== null && selVal === rs.hit.id;
+        out.push({
+          index: +r.dataset.index,
+          name: e ? e.name : r.dataset.index,
+          to: rs.hit ? rs.hit.id : NaN,
+          manual: true,
+          adv: false,
+          short: sameAsSel ? "" : rowShort,
+          badShort: !!rs.bad,
+          wrongKind: null,
+          sel: selEl, man: shortEl,
+        });
+        continue;
+      }
       const manRaw = (manEl ? manEl.value : "").trim();
       const manual = manRaw === "" ? null : Number(manRaw);
       const to = manual !== null && !Number.isNaN(manual) ? manual : selVal;
       if (to === null) continue;
-      const e = entries.find((x) => x.index === +r.dataset.index);
       out.push({ index: +r.dataset.index, name: e ? e.name : r.dataset.index,
-                 to, manual: manual !== null, sel: selEl, man: manEl });
+                 to, manual: manual !== null, adv: false, sel: selEl, man: manEl });
     }
     return out;
   };
@@ -5414,9 +5793,29 @@ async function openHadalModal() {
   const preview = () => {
     const changed = readChanged();
     const badShort = changed.filter((c) => c.badShort);
-    const bad = changed.filter((c) => !c.badShort && (!Number.isInteger(c.to) || c.to <= 0 || c.to > 99999999));
+    // ★ 短号「不唯一」的项：不是错误，是「得挑一个」—— 别把它们算进 bad。
+    const ambiguous = changed.filter((c) => c.ambiguous);
+    const bad = changed.filter((c) => !c.badShort && !c.ambiguous
+      && (!Number.isInteger(c.to) || c.to <= 0 || c.to > 99999999));
     let txt;
-    if (badShort.length) {
+    if (ambiguous.length) {
+      // ★ 短号不唯一（如普通危局的 "03" → 69003 和 690031 两个）：
+      //   不是错误，是「这一行的旧格式和新格式撞了号」。
+      //   提示要说清：候选有哪几个、**手填框现在填的是哪个**、可以在哪调。
+      txt = ambiguous.map((c) => {
+        const cur = c.to !== null && Number.isInteger(c.to) ? c.to : null;
+        const lines = [`${c.name}：短号 ${c.short} 对应 ${c.ambiguous.length} 个期数（${c.ambiguous.join(" / ")}）`];
+        if (cur !== null) {
+          lines.push(`　　当前取 ${cur} —— 可在「手填 zone_id」里直接改成上面任意一个`);
+        } else {
+          lines.push(`　　请用下拉挑一个，或在「手填 zone_id」里直接填`);
+        }
+        return lines.join("\n");
+      }).join("\n");
+      if (badShort.length) {
+        txt += "\n\n" + badShort.map((c) => `${c.short}（这一行没有这个短号）`).join("\n");
+      }
+    } else if (badShort.length) {
       const withHint = badShort.filter((c) => c.wrongKind);
       txt = "绝境里没有这些短号：\n" +
         badShort.map((c) => `${c.short}（可选 ${[...advByShort.keys()].join(" / ")}）`).join("\n");
@@ -5439,16 +5838,142 @@ async function openHadalModal() {
       txt = "还没选任何要改的入口 —— 在要改的那一行选一个目标期数、输个短号，或直接手填 zone_id；没填的不会动。";
     }
     $("hdPreview").textContent = txt;
-    // ★ 2026-12-06：新端没有 ctl/rmctl，也没有 CALENDAR.bin —— 连「改」都不该给点。
-    //   （后端 /api/hadal/set 在新端也会直接拒绝写 CALENDAR，别让用户白点一次再看到报错）
-    $("hdGo").disabled = (info.ctlSupported === false)
-      || !info.serverRunning || changed.length === 0 || bad.length > 0 || badShort.length > 0;
-    if (info.ctlSupported === false) $("hdGo").textContent = "新端不能改（改 defaults/cecilia.zon）";
+    // ★★ 2026-12-06 口径订正（实测确证）：**新端现在也能改**。
+    //   新端走的是「改运行时 cecilia.zon + 重启服务端」，没有 rmctl 也能改，
+    //   所以这里**不再**按 ctlSupported 一刀切禁用按钮（那会让新端用户完全没法用）。
+    //   但新端**不要求服务端在跑**（改的是文件，不是内存）—— 服务端在跑时改完要重启才生效。
+    const needServer = (info.ctlSupported !== false);   // 旧端要 rmctl 连服务端；新端改文件就行
+    // ★ 「短号不唯一」**不**禁用按钮（用户可以改用下拉挑一个）；
+    //   只有「这行根本没这个短号」才禁。
+    $("hdGo").disabled = (needServer && !info.serverRunning)
+      || changed.length === 0 || bad.length > 0 || badShort.length > 0;
+    if (info.zonSupported) $("hdGo").textContent = "改期数（改 .zon，需重启服务端）";
   };
+  // ★★ 短号输入：**回车即生效**，并自动把下拉选到对应项（用户不用再手动选）。
+  //   用户原话（2026-12-06）：「我输入56，回车后并没有自动填充和自动选择」。
+  //   之前只挂了 oninput/onchange，没挂 keydown → 回车不触发任何事。
+  //   ★ 命中后还要**回填下拉**（selEl.value = id），这样界面上能看见选了哪一期，
+  //     提交时也不至于和短号打架。
+  // ★ 短号 → 候选的统一解析（普通/绝境共用一套，别在两处各写一遍）。
+  //   返回 {hit, bad, ambiguous}：ambiguous = 这个短号在本入口里有多个候选
+  //   （普通危局实测有 2 组冲突：`69003`/`690031` 都是 "03"，`69027`/`690270` 都是 "27"）。
+  const resolveShort = (rowEl, raw) => {
+    const s = (raw || "").trim();
+    if (s === "") return { hit: null, bad: false, ambiguous: null };
+    const isAdv = rowEl.dataset.adv === "1";
+    const e = entries.find((x) => x.index === +rowEl.dataset.index);
+    const opts = isAdv
+      ? advOpts
+      : (e ? (e.options || []) : []);
+    // ① 完整 id 优先（"6905421" 这种）
+    let hits = opts.filter(o => String(o.id) === s);
+    // ② 再按短号（允许前导零："054"）
+    if (!hits.length) {
+      const key = s.replace(/^0+/, "") || "0";
+      hits = opts.filter(o => o.short && o.short.replace(/^0+/, "") === key);
+    }
+    if (!hits.length) return { hit: null, bad: true, ambiguous: null };
+    if (hits.length > 1) {
+      // ★ 短号在本入口里**不唯一** —— 别瞎选一个（会改到别的期），
+      //   也不该判成「没这个短号」（那是错话）。如实告诉用户有哪几个。
+      return { hit: null, bad: false, ambiguous: hits.map(o => o.id) };
+    }
+    return { hit: hits[0], bad: false, ambiguous: null };
+  };
+
+  // ★ 回车/失焦后：短号 → 完整 id，**下拉和手填框都填上**（用户要求：
+  //   「你应该在下面的手填id中也显示下拉窗中自动选择的id，这样我就可以在两个框修改」）。
+  const applyShort = (rowEl) => {
+    const shortEl = rowEl.querySelector(".hd-short");
+    if (!shortEl) return null;
+    const raw = (shortEl.value || "").trim();
+    if (raw === "") return null;
+    const selEl = rowEl.querySelector(".hd-suit");
+    const manEl = rowEl.querySelector(".hd-manual");
+    const r = resolveShort(rowEl, raw);
+    if (r.ambiguous) {
+      // ★ 短号在本入口里对应多个期数 —— 如实列出来让人选，不瞎挑一个。
+      return { ambiguous: r.ambiguous, raw };
+    }
+    if (r.bad || !r.hit) return { bad: true, raw };
+    const hit = r.hit;
+    // ★ 下拉：选中对应项（没有就补一个 option）
+    if (selEl) {
+      if (![...selEl.options].some(o => o.value === String(hit.id))) {
+        const o = document.createElement("option");
+        o.value = String(hit.id);
+        o.textContent = (hit.short ? hit.short + " · " : "") + hit.id;
+        selEl.appendChild(o);
+      }
+      selEl.value = String(hit.id);
+    }
+    // ★★ 手填框也填上同一个 id（用户要求：两个框都能改）。
+    //   注意：手填框**不是**「另一个来源」—— 它和下拉、短号三者同步，
+    //   提交时以哪个为准由 readChanged 决定（短号 > 手填 > 下拉）。
+    if (manEl) manEl.value = String(hit.id);
+    return { hit, raw };
+  };
+
   mask.querySelectorAll("select,.hd-manual,.hd-short").forEach((el) => {
     el.onchange = preview;
     el.oninput = preview;
   });
+  // ★ 短号框：回车 → 补齐 + 自动选下拉 + 刷新预览
+  mask.querySelectorAll(".hd-short").forEach((el) => {
+    el.onkeydown = (ev) => {
+      if (ev.key !== "Enter") return;
+      ev.preventDefault();
+      const rowEl = el.closest(".hd-row");
+      const r = applyShort(rowEl);
+      if (r && r.ambiguous) {
+        log(`短号 ${r.raw} 在这一行对应多个期数（${r.ambiguous.join(" / ")}）—— 请用下拉挑一个`, "warn");
+      } else if (r && r.bad) {
+        log(`短号 ${r.raw} 在这一行对不上候选期数 —— 看看预览里可选的号`, "warn");
+      } else if (r && r.hit) {
+        log(`短号 ${r.raw} → ${r.hit.id}`, "ok");
+      }
+      preview();
+    };
+    // 失焦也补一次（有些人不按回车直接点别处）
+    el.onblur = () => {
+      const rowEl = el.closest(".hd-row");
+      if (!rowEl) return;
+      // ★ 失焦也补一次（有人不按回车直接点别处）—— 复用 applyShort，
+      //   这样「下拉 + 手填框」两边都会同步上。
+      if (applyShort(rowEl)) preview();
+    };
+  });
+  // ★★ 2026-12-06：重启服务端（新端改 .zon 后必须重启才生效）。
+  //   踢在线角色是**必然结果**（上游没有 reload 命令），不是需要权衡的代价 ——
+  //   所以直接重启，只把「会踢人」这件事说清楚，不做成「要不要」的二选一。
+  const restartBtn = $("hdRestart");
+  if (restartBtn) {
+    restartBtn.onclick = async () => {
+      restartBtn.disabled = true;
+      restartBtn.textContent = "正在重启…";
+      log("重启服务端中（在线角色会被踢下线，重连即可）…");
+      try {
+        const r = await (await fetch(API + "/api/hadal/restart", {
+          method: "POST", headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ wait: 90 }),
+        })).json();
+        if (r.ok) {
+          log("服务端已重启 → 新的期数已生效。", "ok");
+          toast("服务端已重启");
+          restartBtn.textContent = "已重启";
+        } else {
+          log("重启失败：" + (r.error || r.detail || "未知原因"), "err");
+          toast("重启失败");
+          restartBtn.disabled = false;
+          restartBtn.textContent = "重启服务端（让改动生效）";
+        }
+      } catch (e) {
+        log("重启失败：" + e.message, "err");
+        restartBtn.disabled = false;
+        restartBtn.textContent = "重启服务端（让改动生效）";
+      }
+    };
+  }
   $("hdCancel").onclick = () => mask.remove();
   mask.onclick = (e) => { if (e.target === mask) mask.remove(); };
   preview();
@@ -5457,6 +5982,7 @@ async function openHadalModal() {
     const changed = readChanged();
     if (!changed.length) return;
     // ★ 绝境行如果短号没对上候选表，readChanged 会给 index=null / to=NaN —— 宁可不动也别乱写
+    // ★ ambiguous（短号不唯一）也排除 —— 那些项 to=NaN，本来就提交不了。
     const broken = changed.filter((c) => c.index == null || !Number.isInteger(c.to));
     if (broken.length) {
       log("绝境短号没对上候选期数，已中止：" + broken.map((c) => c.short || c.to).join("、"), "err");
@@ -5471,14 +5997,81 @@ async function openHadalModal() {
         const r = await (await fetch(API + "/api/hadal/set", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          // ★ 绝境行送短号，后端解析成完整 zone_id + 它自己的入口 index
-          //   （短号只在绝境那 15 个候选里唯一，交给后端一处实现，前端不重复算）
-          body: JSON.stringify(c.short ? { short: c.short } : { index: c.index, zoneId: c.to }),
+          // ★★ 绝境行送 {short}（后端解析成完整 zone_id + 它自己的入口 index），
+          //   **普通行必须送 {index, zoneId}** ——
+          //   普通危局的短号和绝境会撞（都是 "54"），只发 short 的话后端会当成
+          //   **绝境**去解析 → 改的是绝境那一行，普通危局纹丝不动
+          //   （用户实测「普通的我改了没用」的真因）。
+          body: JSON.stringify(c.adv ? { short: c.short } : { index: c.index, zoneId: c.to }),
         })).json();
         if (r.ok) {
           okN++;
-          log(`危局期数：${c.name} → ${c.to}` + (c.short ? `（短号 ${c.short}）` : "") +
-              (r.persisted ? `（已写入 CALENDAR.bin，重启后保留）` : `（只改了内存：${r.persistError || "未写盘"}）`));
+          // ★★ 2026-12-06：新端走 .zon 改写，和旧端的「写 CALENDAR.bin」不是一回事，
+          //   提示语必须分开说 —— 新端要**重启服务端**才生效（旧端重启后保留即可）。
+          if (r.needRestart) {
+            const ch = (r.persisted && r.persisted.changes) || {};
+            const detail = Object.entries(ch)
+              .map(([k, v]) => `${k} ${v.from}→${v.to}`).join("、");
+            log(`危局期数：${c.name} → ${c.to}` + (c.short ? `（短号 ${c.short}）` : "") +
+                `\n已写入 ${r.persisted ? r.persisted.path : "cecilia.zon"}` +
+                (detail ? `（${detail}）` : "") +
+                `\n⚠ **需要重启服务端才生效**（新端配置是启动时读的）。`);
+            toast("已写入配置，请重启服务端");
+            // ★ 直接把「重启」摆在眼前 —— 别让用户自己去找菜单（用户原话：
+            //   「你没给我重启的办法呢」）。踢在线角色是必然结果，不是需要权衡的代价。
+            if (r.needRestart && !document.getElementById("hdRestartBox")) {
+              const box = document.createElement("div");
+              box.id = "hdRestartBox";
+              box.className = "hint";
+              box.style.cssText = "margin-top:8px;padding:8px 10px;border:1px solid var(--warn);border-radius:8px;line-height:1.7";
+              box.innerHTML = `<b style="color:var(--warn)">配置已改好，需要重启服务端才生效</b><br>` +
+                `<span style="color:var(--muted)">新端的服务端是启动时读一次配置，` +
+                `上游没有热重载命令 → 重启是**必须**的（在线角色会被踢下线，重连即可）。</span><br>` +
+                `<button class="ghost" id="hdRestartNow" style="width:auto;margin-top:6px">现在重启服务端</button>` +
+                `<div class="gen-pv" id="hdRestartOut" style="display:none"></div>`;
+              // ★★★ 插到 **body**（弹窗外面），不是 mask 里面 ——
+              //   提交成功后 mask.remove() 会把弹窗连同里面的框一起删掉，
+              //   用户就找不到「重启」按钮了（用户原话：
+              //   「点击改期数后，他退出来，我得再进去一次才能点重启服务器」）。
+              //   做成**独立浮层**，关掉危局弹窗也还在。
+              box.style.position = "fixed";
+              box.style.right = "16px";
+              box.style.bottom = "16px";
+              box.style.zIndex = "9999";
+              box.style.maxWidth = "420px";
+              box.style.boxShadow = "0 4px 18px rgba(0,0,0,.5)";
+              document.body.appendChild(box);
+              const btn = $("hdRestartNow");
+              btn.onclick = async () => {
+                btn.disabled = true;
+                btn.textContent = "正在重启…";
+                log("重启服务端中（在线角色会被踢下线，重连即可）…");
+                try {
+                  const rr = await (await fetch(API + "/api/hadal/restart", {
+                    method: "POST", headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({ wait: 90 }),
+                  })).json();
+                  if (rr.ok) {
+                    log("服务端已重启 → 新的期数已生效。", "ok");
+                    toast("服务端已重启");
+                    btn.textContent = "已重启";
+                  } else {
+                    log("重启失败：" + (rr.error || rr.detail || "未知原因"), "err");
+                    toast("重启失败");
+                    btn.disabled = false;
+                    btn.textContent = "现在重启服务端";
+                  }
+                } catch (e) {
+                  log("重启失败：" + e.message, "err");
+                  btn.disabled = false;
+                  btn.textContent = "现在重启服务端";
+                }
+              };
+            }
+          } else {
+            log(`危局期数：${c.name} → ${c.to}` + (c.short ? `（短号 ${c.short}）` : "") +
+                (r.persisted ? `（已写入 CALENDAR.bin，重启后保留）` : `（只改了内存：${r.persistError || "未写盘"}）`));
+          }
           // 软提醒：zone 存在但不属于这个入口 —— 服务端照样收，但进副本可能空白
           for (const w of (r.warnings || [])) log(w, "warn");
         } else {

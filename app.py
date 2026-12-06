@@ -52,6 +52,10 @@ import urllib.request
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
+# ★ 2026-12-08：后端 server.py 的输出落盘到这里（崩了能查）。
+#   以前 app.py 把它的 stdout/stderr 直接丢进 DEVNULL —— 崩了什么都不剩，
+#   用户只看到「连不上后端」，没法判断是自己关的、端口被占、还是代码崩了。
+LOG_DIR = ROOT / "logs"
 CFG_PATH = ROOT / "config.json"
 APP_NAME = "盘子工坊"
 LOCK_PORT = 8766  # 单实例锁用的端口（本地回环，不冲突业务端口）
@@ -294,6 +298,70 @@ def wait_http(url: str, timeout: float = 25.0, pump=None) -> bool:
     return False
 
 
+def find_free_port(start: int, tries: int = 40, skip: set | None = None) -> int:
+    """从 start 往上找第一个**真能 bind** 的端口。
+
+    ★ 2026-12-08：以前这个函数只有 `port_free()`，而且**从来没被调用过**（死代码）。
+      现在它是「现象 A」修法的入口：起服务端之前先挑一个空端口，
+      这样 server.py 根本不用顺延，app 也不用去猜它跑在哪个端口上。
+
+    skip：跳过这些端口（单实例锁占着 LOCK_PORT，不能让服务端把它抢了 ——
+    服务端一旦顺延到 8766，app 自己的单实例锁就 bind 不上了，
+    于是 app 以为「已经有实例在跑」而直接退出）。
+    """
+    skip = skip or set()
+    for i in range(tries):
+        p = start + i
+        if p > 65535:
+            break
+        if p in skip:
+            continue
+        if port_free(p):
+            return p
+    return start
+
+
+def health_ok(port: int, timeout: float = 1.2) -> bool:
+    """这个端口上是不是有个**盘子工坊**在跑。
+
+    ★ 用 `/api/ping`（极轻量）**而不是** `/api/health`：
+      /api/health 里含「服务端在不在跑」这个探测，要连 20501/12401 两个 TCP 端口，
+      而 Windows 防火墙会把 SYN 丢掉 → connect 要等超时 → **每次 2.2 秒**（实测）。
+      app.py 这边要反复探，2 秒一次根本没法用（2026-12-08 现象 A 的真正卡点）。
+      /api/ping 只回 {"ok":true}，**毫秒级**。
+
+    ★ 扫端口段时用这个 —— 它**不重试**。
+      wait_http 会一直重试到超时，扫 40 个端口就是 40 秒（用户看到的是「卡死」）。
+
+    ★ 要看返回体是不是我们的（返回体里有 ok: true）：
+      端口被别的 HTTP 程序占着时，光看 status 200 会把它误认成盘子工坊，
+      然后整个工具的 URL 指向一个不相干的服务。
+    """
+    try:
+        with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/ping", timeout=timeout) as r:
+            if r.status != 200:
+                return False
+            body = r.read(4096)
+    except Exception:  # noqa: BLE001
+        return False
+    try:
+        import json as _json
+        return bool(_json.loads(body.decode("utf-8", "replace")).get("ok"))
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def probe_health_port(start: int, tries: int = 40) -> int | None:
+    """扫一段端口，找第一个能响应 /api/health 的（= 真正在跑的那个实例）。"""
+    for i in range(tries):
+        p = start + i
+        if p > 65535:
+            break
+        if health_ok(p):
+            return p
+    return None
+
+
 def find_browser(preferred: str = "") -> tuple[str | None, str]:
     """找一个支持 --app 模式的 Chromium 浏览器，返回 (路径, 名字)。
 
@@ -343,16 +411,42 @@ def find_browser(preferred: str = "") -> tuple[str | None, str]:
 
 # ------------------------------------------------------------------ 服务端
 
-def start_backend(port: int) -> subprocess.Popen | None:
-    """起 server.py（无窗口）。已经能响应就直接返回 None（复用）。"""
-    url = f"http://127.0.0.1:{port}/api/health"
-    if wait_http(url, timeout=1.0):
-        return None
+def start_backend(port: int, progress=None) -> tuple[subprocess.Popen | None, int]:
+    """起 server.py（无窗口）。返回 (进程, **实际端口**)。
+
+    ★★★ 2026-12-08（现象 A，真 bug）：以前返回的只是进程，调用方随后
+      「读回 config.json 的 port」当实际端口用 —— 那是错的：
+        ① app.py 起服务端时设了 DISC_TOOL_PORT，server.py 见这个环境变量就
+           **故意不写回**实际端口（2026-12-06 为了不让测试污染用户 config 加的，别删）；
+        ② config.json 的 port 被别的进程占着时，server.py 自己顺延到 +1…+40；
+        ③ 于是 app 拿着**原端口**去等 /api/health，永远等不到 → 25 秒后放弃，
+           遮罩文案又一直不变 → 用户看到的就是「卡在『正在探测路径 / 启动本地服务端…』」。
+
+      现在改成：起进程**之前**就挑一个真正空着的端口传给它（server 不用顺延），
+      起完再扫一段确认（万一被别人抢了），**用实际端口**继续。
+
+    返回实际端口是必须的 —— 前端要用它拼 URL，同源才能用相对路径。
+
+    progress：可选回调 progress(text)，用来更新启动遮罩的文字（别让用户以为卡死）。
+    """
+    # 已经是别人的实例在跑 → 直接复用
+    if health_ok(port):
+        if progress:
+            progress(f"本地服务端已在运行（端口 {port}）")
+        return None, port
+
+    # 挑一个空端口。★ 跳过 LOCK_PORT：单实例锁占着它，
+    #   服务端顺延到那儿会抢走锁 → app 第二次启动时 bind 不到锁，
+    #   会误判「已有实例在跑」而直接退出。
+    chosen = find_free_port(port, skip={LOCK_PORT})
+    url = f"http://127.0.0.1:{chosen}/api/health"
+    if progress:
+        progress(f"正在启动本地服务端（端口 {chosen}）…")
 
     pyw = Path(sys.executable).with_name("pythonw.exe")
     exe = str(pyw) if pyw.is_file() else sys.executable
     env = dict(os.environ)
-    env["DISC_TOOL_PORT"] = str(port)
+    env["DISC_TOOL_PORT"] = str(chosen)
     # ★ 别让 server.py 自己再 webbrowser.open 一次：那样会「应用窗口 + 浏览器标签页」
     #   各弹一个，看着像开了两个程序。窗口统一交给本脚本开。
     env["DISC_TOOL_NO_BROWSER"] = "1"
@@ -360,34 +454,105 @@ def start_backend(port: int) -> subprocess.Popen | None:
     if os.name == "nt":
         flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
+    # ★★ 2026-12-08（真 bug，用户报「连不上后端 server.py 没在跑？」）：
+    #   以前 stdout/stderr 都是 DEVNULL —— server.py 一崩就**什么都不剩**，
+    #   页面上只剩一句「连不上后端」，用户完全没法判断是自己关的、端口占了、还是代码崩了。
+    #   现在把后端的输出**落盘**到 logs/backend.log（追加），崩了能直接看。
+    #   （用 pythonw.exe 时没有控制台子系统，不落盘就永远看不到 traceback。）
+    try:
+        LOG_DIR.mkdir(parents=True, exist_ok=True)
+        _blog = open(LOG_DIR / "backend.log", "a", encoding="utf-8", errors="replace")
+        _blog.write(f"\n===== server.py 启动 {time.strftime('%Y-%m-%d %H:%M:%S')} (port {chosen}) =====\n")
+        _blog.flush()
+    except OSError:
+        _blog = subprocess.DEVNULL
     proc = subprocess.Popen(
         [exe, str(ROOT / "server.py")],
         cwd=str(ROOT), env=env, creationflags=flags, close_fds=True,
-        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        stdout=_blog, stderr=_blog,
     )
-    if not wait_http(url, timeout=25.0):
-        # 端口可能被别的实例顺延了 —— 读回 config.json 里 server.py 写下的实际端口
-        actual = int(load_cfg().get("port") or port)
-        if actual != port and wait_http(f"http://127.0.0.1:{actual}/api/health", timeout=5.0):
-            return proc
-        print(f"[!] 服务端 25 秒内没起来（{url}）", file=sys.stderr)
-        return proc
-    return proc
+    # 自己轮询（不用 wait_http）：要**边等边更新遮罩文案** ——
+    #   用户看到一行 25 秒不动的话会以为卡死（现象 A 的真实观感）。
+    deadline = time.time() + 25.0
+    while time.time() < deadline:
+        if progress:
+            progress(f"正在启动本地服务端（端口 {chosen}）…")
+        if health_ok(chosen, timeout=1.0):
+            return proc, chosen
+        time.sleep(0.25)
+
+    # 起是起来了但没在 chosen 上？扫一段找真正在跑的那个
+    # （server.py 自己顺延了，或被别人抢了 chosen）。
+    found = probe_health_port(chosen, tries=40)
+    if found:
+        return proc, found
+    print(f"[!] 服务端 25 秒内没起来（{url}）", file=sys.stderr)
+    return proc, chosen
+
+
+# ------------------------------------------------------------------ 后端守护
+
+def watch_backend(get_backend, get_port, stop_flag=None) -> None:
+    """盯着后端 server.py，死了就自动重起。
+
+    ★★ 2026-12-08（真 bug，用户报「启动游戏失败：连不上后端（server.py 没在跑？）」）：
+      以前没人管后端的死活 —— 它崩了/被挤掉了，页面就一直报「连不上后端」，
+      而用户除了重启整个工具没有别的办法。现在这个守护线程会自动把它拉起来，
+      页面自己就恢复了（不用重启工具、不用重启游戏）。
+
+      · 独立线程 → **所有模式都生效**（窗口模式 / --server 模式都管）。
+      · 每次检查隔 3 秒；重起有冷却，避免「起不来 → 疯狂重试」把 CPU 打满。
+      · 只重起**自己起的**那个后端（get_backend() 返回 None 时不动作 ——
+        那是「复用别人已经在跑的实例」的情况，不能乱杀乱起）。
+    """
+    import threading
+
+    last_restart = 0.0
+    while True:
+        try:
+            time.sleep(3)
+            if stop_flag is not None and stop_flag.is_set():
+                return
+            proc = get_backend()
+            if proc is None:
+                continue          # 复用的是别人的实例，别管
+            if proc.poll() is None:
+                continue          # 还活着
+            port = get_port()
+            now = time.time()
+            if now - last_restart < 10:
+                continue          # 冷却中，别疯狂重试
+            last_restart = now
+            print(f"[!] 后端 server.py 退出了（code {proc.returncode}），自动重起…",
+                  file=sys.stderr)
+            new_proc, new_port = start_backend(port)
+            if new_proc is not None:
+                _BACKEND_HOLDER["proc"] = new_proc
+                _BACKEND_HOLDER["port"] = new_port
+                print(f"[*] 后端已重起（http://127.0.0.1:{new_port}/）")
+        except Exception:  # noqa: BLE001
+            continue
+
+
+# 守护线程要能替换后端进程 → 用一个共享 holder
+_BACKEND_HOLDER: dict = {"proc": None, "port": 0}
 
 
 # ------------------------------------------------------------------ 窗口
 
 def server_running() -> bool:
-    """游戏服务端（gamesv 的 ctl 端口 15810/udp）在不在跑。"""
+    """游戏服务端在不在跑。**委托给 launch.server_running（全工具唯一实现）**。
+
+    ★★ 2026-12-07 用户报「zig build 这个为何每次进去都要编译 / 编完了又进不去游戏」：
+      这里原来自己写了一份「只看 UDP 15810」的判据。新端（cecilia）没有 ctl、
+      15810 永远不通 → 永远判「没在跑」→ 每次都走 start_game_stack() →
+      launch.py 无条件 zig build → 覆盖正在运行的 cecilia.exe → AccessDenied →
+      服务端没起、客户端也没开。判端 + 端口口径只能有一份，别在这儿重写。
+      （launch.server_running 会按端挑端口：新端 TCP 12401+20501 / 旧端 UDP 20501+15810。）
+    """
     try:
-        out = subprocess.run(
-            ["powershell", "-NoProfile", "-Command",
-             "if (Get-NetUDPEndpoint -LocalPort 15810 -ErrorAction SilentlyContinue) "
-             "{ 'yes' } else { 'no' }"],
-            capture_output=True, text=True, timeout=15,
-            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-        ).stdout.strip().lower()
-        return "yes" in out
+        from launch import server_running as _sr
+        return bool(_sr())
     except Exception:  # noqa: BLE001
         return False
 
@@ -587,8 +752,14 @@ def main() -> int:
     if not args.no_lock:
         lock = acquire_single_instance_lock()
         if lock is None and not args.server:
-            # 已有实例：读它实际用的端口，把窗口再开一次
-            actual = int(load_cfg().get("port") or port)
+            # 已有实例：找到它**实际**用的端口，把窗口再开一次
+            # ★ 2026-12-08：以前读 config.json 的 port —— 但服务端被
+            #   DISC_TOOL_PORT 指定时不会把顺延后的端口写回 config，
+            #   于是这里拿到的是原端口 → 连不上 → 报「似乎已在运行，但连不上」。
+            #   现在扫一段端口找真正能响应 /api/health 的那个。
+            actual = probe_health_port(port, tries=40)
+            if actual is None:
+                actual = int(load_cfg().get("port") or port)
             url = f"http://127.0.0.1:{actual}/"
             if wait_http(url + "api/health", timeout=3.0):
                 b, _ = find_browser(args.browser)
@@ -613,12 +784,33 @@ def main() -> int:
     _splash_set(splash, "正在探测路径 / 启动本地服务端…")
 
     backend = None
+    actual = port
     if not args.url:
-        backend = start_backend(port)
-        actual = int(load_cfg().get("port") or port)
+        # ★ 2026-12-08：用 start_backend **返回的实际端口**，
+        #   不要再「读回 config.json 的 port」—— 服务端被 DISC_TOOL_PORT 指定时
+        #   故意不写回 config（server.py 那条别删），而且端口被占时它自己会顺延。
+        #
+        #   遮罩文案带秒数/端口：以前那行「正在探测路径 / 启动本地服务端…」
+        #   25 秒一动不动，用户看着像卡死（2026-12-08 朋友那台机器的现象 A）。
+        def _progress(msg: str) -> None:
+            _splash_set(splash, f"{msg}（已等 {time.time() - t_boot:.0f} 秒）")
+
+        backend, actual = start_backend(port, progress=_progress)
         url = f"http://127.0.0.1:{actual}/"
         _boot_note(t_boot, f"配盘服务端可用（{url}）")
         _splash_set(splash, "本地服务端就绪，正在打开窗口…")
+        # ★★ 2026-12-08：后端守护（崩了自动重起，别让用户只能重启整个工具）
+        if backend is not None:
+            _BACKEND_HOLDER["proc"] = backend
+            _BACKEND_HOLDER["port"] = actual
+            _stop_watch = threading.Event()
+            threading.Thread(
+                target=watch_backend,
+                args=(lambda: _BACKEND_HOLDER["proc"],
+                      lambda: _BACKEND_HOLDER["port"],
+                      _stop_watch),
+                daemon=True,
+            ).start()
     else:
         url = args.url
 
@@ -703,6 +895,8 @@ def main() -> int:
         try:
             while True:
                 time.sleep(3)
+                # ★ 2026-12-08：后端守护已经移到**独立线程** watch_backend
+                #   （所有模式都生效，这里就不重复管了）。
                 alive = subprocess.run(
                     ["powershell", "-NoProfile", "-Command",
                      "if (Get-CimInstance Win32_Process -Filter \"Name='msedge.exe' OR Name='chrome.exe'\" | "

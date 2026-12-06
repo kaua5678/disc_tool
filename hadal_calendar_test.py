@@ -210,8 +210,10 @@ def main() -> int:
 
     opts = h3.adversity_options()
     shorts = [o["short"] for o in opts]
-    ok("绝境候选合并后有 15 个", len(opts) == 15, str(len(opts)))
-    ok("短号恰好是 42..56", shorts == [str(x) for x in range(42, 57)], str(shorts))
+    ok("★ 绝境候选只有第一个入口（ent16）的 12 个（客户端只读它）",
+       len(opts) == 12, str(len(opts)))
+    ok("★ 短号恰好是 42..53（54~56 挂在 ent17/18/19，客户端不读 → 不列）",
+       shorts == [str(x) for x in range(42, 54)], str(shorts))
     ok("短号在候选内唯一（0 冲突）", len(set(shorts)) == len(shorts))
     ok("每项都带自己的入口 index（写回各回各的入口）",
        all(o["index"] in idxs for o in opts),
@@ -251,8 +253,9 @@ def main() -> int:
     _sug = h3.suggest_adversity_for(690521)
     ok("★ 但会建议同短号的绝境 690522", (_sug or {}).get("id") == 690522,
        str((_sug or {}).get("id")))
-    ok("7 位同理：6905411（普通）→ 建议 6905421",
-       (h3.suggest_adversity_for(6905411) or {}).get("id") == 6905421)
+    ok("★ 7 位同理：6905411（普通）→ 54 期不在候选（ent17 客户端不读）→ 不瞎建议",
+       h3.suggest_adversity_for(6905411) is None,
+       str(h3.suggest_adversity_for(6905411)))
     ok("输绝境本身不会被「建议」成别的", h3.suggest_adversity_for(690522) is None)
     ok("非 690 段的 id 不会被瞎建议", h3.suggest_adversity_for(620661) is None)
 
@@ -262,16 +265,19 @@ def main() -> int:
     ok("zone_short(620661) 不是绝境段，返回空串", h3.zone_short(620661) == "", h3.zone_short(620661))
 
     # 解析三种写法
+    # ★ 解析：只有候选内的短号才认得。
+    #   54 挂在 ent17（客户端不读那个位置）→ 不在候选 → 认不出，
+    #   而且**不该**认：认了就是骗用户说「填 54 能用」，实际改了不生效。
     r54 = h3.resolve_zone_short("54")
-    ok("输 54 → 6905421", r54 is not None and r54["id"] == 6905421,
-       str(r54 and r54["id"]))
-    ok("输 54 的入口是 17（绝境 2）", r54 is not None and r54["index"] == 17,
-       str(r54 and r54["index"]))
+    ok("★ 输 54 → 认不出（该期客户端读不到，不列进候选）",
+       r54 is None, str(r54 and r54["id"]))
     r52 = h3.resolve_zone_short("52")
     ok("输 52 → 690522（不是 690521，普通那个没用）",
        r52 is not None and r52["id"] == 690522, str(r52 and r52["id"]))
-    ok("输完整 id 6905421 也认", (h3.resolve_zone_short("6905421") or {}).get("id") == 6905421)
-    ok("输 054（带前导零）也认", (h3.resolve_zone_short("054") or {}).get("id") == 6905421)
+    ok("输 52 的入口是 16（客户端读的那个绝境入口）",
+       r52 is not None and r52["index"] == 16, str(r52 and r52["index"]))
+    ok("输完整 id 690522 也认", (h3.resolve_zone_short("690522") or {}).get("id") == 690522)
+    ok("输 052（带前导零）也认", (h3.resolve_zone_short("052") or {}).get("id") == 690522)
     ok("不存在的短号 99 → None", h3.resolve_zone_short("99") is None)
     ok("乱输 abc → None", h3.resolve_zone_short("abc") is None)
     ok("半截 id 690542 → None（不瞎猜）", h3.resolve_zone_short("690542") is None)

@@ -56,6 +56,15 @@ STRONG_MARKERS = (
     # 2026-11-29 上游把项目改名 cecilia：defaults/remielle.zon -> defaults/cecilia.zon
     ("defaults", "cecilia.zon"),
     ("defaults", "remielle.zon"),
+    # ★★ 2026-12-08：**standalone 整合包**（朋友包 zzz-prive-3.5.1-friend.zip 的布局）：
+    #   只有 cecilia.exe + **根目录**的 cecilia.zon，没有任何源码标志。
+    #   ★ 之前靠 "cecilia-storage/players"（弱特征）才能认出来，但那是
+    #     **服务端首次启动后**才生成的目录 —— 朋友刚拿到包、还没启动服务端时
+    #     整个目录只有 cecilia.exe + cecilia.zon → is_remielle_root=False
+    #     → 扫盘扫不到、手工指定也被拒 → 「工具认不出我的服务端」。
+    #   这条把 standalone 布局提成**强特征**，首次启动前也能认。
+    ("cecilia.exe",),
+    ("cecilia.zon",),
 )
 WEAK_MARKERS = (
     ("Persistent", "LocalStorage"),
@@ -192,14 +201,33 @@ NEW_EDITION_MARKERS = (
     # 2026-11-29 改名后是 cecilia.zon；老的新端装还是 remielle.zon，两个都认
     ("defaults", "cecilia.zon"),
     ("defaults", "remielle.zon"),
+    # ★★★ 2026-12-07（下）：**整合包 / standalone 发行版**（朋友发来的那种）
+    #   只有编译产物，没有源码 —— 里面躺的是：
+    #       cecilia.exe        （服务端，单进程）
+    #       cecilia.zon        （配置，**在根目录**，不在 defaults/ 下）
+    #       cecilia-storage/players/<uid>.bin
+    #   这套布局用上面三条一个都不命中 → 被判成「旧端」→ save_dir_in 推出
+    #   `Persistent/LocalStorage`（根本不存在）→ 用户看到「扫到了但用不了」。
+    ("cecilia.zon",),
+    ("remielle.zon",),
 )
 
 
 def edition_of(p: Path) -> str:
-    """目录属于哪一代端。识别不出来时按 legacy 处理（保守：老逻辑不变）。"""
+    """目录属于哪一代端。识别不出来时按 legacy 处理（保守：老逻辑不变）。
+
+    ★ 2026-12-07（下）：除了源码树的标志（TemplateTb / defaults/*.zon），还要认
+      **standalone 整合包**的布局（cecilia.exe + 根目录 cecilia.zon + cecilia-storage/players）。
+      朋友那份 `cecilia-351-standalone.zip` 就是这种：一个都不命中上面三条 →
+      被判成旧端 → 存档目录推成 Persistent/LocalStorage（不存在）。
+    """
     try:
         for parts in NEW_EDITION_MARKERS:
             if p.joinpath(*parts).exists():
+                return EDITION_NEW
+        # standalone：存档根就在服务端目录旁边
+        for name in NEW_STORAGE_DIR_NAMES:
+            if (p / name / "players").is_dir():
                 return EDITION_NEW
     except OSError:
         pass
@@ -253,6 +281,10 @@ def save_dir_in(p: Path, edition: str | None = None) -> Path:
         for name in NEW_STORAGE_DIR_NAMES:
             if (p / name).is_dir():
                 return p / name / "players"
+            # ★ 2026-12-07（下）：storage 根也可能在**源码目录的上一层**
+            #   （cecilia.exe 从游戏根启动 → storage 落在游戏根）。
+            if p.parent and (p.parent / name).is_dir():
+                return p.parent / name / "players"
         return p / NEW_STORAGE_DIR_NAMES[0] / "players"
     return p / "Persistent" / "LocalStorage"
 
@@ -285,15 +317,23 @@ def find_new_storage(*bases: Path) -> Path | None:
 def client_in(game_root: Path) -> Path | None:
     """客户端要执行的文件。
 
-    优先 remielle.exe：它是 thaumiel 的 loader，会自己把 DLL 注进去再拉起游戏本体。
-    直接开 ZenlessZoneZeroBeta.exe 是不带模组的原版，连不上私服。
+    优先 loader（它会把自己注入游戏本体再拉起）：
+      · 新端（改名后）：`cecilia-bootstrap.exe`（harpoon/harp 链），老名 `remielle.exe`；
+      · 旧端：`remielle.exe`（thaumiel 链）。
+    都没有才回落原版 `ZenlessZoneZeroBeta.exe`（连不上私服，但至少能开）。
+
+    ★★★ 2026-12-07（下）：以前这里**只认 remielle.exe**。用户把旧 loader 改名成
+      `remielle.exe.legacy-350` 防误用之后，新版 loader 叫 `cecilia-bootstrap.exe` ——
+      于是 client_in() 返回 None → `_scan_roots` 里「只有存档、没有源码」的候选会被
+      整条丢弃（那条分支要求 client 非空）→ 用户看到的就是「扫描不到新端」。
     """
-    loader = game_root / "remielle.exe"
-    try:
-        if loader.is_file():
-            return loader
-    except OSError:
-        pass
+    for name in ("cecilia-bootstrap.exe", "remielle.exe"):
+        loader = game_root / name
+        try:
+            if loader.is_file():
+                return loader
+        except OSError:
+            pass
     client = game_root / "ZenlessZoneZeroBeta.exe"
     try:
         if client.is_file():
@@ -425,6 +465,23 @@ def _describe(remielle: Path | None, game: Path | None) -> dict:
         else:
             out["client"] = str(client)
     if remielle is None:
+        # ★★★ 2026-12-07（下）：朋友说「他的版本没办法扫描新端」。
+        #   一种很常见的装法是**群友发的整包**：游戏根里只有 `cecilia.exe` / storage，
+        #   **根本没有源码目录**（没有 assets/TemplateTb、没有 defaults/cecilia.zon）。
+        #   这时 is_remielle_root() 全都不命中 → remielle=None → 以前直接 return，
+        #   saveDir 空着 → 界面上就是「扫到了但用不了」。
+        #   现在：只要游戏根下能找到一个新端 players 目录，就把它当「只有存档的新端」报出来。
+        if game is not None:
+            found = find_new_storage(Path(game))
+            if found is not None:
+                out["ok"] = True
+                out["kind"] = "存档目录"
+                out["saveDir"] = str(found)
+                out["edition"] = EDITION_NEW
+                out.setdefault("notes", []).append(
+                    f"没找到 remielle 源码目录，但找到了新端存档：{found}。"
+                    "只读改存档没问题；要编译/改危局期数还得把 cecilia 源码放进游戏根。")
+                return out
         out["ok"] = False
         if not out["problems"]:
             out["problems"].append("这里既不是 remielle 目录，也不是游戏根目录")
@@ -439,8 +496,16 @@ def _describe(remielle: Path | None, game: Path | None) -> dict:
     if ed == EDITION_NEW:
         # 新端没有 rmctl（整块没搬过来），别再把「缺 rmctl」当问题报给用户
         found = find_new_storage(remielle, game if game is not None else Path(""))
+        if found is None and game is not None:
+            # ★ 2026-12-07（下）：存档可能在**游戏根**而不是源码目录里
+            #   （cecilia.exe 从游戏根启动 → storage 就在游戏根）。以前只找
+            #   remielle 下那一处，会报一个**不存在**的路径给用户。
+            found = find_new_storage(game)
         sdir = found or save_dir_in(remielle, ed)
         out["saveDir"] = str(sdir)
+        if not Path(sdir).is_dir():
+            out.setdefault("notes", []).append(
+                f"新端存档目录还没生成：{sdir}（进一次游戏让服务端建档，或用「路径」手动指过去）")
         # 这是**说明**不是问题（问题是「你得去修什么」），放 notes 里免得前端标红
         out.setdefault("notes", []).append(
             "识别为新端（xeon 重写版，现名 cecilia）：没有 rmctl，危局期数只能改 "
@@ -1033,11 +1098,21 @@ def resolve_paths(cfg: dict) -> dict:
     elif edition == EDITION_NEW:
         # 新端 storage 根是 remielle.exe 的**启动目录**；优先用已存在的，
         # 找不到再按「源码目录/游戏根下面」推导（首启还没建目录也说得过去）
-        found = find_new_storage(out["remielle"], out["game_root"])
+        # ★★ 2026-12-08：候选顺序改成 **remielle 目录优先**。
+        #   朋友包（standalone 整合包）布局是：
+        #     <包>\cecilia\   ← 服务端 exe + cecilia.zon + cecilia-storage\players
+        #     <包>\storyteller\ ← 客户端补丁（cecilia-bootstrap.exe）
+        #   而 game_root 会被判成 storyteller（客户端在那儿），
+        #   于是「先找 game_root 下的 storage」会把存档目录推成
+        #   storyteller\cecilia-storage\players —— **服务端永远读不到**。
+        #   存档跟着**服务端 exe 所在的目录**走，这才是对的。
+        found = find_new_storage(out["remielle"])
+        if found is None:
+            found = find_new_storage(out["game_root"])
         if found:
             out["save_dir"] = str(found)
         else:
-            base = Path(out["game_root"] or out["remielle"])
+            base = Path(out["remielle"] or out["game_root"])
             out["save_dir"] = str(base / NEW_STORAGE_DIR_NAMES[0] / "players")
             out["problems"].append(
                 "还没找到新端存档目录（cecilia-storage/players）；"

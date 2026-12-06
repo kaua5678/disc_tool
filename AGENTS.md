@@ -26,18 +26,137 @@
   打出来的档也读不回来。我们原样透传；测试里钉成断言，上游修了会变红。
 - `hadal.py` 数据源已走 `_zone_source()/_zone_rows()`：`filecfg/*.zon` 与 `TemplateTb/*.bin` 都读。
   **别在调用点再各写一遍 .zon 的正则**（以前只认 .zon，新端会静默读到空表）。
-- 新端**仍然没有**：ctl/rmctl（危局只能改 `defaults/cecilia.zon` 重启）、战斗结算 pb。
+- 新端**仍然没有**：ctl/rmctl、战斗结算 pb。
   ★★ 2026-12-06 补：新端**也没有 `gamesv/` 和 `Calendar.zig`** → `hadal.entrance_names()` 以前直接读空，
   危局面板整块点不了（用户报的）。现在 `hadal._legacy_root()` 先找**有 gamesv 的那份源码**，
-  找不到才用新端自己的 `src/Configuration.zig` + `defaults/cecilia.zon`（**两端入口下标是同一套**）。
-  `save_calendar()` 在新端**直接 raise**（新端源码 0 处引用 `CALENDAR.bin`，写它不认的文件=骗人），
-  `/api/hadal/info` 带 `ctlSupported/calendarSupported`，前端据此改成「只能看不能改」。
-  ★★★ 新端种子档（2026-12-06 三次订正后的**最终口径**）：仓库里的 `default_save.bin` 是**旧端 protobuf**，
-  但**能转** → `loadDefaultSeed()` **一律发给后端**，由 `/api/bin/upload` 自动转换并回 `migrated/report`，
-  前端如实打印「搬过来什么 / 丢掉什么」。
-  （历史：曾经「直接 POST → 被拒 → 红字」，又曾经「新端干脆不发 + 提示没有配套种子档」——
-   后者在转换器上线后就是谎话，用户当场指出。**别再改回「不发」那一版。**）
-  ⚠ 判端版本要看 `/api/health` 的 `saveFormat`：走到 `loadDefaultSeed()` 时 `G.saveFormat` 还是 `"legacy"`。
+  找不到才用新端自己的 `src/Configuration.zig`（**两端入口下标是同一套**）。
+  `save_calendar()` 在新端**直接 raise**（新端源码 0 处引用 `CALENDAR.bin`，写它不认的文件=骗人）。
+
+  ★★★ 2026-12-06 **重大订正**：**新端能改危局，而且不用重编译**（以前那条「只能改
+  `defaults/cecilia.zon` 重启」是**错的**，害得新端用户完全没法用这个功能）。
+  根因在 `cecilia/src/main.zig:184-190`：
+
+      var conf: Configuration = .defaults;        // ← 编译期内嵌的默认值
+      try conf.updateFromFileOrExit(io, .{          // ← 运行时再读一次文件
+          .path_cwd_relative = config_path_maybe orelse "cecilia.zon",
+          .exit_if_not_found = config_path_maybe != null,
+      });
+
+  也就是说**每次启动服务端都重读「工作目录根下」的 `cecilia.zon`**，它覆盖编译期默认值。
+  ★ 实测确证（本机 2026-12-06，别再推翻）：
+    ① 把 cwd 那份写成语法错误 → 服务端立刻 `error: cecilia.zon:1:8 ...` 退出（每次启动都重读）；
+    ② 把 cwd 那份 `.tag` 改成 `CNBetaWin9.9.9` → **运行中**的服务端
+       `/query_dispatch?version=BOGUS` 立刻回 `Supported version: CNBetaWin9.9.9`（真驱动行为）。
+  ★ `defaults/cecilia.zon` 才是**编译期内嵌**的那份（`@import` 进去的，改了**要**重编译）；
+    运行时该改的是**根目录**那份（改了**不用**重编译）。两者别搞混。
+  ★ standalone 整合包 README 里「cecilia.zon 是编译期内嵌，改了必须重编译」**也是错的** ——
+    包里 `server\cecilia.zon` 就是运行时配置。
+  ★ 现在的实现：`hadal.save_new_edition_zones()` **就地定点替换**目标入口那一行的 `.id`，
+    **其余字节一个不动**（.zon 里还有 .version.hotfix = 客户端热更清单，冲掉会重下几个 GB）；
+    原子写 + 先备份 `.bak`；`defaults/cecilia.zon` **不写**（写了等于骗人说"生效了"）。
+    写完**必须重启服务端**才生效（配置是启动时读的，没有热重载）。
+  ★ `/api/hadal/info` 新增 `zonSupported/canSet`；前端按 `zonSupported` 分流提示文案，
+    「改期数」按钮**不再**因为「没有 rmctl」被禁用（新端改的是文件，服务端没跑也能改）。
+  ★ 回归：`hadal_new_edition_test.py`（18 条，含**真 cecilia.exe 读得进去**那条验证）。
+
+  ★★★ 2026-12-06（同日追加）：**「必须重启」不是可选项，是必然结果**
+  用户原话：「作为工具，我们不该觉得踢在线角色是代价，应该认为这是上游决定的，
+  修改必要之路。我们能改就是对的，这不是代价，这是必然，因为你做不到避开代价。」
+  → 工具**直接提供重启**，不弹「要不要踢人」的二选一（那是没有意义的权衡）。
+    `POST /api/hadal/restart` → `remielle_patch.restart_server_new_edition()`：
+    停 → 起 → 等就绪。新端**不需要重编译**（服务端就是那个 exe 本身，改配置不用编）。
+    ★ 关键：起服务端的 **cwd 必须是 cecilia 根** —— 它是按**工作目录**找 cecilia.zon 的，
+      cwd 不对 → 读到别的目录的配置 → 改了不生效而且**不报错**。
+    ★ 日志写到工具自己的 `logs/` 目录，不往 cecilia 源码树里丢文件。
+
+  ★★★ 短号口径：**普通危局和绝境不一样**（2026-12-06 用户报「普通危局为何也不能有这个功能」）
+  · 绝境：7 位 id 取第 4、5 位（`6905421` → `54`）
+  · 普通危局：候选**混着** 5 位老格式（`69001`~`69041`）和 7 位新格式（`6905411`），
+    一律取第 4、5 位会让 `69001`~`69009` 全撞成 `00`（**短号不唯一**）。
+    所以按长度分三种：5 位 → 去掉 `690`（`69001`→`01`）、6 位 → 第 4、5 位（`690041`→`04`）、
+    7 位 → 第 4、5 位（`6905411`→`54`）。实现：`hadal.zone_short_for_entry()`。
+  · ★ 短号**只在本入口内唯一**，解析必须限定在本入口候选里找。
+  · 后端在 `options[].short` 里给好，前端**别自己切字符串**（`server._with_shorts`）。
+
+  ★★★ 2026-12-06（第三段）：**普通危局也能改** + 三个真 bug
+  用户连报三件：「普通的我改了没用」「改一次后 zon 变灰」「回车后手填框没同步」。
+
+  ★★ **Bug 1：普通行不能发 {short}** —— 前端以前是
+    `c.short ? {short} : {index, zoneId}`，普通行用了短号 → `c.short` 有值 → 发 {short}
+    → **后端把 short 当绝境解析**（`resolve_zone_short` 只查绝境候选）→ 改的是绝境那行。
+    而且普通/绝境短号**会撞**（都是 "54"）。
+    现在：`readChanged` 每项带 `adv: true/false`；提交 `c.adv ? {short} : {index, zoneId}`，
+    **只有绝境行才发 short**。
+
+  ★★ **Bug 2：短号「不唯一」≠「没这个短号」** —— 普通危局 trial_1 的 56 个候选里
+    有 2 组冲突：`69003`/`690031` 都是 "03"，`69027`/`690270` 都是 "27"。
+    （5 位老格式取「去掉 690」，6 位新格式取「第 4、5 位」，这个号上正好相同。）
+    以前 `badShort: !hit`（`find` 只取第一个）→ 命中不到 → **按钮禁用 = 变灰**，
+    而且提示写「绝境里没有这些短号」——对普通危局是错话。
+    现在：统一 `resolveShort()` 返回 `{hit, bad, ambiguous}`；
+    `ambiguous` **不算错误**（提示列出候选 + 说明可在手填框里改），**不禁用按钮**，
+    并且回落到手填框/下拉的值。
+
+  ★ **Bug 3：回车后手填框要同步** —— `applyShort()` 现在**下拉和手填框都填**同一个 id
+    （短号 ↔ 下拉 ↔ 手填三者同步，用户可以在两个框里改）。
+    连带修：短号框里留着的字不再盖掉用户后来在下拉里的选择
+    （判据：短号解析出的 id == 下拉当前值 → 视为同一件事）。
+
+  ★★★★ 2026-12-06 **最终定论**（探针 + 客户端实测三轮，别再推翻）：
+  **客户端的危局入口清单是它自己资源表写死的，只有 5 个位置**：
+  「危局强袭战·试炼·第1/2/3期」+「木桩本」+「危局强袭战·绝境·第1期」+「关闭」
+  （用户截图）。服务端 `.zon` 里配的另外 9 个入口（adversity_2/3/4 + 5 个式舆/节点）
+  **客户端根本不读** —— 改了不显示、也不报错。
+
+  · 资源表实测（3.5.1，599 行）：
+    普通 group_id=1001 → entrance 9/10/11/12/21
+      （ent 9 有 56 个 zone：5 位老格式 69001~69041 + 42~54 期；10/11 各 2 个；12/21 各 1 个）
+    绝境 group_id=1002 → entrance 16/17/18/19
+      （**ent 16 有 12 个：42~53 期**；17/18/19 各 1 个：54/55/56「困难」期）
+  · ★ **客户端读的是 trial_1/2/3（试炼1/2/3）和 adversity_1（绝境1）** ——
+    实测：把 adversity_1 配成 690512 → 游戏里立刻显示「异构·库萨里库」（= 51 期）。
+    而 adversity_2/3/4（54/55/56 困难期）配什么都不显示。
+  · ★★ **客户端要求 zone 的 entrance 归属匹配**：探针里给 adversity_2 配了归属在
+    ent16 的 690432 → 客户端**直接丢掉**它（不是显示错，是不显示）。
+  · ★ **所以绝境候选只给 ent16 的 12 期（42~53）** —— 54/55/56 困难期**不列出来**
+    （列出来 = 骗用户说能改，实际改了没用）。用户输 54~56 时后端明确说明原因。
+  · ★ **每个入口各写各的，绝不能「写全部」** —— 写成同一个 zone 客户端会**合并成一处**
+    （用户实测：「游戏里本来显示3个普通…改了这次后变成1个普通了」）。
+  · ★ 用户造「新的 trial 入口让绝境显示 3 处」的创意：**服务端可行、客户端不可行** ——
+    协议层 `entrance_id` 是 u32 能传任意值，但客户端只渲染它表里写死的那 5 个位置。
+    要显示更多绝境必须改客户端资源包（.blk 解包→改→重打包+过校验），
+    超出工具范畴，且每次游戏更新都要重来。
+
+  资源表实测：短号 42~54 全挂 entrance 9（trial_1），55→10、56→11、57→21；
+  上游 3.4.x 也只配了 trial_1 一个（`git show 5af610b:defaults/cecilia.zon`）。
+  → 游戏里普通危局也只显示一处、客户端认哪个 entrance 读不出来 →
+  **改普通危局时 trial_1/2/3 全写成同一个 zone**（`hadal.trial_indexes()` +
+  `server._entry_indexes()`）。
+  ★ 绝境同理（`adversity_indexes()`，4 个入口全写）。
+
+  ★★★ 短号输入框：**回车即生效 + 自动选中下拉**（2026-12-06 用户报
+  「我输入56，回车后并没有自动填充和自动选择」）
+  以前只挂 `oninput`/`onchange`，**没挂 keydown** → 回车什么都不发生。
+  现在：回车 → 解析短号 → **自动把下拉选到对应项**（界面上立刻看得见选了哪一期）→ 刷新预览；
+  失焦也补一次（有人不按回车直接点别处）。绝境行用 `.hd-adv-short` 专属 class
+  （加了普通行的短号框后 `.hd-short` 不再唯一）。
+
+  ★★ `stop_server()` 判「停了没」要**看进程**，不能看端口（2026-12-06 抓到）：
+  进程刚 kill 掉，端口还挂在 TIME_WAIT（netstat 里还看得到）→ 用 `server_running()`
+  （查端口）判 → 误报「没停下来」→ `restart_server` 直接放弃 → **改了期数却没重启**。
+  现在用 `_running_server_pids()`（查进程名）。
+
+  ★ `remielle_patch_test.py` 是**旧端专属**测试：用 `rp.remielle_root()` 会拿到
+  **cecilia**（locate 按 save_dir 定版），而新端没有 gamesv/ → 整个测试跑不了。
+  现在测试内用 `legacy_root()` 显式找旧端（认 `gamesv/src/logic/Calendar.zig`）。
+  ★★★ 新端种子档（2026-12-07 **最终口径**）：仓库里的 `default_save.bin` **就是新端 v15**，
+  源自 **`C:\Users\kaua\Downloads\USD_666 (39).bin`（含 1691 休琪那份）**：
+  **43 角色 / 70 音擎 / 367 盘（236 穿着 + 131 背包）/ 含休琪，17330 字节**。
+  `loadDefaultSeed()` 载入即用、**不做任何转换**。（详见本文件下面那条 + devlog 2026-12-07（四）（五）。）
+  （历史：曾经「旧端档直接 POST → 被拒 → 红字」→「新端不发、提示没配套种子档」→
+   「一律发后端现场转换」；用户第四次纠正：「把默认直接转化为新端，然后把新端存为默认不就行了，
+    为什么要找兜底还要转化呢」。**别再改回运行时转换。**）
+  旧端档的自动转换能力仍在 `/api/bin/upload`（用户自己「导入 bin」时用），不是种子档的逻辑。
 - ★★ **服务端产物也叫 `cecilia.exe`，不是 `remielle.exe`**（2026-12-06 用户报「启动不了」）。
   `F:\3.2\cecilia\zig-out\bin\` 里只有 `cecilia.exe`。`server_console.build_server_cmd()`
   以前写死 `zig-out/bin/remielle.exe` → 永远找不到 → **退化成 `zig build`（只编译不启动）** →
@@ -52,6 +171,90 @@
 - 3.5.1 新端模板**已经有** `BuddyBaseTemplateTb` / `AvatarSkinBaseTemplateTb`（3.4.x 没有），
   `build_data._build_from_tb` 是「有则读」。
 - 细节、逐版本字节表、两个 bug 的来龙去脉见 **`docs/devlog/2026-12-06.md`**。
+
+- ★★★ **服务端「在不在跑」只有一份实现：`launch.server_running()`**（2026-12-07 真 bug，用户报
+  「zig build 这个为何每次进去都要编译 / 编完了又进不去游戏」）。
+  `app.server_running()` / `remielle_patch.server_running()` / `hadal.is_server_running()`
+  以前**各写了一份**「只看 ctl UDP 15810」的判据 —— 新端（cecilia）**没有 ctl**，15810 永远不通 →
+  永远判「没在跑」→ `app` 每次走 `start_game_stack()` → `launch.py` 无条件 `zig build` →
+  install 要覆盖**正在运行**的 `zig-out/bin/cecilia.exe` → Windows 拒绝
+  （实测 `failed updating file ... AccessDenied`，Build Summary 4/6，退出码 1）→ `launch.py` return 1
+  → 服务端没起、客户端也没开 = 「编完了又进不去游戏」。**这三个函数现在都只是委托**，别再把探测写回去。
+  判端统一走 `launch.detect_edition()`（传目录按目录判；不传就按 `locate` 解析的当前 remielle）。
+  端口口径：**新端 TCP 12401+20501**（`NEW_TCP_PORTS`，`NEW_UDP_PORTS` 是空的）/ 旧端 UDP 20501+15810。
+- ★★ **服务端在跑时绝不 `zig build`**（新端服务端就是那个 exe 本身）。`launch.py` 现在：
+  ① 服务端在跑 → 跳过编译并说明原因（`--force-build` 才强试）；② 没在跑也比 mtime
+  —— `needs_rebuild()` 只在 exe 缺失或**比源码旧**时才编（`newest_source_mtime()` 扫
+  build.zig/build.zig.zon/src/*.zig/defaults/*.zon/assets/*）。用户原话「这个为何每次进去都要编译」。
+- ★★★ **启动时不能拿输入框里的 666 去读档**（2026-12-07 用户报「我已经转化过了，为什么不直接加载默认新端」）。
+  新端存档是 `cecilia-storage/players/**1.bin**`（服务端分配 uid=1），而 `loadData()` 以前写死
+  `+saveUid.value || 666` → `/api/gear?uid=666` **404** → 回退草稿 → 回退**旧端种子档** →
+  屏幕上打出「默认档是旧端存档，已自动转成新端格式」。用户的真档（67 角色/109 音擎/500 盘）一次没读过。
+  现在：`GET /api/saves` 列出目录里真实的 `<uid>.bin`，前端 `resolveBootUid()` 按
+  **「用户手填过（`G.uidTouched`）> /api/saves 的最新那份 > 666 兜底」**挑 uid，
+  读到后把输入框同步成那个 uid。显示文件名一律走 `saveFileNameLabel(uid)`
+  （新端 `1.bin` / 旧端 `USD_666.bin`）；导入识别 `/(?:USD_)?(\d+)\.bin$/`。
+  ★ 遇到「明明有档却不加载」，先看启动日志有没有那行「已自动读取本机存档（…）」——
+  没有就是 uid 没对上，别去怀疑转换器。
+- ★★★ **`default_save.bin` 现在就是新端 v15**，来源是**含 1691 休琪的那份**（17330 字节）：
+  `C:\Users\kaua\Downloads\USD_666 (39).bin`（28665B，sha `b3d90304…`，= 仓库里的
+  `default_save_legacy.bin` 旧端样本）转出来的：
+  **43 角色 / 70 音擎 / 367 盘（236 穿着 + 131 背包）/ 含休琪（60 级 · 0 命 · 音擎 14169 精1 · 6 件盘）**。
+  ★★ **三份档别再搞混**（2026-12-07 用户明确「我要休琪的，这个才是新的」）：
+  | 文件 | 角色 | 1691 休琪 | |
+  |---|---|---|---|
+  | `Downloads\USD_666 (39).bin`（28665B） | 43 | **有** | **要的就是这份** |
+  | `F:\3.2\remielle\Persistent\LocalStorage\USD_666.bin`（28190B） | 44 | 没有（多 1441/1471） | 历史上传，不是最新 |
+  两份共有 42 个角色里 **24 个内容不同** —— 不是版本号差别，是两个不同的档。
+  换种子档的规矩：① 先问清楚是哪一份（用户会直接说特征，如「有休琪的」）；
+  ② 转完**逐角色逐字段核对**（等级/命座/收藏/音擎 id+精炼/6 盘位的 itemId+主副词条 key+base）；
+  ③ 必须过真 `cecilia.exe print-player` + `pack-player`。
+  ★ `print-player` 里休琪的音擎显示 `...` 是**正常的**（新端 `weaponName` 是内部代号
+     `Weapon_S_1691`，cecilia 没有中文名表），工具里读到的是正确的 `uid 70 → 14169`。
+  ★★ `cecilia` 的 `initDefaults()`（`Storage.zig:632`）会造出「**全角色满命 + 500 盘全在背包 + 0 穿着 + 0 戴音擎**」
+  的档 —— 看到这个组合就是**服务端初始档**，不是任何人的进度（`players/1.bin` 2026-12-06 那份就是）。
+  `loadDefaultSeed()` **不再走转换**，
+  日志是「已载入默认档（新端 v15）」，**不该再出现**「旧端存档 / 已自动转成新端」。
+  转换能力保留在 `/api/bin/upload`（用户自己拿旧档「导入 bin」用）。
+  ★ 旧端测试/沙箱用**另一个文件** `default_save_legacy.bin`（旧端 protobuf 样本）；
+     别再拿 `default_save.bin` 当旧端夹具 —— 一换就红 8 个测试。
+- ★★ **转换器的潜能激发有两条会写出「服务端读不进去」的档**（2026-12-07 用真 `cecilia.exe`
+  `pack-player` 抓到的，报 `avatar "Koleda" awake cannot be enabled`）：
+  ① 开关 true 但层数 0 → `avatar_awake_enable_invalid`；② 层数 ≠0 但新端
+  `AvatarSpecialAwakenTemplateTb` 里没有这个角色 → `avatar_awake_level_invalid`。
+  现在 `migrate_legacy.convert()`：层数从 `awake_material_count(15)`/`awake_id(14)` 读（和 `gear_io` 同口径）、
+  层数 0 就关开关、过一遍新端模板（没模板归 0），两类都进 `report.dropped`
+  （`awake_switch` / `awake_no_template`）。`migrate_legacy_test` 有 3 条钉着。
+- ★★★ **打包白名单漏文件 = 装完 ModuleNotFoundError**（2026-12-07 发版前抓到：`migrate_legacy.py`
+  没进 `pack_update.INCLUDE_FILES`，而 `server.py` 的 `/api/bin/upload` 会 import 它 →
+  用户装完点「导入 bin」直接崩）。同类坑 2026-11-19 也踩过（player_storage / gear2_io / template_tb）。
+  现在 `update_chain_test.py` 有**静态扫描**：解析 server/app/launch/updater/pack_*/server_console 的
+  `import`，凡是本机存在同名 `.py` 的必须出现在白名单里，漏了自动红。**新增被 server import 的模块记得加**。
+- ★★★ **三种安装形态的标志文件完全不同**（2026-12-07（下）朋友报「扫描不到新端」的真因）：
+  | 形态 | 目录里有什么 |
+  |---|---|
+  | 源码树 | `assets/TemplateTb/*.bin`、`defaults/cecilia.zon`、`src/` |
+  | **standalone 整合包**（`cecilia-351-standalone.zip`，群友发的） | 只有 `cecilia.exe` + **根目录 `cecilia.zon`** + `cecilia-storage/players`，**没有任何源码标志** |
+  | 散装 | 只有 exe 和/或 storage |
+  `edition_of()` 以前只认源码标志 → **整合包被判成旧端** → `save_dir_in` 推成
+  `Persistent/LocalStorage`（不存在）→ 用户看到「扫到了但用不了」。
+  现在：**根目录的 `cecilia.zon`/`remielle.zon` 也算新端标志**，并且 `cecilia-storage/players`
+  本身就是旁证。**以后任何「按目录判端」的地方都要把 standalone 算进去。**
+  `locate_new_test` 有 4 条钉着（根目录 zon、save_dir_in、扫盘给可用目录、edition 报 remielle2）。
+- ★★ **`launch.py` 的行 `[*] 服务端 : 没在跑` 有过两个误报**（都已修，`game_launch_test` 45 条守着）：
+  ① `config.remielle` 还指旧端源码（两代同装常态）→ 只按目录判端会同 UDP 15810 → 永远不停 →
+     现在再看 `config.cecilia` / `save_dir` 旁证；
+  ② 新端以前要求 http 12401 与 gateway 20501 **都**监听才算跑 → 少一个就判死 → 现在 gateway 在一个就算在跑。
+  这行现在会印判据：`（按新端判：TCP 20501=y 12401=y）`，排障先看它。
+- 发布流程：`python pack_update.py --notes "…"` → 产出 `_release/update_<ver>.zip` + 根目录 `version.json`
+  → `GH_TOKEN=… python gh_upload.py --repo kaua5678/disc_tool --tag v<ver> --assets version.json _release/update_<ver>.zip`
+  （本机没 gh CLI，`pack_update --publish` 走不通）。发完用 `updater.check_update()` 模拟旧版本验一遍。
+  ★ 本机 `github.com/.../releases/latest/download/version.json` 直连**会超时**，靠 `api.github.com` 那条兜底，约 47 秒。
+- ★★ `launch.py main()` 里以前写 `if not (args.no_build and rmctl.is_file())`，而 `rmctl` 只在**旧端**
+  分支赋过值 → 新端带 `--no-build` 一点就 `UnboundLocalError`（`app.start_client_only()` 正好走这条，
+  即「服务端在跑，只开客户端」100% 崩）。现在按端取 `built_exe`，不再引用可能不存在的 `rmctl`。
+- `remielle_patch.stop_server()` / `_server_process_names()` 也按端取进程名：新端 `cecilia`/`remielle`，
+  旧端 `remielle-gamesv`（以前写死旧名字 → 新端「重启服务端」等于没重启）。
 
 ### 2026-12-06（下）· 现场三件事：两条启动链 / 旧档只读 / 改名后的路径（必读）
 
@@ -75,6 +278,75 @@
 - 回归：`player_storage_test`(104) · `locate_new`(43) · `build_data`(58) · `server_new`(29) ·
   `smoke_test.mjs`(447) · `hadal_calendar`(59) · `game_launch`(22) + 旧端全套（locate 28、
   paths 41、bin_roundtrip 16、…）。
+
+## ★★★ 2026-12-08：朋友那台机器的四个现象（启动卡死 / uid 非法 / exe 认错 / 旧端档）—— 全部已修
+
+来源：`docs/HANDOFF-2026-12-08.md`（那一轮**只诊断、没改代码**）。这一轮把四条都修了。
+
+- ★★★ **现象 A：启动遮罩卡在「正在探测路径 / 启动本地服务端…」不动** —— **真 bug**，已修。
+  根因链（三个叠加）：
+    ① `app.py` 起 `server.py` 时设了 `DISC_TOOL_PORT`，而 `server.py` 见这个环境变量就
+       **故意不写回**实际端口（2026-12-06 为了不让测试污染用户 config 加的，**那条别删**）；
+    ② `config.json` 的 port 被别的进程占着时，`server.py` 自己顺延到 +1…+40；
+    ③ 于是 `app.py`「读回 config.json 的 port」拿到**还是原端口**，25 秒轮询全失败 → 放弃。
+  现在的做法（**app.py 侧自己发现实际端口**，不是让 server 去改 config）：
+    - 起进程**之前**先 `find_free_port(port, skip={LOCK_PORT})` 挑一个真能 bind 的端口，
+      直接传给 server → server 根本不用顺延；
+    - `LOCK_PORT`(8766) 必须跳过：单实例锁占着它，服务端顺延到那儿会**抢走锁**，
+      app 第二次启动 bind 不到锁 → 误判「已有实例在跑」而直接退出；
+    - `start_backend()` 现在**返回 (进程, 实际端口)**，调用方用这个端口拼 URL；
+    - 万一还是没在 chosen 上（被别人抢了），`probe_health_port()` 扫一段找真正在跑的那个；
+    - 单实例分支（已有一个实例）也改成扫端口，别再读 config 的 port。
+  ★ **遮罩文案现在带秒数和端口**（`progress` 回调）—— 以前那行 25 秒一动不动，用户以为卡死。
+  ★★ **`/api/ping`**（新加，极轻量）= app.py 判「服务端起来了没」用。
+    **不要用 `/api/health` 做这件事** —— 它含「服务端在不在跑」这个探测，
+    要连 20501/12401 两个 TCP 端口 → **0.75 秒**（见下面那条）。
+- ★★ **`launch.port_open_tcp` 的 timeout 1.5 秒 → 0.35 秒**（2026-12-08 实测）。
+  Windows 防火墙把 SYN 丢掉 → 连**没在听**的端口不是立刻 RST，而是**死等超时**。
+  以前 `server_running()`（新端探两个端口）= **3 秒**，`/api/health` = **2.2 秒**。
+  连锁后果：① `server_new_test.py` 的 3 秒超时卡在边界上 → **整个测试起不来**（修之前是红的）；
+  ② 前端每次轮询 health 都等 2 秒多，页面发木；③ app.py 的存活探测根本来不及。
+  **在监听的端口 connect 是瞬间完成的**（内核直接三次握手，不等 accept；实测 8765 = 0.001 秒），
+  所以短超时不会误判「没在跑」。
+  ★ `/api/health` 的 `serverRunning` 现在走 `_server_running_cached()`（1.5 秒 TTL 缓存）。
+- ★★ **现象 D：「音擎 uid 非法（0，服务端要求 >=1）」** —— **真 bug**，已修。
+  根因：前端空背包时 `reduce((m, x) => Math.max(m, x.uid), -1)` → uid = **0**，
+  而**新端 uid 从 1 起，0 非法**。`gear2_io` 只兜 `None`/空串，0 被原样透传 → `build_storage` 硬报错。
+  现在三处都堵上了：
+    ① `index.html` 的 `nextBagUid(list)`：按端分下限（新端 1 / 旧端 0）；
+    ② `index.html` 的 `repairBadUids()`：载入时把 uid<=0 的**就地**修好（只在新端做）；
+    ③ `gear2_io.py`：`uid <= 0` 一律当「没有 uid」→ 走 `alloc_*`（后端兜底，前端漏了也不炸）。
+  ★ **`player_storage.build_storage` 的硬闸保留**（uid<=0 必须 raise）—— 别把那条防线拆了，
+  `gear2_io` 是在**它前面**重新发号，不是在替它放行。
+  ★ **旧端 uid 从 0 起是合法的**（0x010000 才是「没戴」），所以 `repairBadUids` 只在新端做。
+  ★ 音擎和盘是**两套独立的 uid 空间**（存档里 counters 也是 weapon / equipment 分开），修号时别混。
+- ★★ **现象 B：「给我识别对啊」（exe 认错）** —— 配置问题 + 界面撒谎，已修。
+  `/api/health` 的 `clientPath` 走 `locate.client_in()`（纯探测），
+  而**真启动**走 `launch.find_client()` —— **两者不同源**！
+  `config.json` 的 `client_exe` 显式值优先级最高，所以会出现
+  「界面显示 `cecilia-bootstrap.exe`，真启动用的却是 `kaysan.exe`」这种假象。
+  现在 `/api/health` 和 `/api/game/status` **并列报两个**：
+    `clientPath`（探测）/ `clientRunPath` + `clientRunWhy`（真启动会用）。
+  前端顶部徽章和「▶ 启动游戏」的 tooltip 都改成报**真启动那个**，两者不一样时给 ⚠ 提醒。
+  ★ **本机 `config.json` 的 `client_exe` 已从 `kaysan.exe` 改回 `cecilia-bootstrap.exe`**
+  （备份 `config.json.bak-pre-20261208`）：`kaysan.exe` 是**战斗日志链**，**不连私服**。
+  想临时录战斗日志再改回 `kaysan.exe`（两条链互斥，只能开一个）。
+- ★ **现象 C：把旧端 protobuf 档改名成 `cecilia-storage/players/<uid>.bin`** —— 已加可操作提示。
+  症状：服务端报 `save file version mismatch, expected: 15, got: 1007160330`，客户端反复重试登录。
+  `1007160330` = **0x3C080C0A**，是 protobuf 的开头字节，不是版本号。
+  现在 `player_storage.layout_of()` 认得这几个 magic，报错直接说
+  「这不是新端存档：文件开头是旧端 protobuf 的字节…用「导入 bin」自动转换，或者删掉让服务端造新档」；
+  前端 `loadData()` 也不再把读档失败**静默吞掉**（以前 catch 掉一切，用户只看到「没装上东西」）。
+  ★ 新端存档目录里出现 protobuf 开头 = 有人手工复制过档，**没有「转换」以外的修法**。
+- ★★ **草稿必须带端版本**（`serializeWork()` 存 `format`）。
+  以前没存 → `restoreWork()` 载入时 `applyGear` 看不到 `format` → `G.saveFormat` 退回默认 `"legacy"`
+  → **新端档在草稿里被当成旧端**（音擎/盘的 uid 偏移算错，穿戴关系全乱）。
+  老草稿没这个键时用 `guessFormatFromOrigRaw()` 按 origRaw 头 4 字节猜（10..15 = 新端）。
+- 回归：`handoff_2026_12_08_test.py`(17，本轮新增) · `player_storage_test`(104) ·
+  `server_new_test`(39，**修之前是红的**) · `game_launch`(45) · `paths`(41) · `online_kick`(34) ·
+  `locate_new`(55) · `hadal_new_edition`(23) · `hadal_calendar`(65) · `migrate_legacy`(28) ·
+  `weapon_id`(17) · `bin_roundtrip`(16) · `update_chain`(45) · `favorite`(13) ·
+  `element_disc`(21) · `stat_labels`(43) · `build_data`(58) · `smoke_test.mjs`(495)。
 
 ## ★★ 2026-11-14：工具已**同时支持两代 remielle**，靠 `SAVE_FORMAT` 分流（改这里之前先读这条）
 
@@ -1306,3 +1578,62 @@ POST /api/remielle/kick            ← 第一步，不再先查在线（省掉 1
 - 坑：`FXShaders\Pong.fx` 依赖根目录 `DrawText.fxh`（我们没装根目录那批），会编译失败 → **已删**。
 - 预设参数尽量沿用朋友那份（MXAO 质量 6/半径 10、ADOF 那套、MagicHDR `Tonemap=3 Exposure=0.4`、
   SOLARIS `PERF_MODE=1`）。`reshade.ini` 原件备份在 `reshade.ini.bak_20261114`。
+## ★★★ 2026-12-08（续）：存档格式**按内容判** + 工具后端守护（改这里之前先读这条）
+
+### ① 「存档格式」是文件自己的属性，别用「服务端装没装好」推
+
+朋友那台机器：游戏服务端（cecilia）正在重新下载，工具探不到新端 → 端别判成 legacy →
+**新端 v15 的种子档被 400 拒绝 → 「不加载」**，而用户被告知「没检测到服务器」，
+于是以为「改盘子导出」要等服务端装好。**其实能，而且本来就该能。**
+
+- `gear_io.detect_save_format(data)` —— 按**内容**认格式（新端 v10..15 / 旧端 protobuf）。
+- `gear_io._resolve_fmt()` —— 优先级：**显式 > 按内容 > 全局 `SAVE_FORMAT`**。
+- `unified_load_gear / unified_write_bin / unified_build_bin_from_gear / unified_verify_bin`
+  都有 `fmt` 覆盖参数，**跟着这份档的实际格式走**。
+  ★ `unified_write_bin` 的**文件名**也跟着格式走（`<uid>.bin` / `USD_<uid>.bin`）——
+  写错名字 = 服务端读不到 = 进去全空。
+- `/api/bin/upload` 遇到「新端档 + 工具在旧端模式」→ **不再 400 拒绝**，照常载入，
+  回 `serverMissing: true` + 一句「导出照样能用」。
+- `/api/bin/build` 写盘前核对「**档的格式 vs 存档目录**」，不配对就 400 拦下并说清放哪。
+- 前端「部署到本机存档」在**存档目录没探到**时 → **自动降级成「导出 bin」**（不是一句红字死路）。
+  （安全性不变：不往磁盘写；变的是给一条能走通的路。）
+- ★ **唯一真的需要服务端/存档目录的是「写回本机存档」**；「改盘 + 导出 bin」不需要。
+- 回归：`server_missing_test.py`（14 条，含真 `player_storage` 解析 + 真 cecilia 交叉验证）。
+
+### ② 工具后端（server.py）和游戏服务端（cecilia）是**两个进程**
+
+用户报「启动游戏失败：连不上后端（server.py 没在跑？）」并问「你把启动服务器都删掉了吗」。
+**没删任何功能**（`game_launch_test.py` 45/45 守着）。真相是两个独立问题：
+
+- **app.py 把后端的 stdout/stderr 丢进 DEVNULL** → server.py 一崩就什么都不剩，
+  用户只看到「连不上后端」，没法判断是自己关的、端口占了、还是代码崩了。
+  → 现在落盘到 `logs/backend.log`（追加）。**别再丢进 DEVNULL**。
+- **没人管后端死活** → 它崩了/被挤掉，页面就一直报「连不上后端」，
+  用户除了重启整个工具没别的办法。
+  → `app.watch_backend()` **独立守护线程**：后端退出就自动重起（3 秒检查、10 秒冷却、
+  只管自己起的那个）。**所有模式都生效**（含 `--server`）。
+  ★ 用**独立线程**，别塞进「等浏览器退出」那个循环 —— 那个循环只在窗口模式跑。
+- 前端那条错误文案要说清：**游戏服务端是另一个进程，照常能玩**；挂的只是工具后端
+  （影响读写存档）。别让用户以为游戏也不能玩了。
+
+### ③ 其它两条
+
+- `exportBin` 的 `atob` 要兜底 —— 非法 base64 抛 `DOMException`，
+  会把整条 await 链打断（页面直接失灵）。
+- `app_profile_test.py` 失败是**环境问题**（Edge 开着 → `.app_profile` 里的 Cache_Data 被锁
+  → copytree Permission denied），与代码无关。
+
+- ★★ **standalone 整合包：「服务端还没启动」也要认得出**（2026-12-08 朋友包实测）。
+  朋友包 `zzz-prive-3.5.1-friend.zip` 的布局：
+  `<包>\cecilia\`（cecilia.exe + cecilia.zon + cecilia-storage\players）
+  + `<包>\storyteller\`（cecilia-bootstrap.exe + harp.dll）。
+  ★ `cecilia-storage/players` 是**服务端首次启动后**才生成的 → 朋友刚拿到包时：
+    `is_remielle_root()` = False（靠的是弱特征）→ **扫盘扫不到、手工指定也被拒**。
+  → 现在 `STRONG_MARKERS` 加了 `("cecilia.exe",)` / `("cecilia.zon",)`，首次启动前也认得。
+  ★★ **存档目录必须跟着「服务端 exe 所在目录」走，不能跟着 game_root 走**：
+    整合包里 game_root 会被判成 `storyteller`（客户端在那儿），
+    跟着它推就会得出 `storyteller\cecilia-storage\players` —— **服务端永远读不到**。
+    `resolve_paths` 里 `find_new_storage` 的候选顺序：**remielle 优先**。
+  ★ 包里的 `cecilia.exe` 和源码树编译的那个**不是同一个构建**（sha256 不同），
+    但**存档格式一样（v15）** —— 工具写进包里的档，包内 exe 能读进去（实测）。
+  → `locate_new_test.py` 63 条（新增 8 条钉住上面两条）。

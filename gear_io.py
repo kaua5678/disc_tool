@@ -79,6 +79,65 @@ def is_new_format() -> bool:
     return SAVE_FORMAT == "remielle2"
 
 
+# ======================================================================
+# ★★ 按**内容**认存档格式（2026-12-08）
+#
+# 为什么要有这一层（真 bug，朋友那台机器报的）：
+#   以前「这份档是哪一代」是**看游戏服务端装没装好**推出来的
+#   （locate.resolve_paths → edition_of(remielle) → SAVE_FORMAT）。
+#   于是「服务端还没下好 / 正在重下」的那段时间里：
+#     · 新端 v15 的种子档被当成旧端 → /api/bin/upload 直接 400 拒绝 → **不加载**；
+#     · 就算硬塞进去，导出也走旧端 protobuf 重建 → 产出的文件服务端根本不认。
+#   用户原话「没检测到服务器」—— 他说的其实是「工具没认出我这是新端档」。
+#
+#   ★ 存档格式是**文件自己的属性**，不该由「服务端在不在」决定。
+#     所以这里按**文件头**判定：新端 = file_version ∈ 10..15（player_storage.LAYOUTS）；
+#     旧端 = protobuf（开头几个字节是已知 magic）。
+#
+#   这层**只做识别**，不改 SAVE_FORMAT 全局（那是「默认走哪条路」，
+#   路径探测的结果）。识别结果由调用方显式传下去。
+# ======================================================================
+
+
+def detect_save_format(data: bytes) -> str:
+    """按**文件内容**判断这份存档是哪一代格式。
+
+    返回 "remielle2" / "legacy" / ""（认不出来 —— 别瞎猜，让调用方走默认）。
+
+    ★ 判据顺序有讲究：
+      ① 先试新端（player_storage.LAYOUTS 对 10..15 全认）；
+      ② 再看是不是旧端 protobuf 的已知开头字节；
+      ③ 都不是 → 返回 ""。
+    """
+    try:
+        raw = bytes(data)
+    except (TypeError, ValueError):
+        return ""
+    if len(raw) < 8:
+        return ""
+    # ① 新端：file_version 在 10..15
+    try:
+        import struct as _struct
+
+        import player_storage as ps
+
+        ver = _struct.unpack_from("<I", raw, 0)[0]
+        if ver in ps.LAYOUTS:
+            return "remielle2"
+        if ps._looks_like_legacy_protobuf(ver):
+            return "legacy"
+    except Exception:  # noqa: BLE001
+        pass
+    # ② 旧端 protobuf：字段 2（avatar 段）应该在
+    try:
+        msg = parse_message(raw)
+        if 2 in msg:
+            return "legacy"
+    except Exception:  # noqa: BLE001
+        pass
+    return ""
+
+
 AGENT_NAMES = {
     1011: "安比", 1021: "猫又", 1031: "妮可", 1041: "11号", 1051: "伊达里",
     1061: "可琳", 1071: "凯撒", 1081: "比利", 1091: "朱鸢?优", 1101: "珂蕾妲",
@@ -1285,6 +1344,27 @@ def _g2():
     return gear2_io
 
 
+def _resolve_fmt(raw: bytes | None = None, fmt: str | None = None) -> str:
+    """这一份档**实际**是哪一代格式。
+
+    ★ 优先级：显式指定 > 按内容识别 > 全局 SAVE_FORMAT（路径探测的结果）。
+
+      「按内容识别」是 2026-12-08 加的：朋友的机器上游戏服务端还没下好，
+      路径探测判成 legacy，于是新端 v15 的种子档被拒（「不加载」）。
+      存档格式是**文件自己的属性**，不能由「服务端在不在」决定。
+    """
+    if fmt in ("remielle2", "legacy"):
+        return fmt
+    if raw:
+        try:
+            detected = detect_save_format(raw)
+        except Exception:  # noqa: BLE001
+            detected = ""
+        if detected:
+            return detected
+    return SAVE_FORMAT
+
+
 def _g2_load(player_uid: int, raw: bytes | None = None) -> dict:
     """新端 load_gear：把二进制翻成统一 gear JSON，并补上名字/中文名。"""
     g = _g2().load_gear(SAVE_DIR, player_uid, raw=raw,
@@ -1294,16 +1374,27 @@ def _g2_load(player_uid: int, raw: bytes | None = None) -> dict:
     return g
 
 
-def unified_load_gear(player_uid: int = 666, raw: bytes | None = None) -> dict:
-    """按 SAVE_FORMAT 分流。前端/服务端一律走这个。"""
-    if is_new_format():
+def unified_load_gear(player_uid: int = 666, raw: bytes | None = None,
+                        fmt: str | None = None) -> dict:
+    """按**这份档的实际格式**分流。前端/服务端一律走这个。
+
+    ★ raw 有内容时按内容认格式（见 _resolve_fmt）：服务端没装好也能读新端档。
+    """
+    f = _resolve_fmt(raw, fmt)
+    if f == "remielle2":
         return _g2_load(player_uid, raw=raw)
     return load_gear(player_uid, raw=raw)
 
 
-def unified_write_bin(player_uid: int, data: bytes) -> dict:
-    if is_new_format():
-        path = save_path(player_uid)
+def unified_write_bin(player_uid: int, data: bytes, fmt: str | None = None) -> dict:
+    """把档写回磁盘。**文件名跟着这份档的格式走**（新端 <uid>.bin / 旧端 USD_<uid>.bin）。
+
+    ★ 不跟着全局 SAVE_FORMAT 走：服务端没装好时全局可能是 legacy，
+      但写出去的必须还是服务端认的那个文件名（写错名字 = 服务端读不到）。
+    """
+    f = _resolve_fmt(data, fmt)
+    if f == "remielle2":
+        path = SAVE_DIR / f"{int(player_uid)}.bin"
         path.parent.mkdir(parents=True, exist_ok=True)
         bak = None
         if path.exists():
@@ -1311,19 +1402,36 @@ def unified_write_bin(player_uid: int, data: bytes) -> dict:
         path.write_bytes(data)
         return {"ok": True, "path": str(path),
                 "backup": str(bak) if bak else None, "bytes": len(data),
-                "mtime": path.stat().st_mtime, "format": SAVE_FORMAT}
+                "mtime": path.stat().st_mtime, "format": f}
     return write_bin(player_uid, data)
 
 
-def unified_build_bin_from_gear(payload: dict) -> bytes:
-    if is_new_format():
+def unified_build_bin_from_gear(payload: dict, fmt: str | None = None) -> bytes:
+    """把前端工作集重建成存档字节。
+
+    ★ 按 **origRaw（原档）的格式**决定走哪条重建路径：
+      新端 = 整档重建（parse→merge→build）；旧端 = protobuf 增量编码。
+      判据用原档内容，不用全局 SAVE_FORMAT —— 否则服务端没装好时导出会走错格式，
+      产出的文件服务端根本不认（2026-12-08 朋友那台机器的真问题）。
+    """
+    raw = None
+    oraw = payload.get("origRaw")
+    if oraw:
+        try:
+            raw = base64.b64decode(oraw)
+        except Exception:  # noqa: BLE001
+            raw = None
+    f = _resolve_fmt(raw, fmt)
+    if f == "remielle2":
         return _g2().build_bin_from_gear(payload, players_dir=SAVE_DIR,
                                          player_uid=payload.get("playerUid"))
     return build_bin_from_gear(payload)
 
 
-def unified_verify_bin(data: bytes) -> dict:
-    if is_new_format():
+def unified_verify_bin(data: bytes, fmt: str | None = None) -> dict:
+    """自检。**按这份字节的格式**走对应的那套校验。"""
+    f = _resolve_fmt(data, fmt)
+    if f == "remielle2":
         import player_storage as ps
         return ps.verify(data, known_item_ids=_valid_item_ids(),
                          known_weapon_ids=_valid_weapon_ids())

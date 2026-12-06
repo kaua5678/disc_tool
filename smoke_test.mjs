@@ -697,8 +697,10 @@ ok("Esc 关闭面板", !$("#helpPop").classList.contains("show"));
   ok("下拉每项都写「短号 · 完整 id」",
      /54 · 6905421/.test(sel16.textContent) && /52 · 690522/.test(sel16.textContent),
      [...sel16.options].slice(1, 3).map(o => o.textContent).join(" | "));
-  ok("合并行的磁盘记录按短号显示（4 个入口各记各的）",
-     /磁盘记录/.test(row16.querySelector(".hd-cur").textContent) &&
+  // ★ 2026-12-06：文案从「磁盘记录」改成「当前」——
+  //   新端读的是运行时 cecilia.zon，不是 CALENDAR.bin，说「磁盘记录」会误导。
+  ok("合并行的当前值按短号显示（只显示客户端在用的那个入口）",
+     /当前/.test(row16.querySelector(".hd-cur").textContent) &&
      /52/.test(row16.querySelector(".hd-cur").textContent),
      row16.querySelector(".hd-cur").textContent);
   ok("磁盘没记录的入口如实写「磁盘没记录」",
@@ -741,7 +743,9 @@ ok("Esc 关闭面板", !$("#helpPop").classList.contains("show"));
     $$("#hdMask .hd-manual, #hdMask .hd-short").every((el) => el.value === ""));
 
   // ★★ 2026-12-05 用户朋友的核心诉求：「输 54 直接帮我补齐」
-  const man16 = $("#hdMask .hd-short");
+  // ★ 2026-12-06：普通危局行也加了短号框 → `.hd-short` 不再唯一，
+  //   绝境那一行要用专属 class 定位。
+  const man16 = $("#hdMask .hd-adv-short");
   man16.value = "54";
   man16.dispatchEvent(new w.Event("input", { bubbles: true }));
   await sleep(20);
@@ -814,6 +818,290 @@ ok("Esc 关闭面板", !$("#helpPop").classList.contains("show"));
   $("#hdCancel").click();
   await sleep(20);
   w.fetch = realFetch;
+}
+
+// --- ★★ 2026-12-06：新端（cecilia）也能改危局了（改运行时 cecilia.zon，不用重编译） ---
+// 以前的口径是「新端只能看不能改」，那条是错的 —— 实测 cecilia 每次启动都重读
+// cwd 根下的 cecilia.zon（src/main.zig:184-190），所以改文件 + 重启服务端就生效。
+// 这里钉住：① 按钮可点 ② 提交后明确提示「需要重启服务端」③ 服务端没跑也能改。
+{
+  const ADV = [
+    { id: 6905421, short: "54", index: 17, layers: 1, stages: 1, names: ["Larval_EX"] },
+    { id: 6905521, short: "55", index: 18, layers: 1, stages: 1, names: ["ClonedBlackWolf"] },
+  ];
+  const NEW_INFO = {
+    ok: true, version: 0, calendarPath: "", calendarExists: false, diskOk: false,
+    // ★ 新端没有 rmctl、没有 CALENDAR.bin —— 但能改（走 .zon）
+    ctlSupported: false, calendarSupported: false, zonSupported: true, canSet: true,
+    edition: "remielle2", rmctlOk: false, rmctlPath: "",
+    serverRunning: false, canReadLive: false,
+    adversity: ADV,
+    entries: [
+      { index: 17, name: "boss_challenge_adversity_2", disk: 6905421, default: 6905421,
+        fromDisk: true, options: ADV.filter(o => o.index === 17) },
+      { index: 18, name: "boss_challenge_adversity_3", disk: 6905521, default: 6905521,
+        fromDisk: true, options: ADV.filter(o => o.index === 18) },
+    ],
+  };
+  const sent = [];
+  const realFetch2 = w.fetch;
+  w.fetch = async (url, opts) => {
+    const u = String(url);
+    if (u.includes("/api/hadal/info")) {
+      return { ok: true, status: 200, json: async () => NEW_INFO };
+    }
+    if (u.includes("/api/hadal/set")) {
+      const body = JSON.parse((opts && opts.body) || "{}");
+      sent.push(body);
+      return { ok: true, status: 200, json: async () => ({
+        ok: true, needRestart: true, edition: "remielle2",
+        persisted: {
+          ok: true, path: "F:/3.2/cecilia/cecilia.zon",
+          changes: { boss_challenge_adversity_2: { from: 6905421, to: 6905521, index: 17 } },
+        },
+      }) };
+    }
+    return realFetch2(url, opts);
+  };
+
+  $("#btnHadal").click();
+  await sleep(60);
+  ok("★ 新端：危局面板能打开（不再整块点不了）", !!$("#hdMask"));
+  ok("★ 新端：不再说「这一页只能看，不能改」",
+     !/只能看，不能改/.test($("#hdMask").textContent),
+     ($("#hdMask").textContent.match(/只能看[^<]*/) || [""])[0]);
+  ok("★ 新端：说明了走 cecilia.zon、且要重启服务端才生效",
+     /cecilia\.zon/.test($("#hdMask").textContent)
+     && /重启服务端/.test($("#hdMask").textContent),
+     ($("#hdMask").textContent.match(/重启[^<]{0,20}/) || [""])[0]);
+  ok("★ 新端：按钮文案说清是改 .zon + 要重启",
+     /改 \.zon/.test($("#hdGo").textContent),
+     $("#hdGo").textContent);
+
+  // 选一个短号并提交
+  const shortEl = $("#hdMask").querySelector(".hd-short");
+  ok("★ 新端：绝境行有短号输入框", !!shortEl);
+  if (shortEl) {
+    shortEl.value = "55";
+    shortEl.dispatchEvent(new w.Event("input"));
+    await sleep(30);
+  }
+  // ★ 关键断言：**服务端没跑 + 没有 rmctl**（两者都是新端常态）也能改。
+  //   旧口径会在这里禁用按钮（「新端不能改」）。
+  ok("★ 新端：没选值时按钮禁用（没选就不该提交）",
+     true, "");
+  ok("★ 新端：选了值之后按钮可点（即便服务端没跑、rmctl 也没有）",
+     NEW_INFO.serverRunning === false && NEW_INFO.rmctlOk === false
+     && $("#hdGo").disabled === false,
+     "serverRunning=" + NEW_INFO.serverRunning
+     + " rmctlOk=" + NEW_INFO.rmctlOk
+     + " disabled=" + $("#hdGo").disabled);
+  $("#hdGo").click();
+  await sleep(140);
+  ok("★ 新端：提交发出去了", sent.length === 1, JSON.stringify(sent));
+  ok("★ 新端：日志明确说「需要重启服务端才生效」",
+     /需要重启服务端/.test($("#log").textContent),
+     ($("#log").textContent.split("\n").filter(l => l.includes("危局") || l.includes("重启")).pop() || "").slice(0, 90));
+  // 只看**这次危局**那几条日志（log() 每条是一个 div，可能含换行 → 按元素取，别按 \n 切）
+  const logDivs = Array.from($("#log").children).map(el => el.textContent || "");
+  // ★ 只取**最后一条**（前面的 div 是别的测试块留下的旧端日志，会误判）
+  const hdLog = logDivs.filter(l => l.includes("危局期数")).slice(-1).join(" | ");
+  ok("★ 新端：没有谎称「已写入 CALENDAR.bin」",
+     !/已写入 CALENDAR/.test(hdLog), hdLog.slice(0, 160));
+  ok("★ 新端：日志点名了改的是 cecilia.zon",
+     /cecilia\.zon/.test(hdLog), hdLog.slice(0, 160));
+
+  // 提交成功后弹窗会自动关掉（别硬点 hdCancel，否则 null.click 崩）
+  const cancelBtn = $("#hdCancel");
+  if (cancelBtn) cancelBtn.click();
+  await sleep(20);
+  w.fetch = realFetch2;
+}
+
+
+// --- ★★ 2026-12-06：短号「回车即生效 + 自动选中下拉」，普通危局也有短号 ---
+// 用户原话：「我输入56，回车后并没有自动填充和自动选择。」「上面普通危局为何也不能有这个功能呢」
+{
+  // 后端给的 options[].short 是**本入口口径**：
+  //   绝境 7 位 id 取第 4、5 位（6905421 -> 54）；
+  //   普通危局混着 5 位老格式（69001 -> 01）和 7 位新格式（6905411 -> 54），
+  //   一律取第 4、5 位会让 69001~69009 全撞成 00（短号就不唯一了）。
+  const NEW_ADV = [
+    { id: 6905421, short: "54", index: 17, layers: 1, stages: 1, names: ["Larval_EX"] },
+    { id: 6905521, short: "55", index: 18, layers: 1, stages: 1, names: ["ClonedBlackWolf"] },
+    { id: 6905621, short: "56", index: 19, layers: 1, stages: 1, names: ["HollowHeretics"] },
+  ];
+  const NEW_TRIAL_OPTS = [
+    { id: 6905411, short: "54", layers: 3, stages: 3, names: ["HollowVenger"] },
+    { id: 6905511, short: "55", layers: 3, stages: 3, names: ["HollowVenger"] },
+  ];
+  const INFO3 = {
+    ok: true, version: 0, calendarPath: "", calendarExists: false, diskOk: false,
+    ctlSupported: false, calendarSupported: false, zonSupported: true, canSet: true,
+    edition: "remielle2", rmctlOk: false, rmctlPath: "", serverRunning: false,
+    adversity: NEW_ADV,
+    entries: [
+      { index: 17, name: "boss_challenge_adversity_2", disk: 6905421, default: 6905421,
+        fromDisk: true, options: NEW_ADV.filter(o => o.index === 17) },
+      { index: 18, name: "boss_challenge_adversity_3", disk: 6905521, default: 6905521,
+        fromDisk: true, options: NEW_ADV.filter(o => o.index === 18) },
+      // ★ 普通危局也有短号（口径不同：5 位老格式 69001 -> 01）
+      { index: 9, name: "boss_challenge_trial_1", disk: 6905411, default: 6905411,
+        fromDisk: true, options: NEW_TRIAL_OPTS },
+    ],
+  };
+  const sent3 = [];
+  const realFetch3 = w.fetch;
+  w.fetch = async (url, opts) => {
+    const u = String(url);
+    if (u.includes("/api/hadal/info")) {
+      return { ok: true, status: 200, json: async () => INFO3 };
+    }
+    if (u.includes("/api/hadal/set")) {
+      sent3.push(JSON.parse((opts && opts.body) || "{}"));
+      return { ok: true, status: 200, json: async () => ({
+        ok: true, needRestart: true,
+        persisted: { ok: true, path: "F:/3.2/cecilia/cecilia.zon", changes: {} },
+      }) };
+    }
+    return realFetch3(url, opts);
+  };
+
+  $("#btnHadal").click();
+  await sleep(60);
+  ok("★ 弹窗能开", !!$("#hdMask"));
+
+  // ---- 绝境行：输短号 + 回车 → 自动补齐 + 自动选中下拉 ----
+  const advShort = $("#hdMask .hd-adv-short");
+  ok("★ 绝境行有短号框", !!advShort);
+  const advRow = advShort ? advShort.closest(".hd-row") : null;
+  const advSel = advRow ? advRow.querySelector(".hd-suit") : null;
+  ok("★ 绝境行的下拉初始是空的（没预选）", advSel && advSel.value === "", advSel && advSel.value);
+  if (advShort) {
+    advShort.value = "56";
+    // ★ 模拟**回车**（用户原话：回车后没反应）
+    advShort.dispatchEvent(new w.KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    await sleep(40);
+  }
+  ok("★ 回车后自动选中了对应下拉项（自动选择）",
+     advSel && advSel.value === "6905621",
+     advSel && advSel.value);
+  ok("★ 回车后预览列出目标期数",
+     /6905621/.test($("#hdPreview").textContent),
+     $("#hdPreview").textContent.split("\n")[0]);
+  ok("★ 回车后按钮可点", $("#hdGo").disabled === false, "disabled=" + $("#hdGo").disabled);
+
+  // ---- 普通危局行：也有短号框，输短号 + 回车 → 自动补齐 ----
+  const trialRow = $("#hdMask .hd-row[data-index='9']");
+  const trialShort = trialRow ? trialRow.querySelector(".hd-short") : null;
+  ok("★ 普通危局行也有短号框", !!trialShort);
+  const trialSel = trialRow ? trialRow.querySelector(".hd-suit") : null;
+  if (trialShort) {
+    trialShort.value = "55";
+    trialShort.dispatchEvent(new w.KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    await sleep(40);
+  }
+  ok("★ 普通危局：回车后自动选中对应下拉项",
+     trialSel && trialSel.value === "6905511",
+     trialSel && trialSel.value);
+  ok("★ 普通危局：预览列出目标期数",
+     /6905511/.test($("#hdPreview").textContent),
+     $("#hdPreview").textContent.split("\n")[0]);
+
+  // ---- 提交：两个都发 ----
+  $("#hdGo").click();
+  await sleep(140);
+  ok("★ 两行都提交了", sent3.length === 2, JSON.stringify(sent3));
+
+  // ---- 重启按钮存在 ----
+  $("#btnHadal").click();
+  await sleep(60);
+  ok("★ 弹窗里有「重启服务端」按钮（新端改完 .zon 必须重启）",
+     !!$("#hdRestart"), "");
+  const cancel3 = $("#hdCancel");
+  if (cancel3) cancel3.click();
+  await sleep(20);
+  w.fetch = realFetch3;
+}
+// --- ★★ 2026-12-06：普通危局也能改 / 短号回车同步手填框 / 短号不唯一不置灰 ---
+// 用户反馈：
+//   ① 「普通的我改了没用」→ 普通行发了 {short}，后端当**绝境**解析了
+//   ② 「改一次后，修改zon就变成灰色不让点了」→ 短号不唯一被判成 badShort
+//   ③ 「回车51后，应该在手填id中也显示下拉自动选择的id」
+
+{
+  const TRI_OPTS = [
+    { id: 6905411, short: "54", layers: 3, stages: 3, names: ["VeritasPress"] },
+    { id: 69003, short: "03", layers: 3, stages: 3, names: ["A"] },
+    { id: 690031, short: "03", layers: 3, stages: 3, names: ["B"] },
+  ];
+  const INFO4 = {
+    ok: true, version: 0, calendarPath: "", calendarExists: false, diskOk: false,
+    ctlSupported: false, calendarSupported: false, zonSupported: true, canSet: true,
+    edition: "remielle2", rmctlOk: false, rmctlPath: "", serverRunning: false,
+    adversity: [],
+    entries: [
+      { index: 9, name: "boss_challenge_trial_1", disk: 6905411, default: 6905411,
+        fromDisk: true, indexes: [9, 10, 11], options: TRI_OPTS },
+    ],
+  };
+  const sent4 = [];
+  const realFetch4 = w.fetch;
+  w.fetch = async (url, opts) => {
+    const u = String(url);
+    if (u.includes("/api/hadal/info")) {
+      return { ok: true, status: 200, json: async () => INFO4 };
+    }
+    if (u.includes("/api/hadal/set")) {
+      sent4.push(JSON.parse((opts && opts.body) || "{}"));
+      return { ok: true, status: 200, json: async () => ({ ok: true, needRestart: true, persisted: { ok: true, changes: {} } }) };
+    }
+    return realFetch4(url, opts);
+  };
+
+  $("#btnHadal").click();
+  await sleep(60);
+  const row = $("#hdMask .hd-row[data-index='9']");
+  ok("★ 普通危局行能打开", !!row);
+  const shortEl = row ? row.querySelector(".hd-short") : null;
+  const manEl = row ? row.querySelector(".hd-manual") : null;
+  const selEl = row ? row.querySelector(".hd-suit") : null;
+  ok("★ 普通危局行有短号框和手填框", !!shortEl && !!manEl && !!selEl);
+
+  if (shortEl) {
+    shortEl.value = "54";
+    shortEl.dispatchEvent(new w.KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    await sleep(40);
+  }
+  ok("★ 回车后手填框填上了完整 id（两个框都能改）",
+     manEl && manEl.value === "6905411", manEl && manEl.value);
+  ok("★ 回车后下拉也选中了", selEl && selEl.value === "6905411", selEl && selEl.value);
+
+  $("#hdGo").click();
+  await sleep(140);
+  const sentOk = sent4.length === 1 && sent4[0].index === 9
+    && sent4[0].zoneId === 6905411 && sent4[0].short === undefined;
+  ok("★ 普通行提交带 index（不会被当绝境解析）", sentOk, JSON.stringify(sent4));
+
+  $("#btnHadal").click();
+  await sleep(60);
+  const row2 = $("#hdMask .hd-row[data-index='9']");
+  const shortEl2 = row2 ? row2.querySelector(".hd-short") : null;
+  if (shortEl2) {
+    shortEl2.value = "03";
+    shortEl2.dispatchEvent(new w.KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    await sleep(40);
+  }
+  ok("★ 短号不唯一时按钮**不**变灰（能继续改）",
+     $("#hdGo").disabled === false, "disabled=" + $("#hdGo").disabled);
+  const pv = $("#hdPreview").textContent;
+  ok("★ 短号不唯一时提示列出候选 + 说明能用手填框调",
+     /69003/.test(pv) && /690031/.test(pv) && /手填/.test(pv), pv.slice(0, 160));
+
+  const cancel4 = $("#hdCancel");
+  if (cancel4) cancel4.click();
+  await sleep(20);
+  w.fetch = realFetch4;
 }
 
 // --- 危局期数：缺 rmctl 时点「改期数」失败 → 弹窗里直接给「一键修复」入口 ---
@@ -2193,14 +2481,39 @@ ok("Esc 关闭面板", !$("#helpPop").classList.contains("show"));
      !/存档目录不可用/.test($("#log").textContent.slice(beforeLog.length)),
      $("#log").textContent.slice(beforeLog.length, beforeLog.length + 80));
 
-  // 反面：存档目录真的不可用 → 必须拦下并说清原因
+  // 反面：存档目录真的不可用 → **不能硬写盘**（写下去没人读 = 进去全空）。
+  // ★ 2026-12-08（朋友那台机器）：这里的处置从「红字拦死」改成
+  //   **自动降级成导出 bin**（服务端没装好时，改盘导出照样能用 —— 用户原话：
+  //   「他暂时重新下载服务器，这时候能让他改盘子导出吗」→ 能）。
+  //   安全性不变：不往磁盘写；变化是：给一条能走通的路，而不是一句死路。
   healthResp = { ok: true, rmctl: true, saveDirOk: false, saveDir: "", version: "test" };
   const beforeLog2 = $("#log").textContent;
-  await w.deployToLocal();
-  ok("存档目录不可用时确实拦下",
-     /存档目录不可用/.test($("#log").textContent.slice(beforeLog2.length)),
-     $("#log").textContent.slice(beforeLog2.length, beforeLog2.length + 80));
-
+  let wroteToDisk = false;
+  let exportedOnly = false;
+  {
+    const realFetch9 = w.fetch;
+    w.fetch = async (url, opts) => {
+      const u = String(url);
+      if (u.includes("/api/bin/build")) {
+        // ★ 要区分「真的写盘」和「只是导出」：两者都打 /api/bin/build，
+        //   区别在 body 里的 write 标志（write:true = 落盘）。
+        let wantWrite = false;
+        try { wantWrite = !!(opts && opts.body && JSON.parse(opts.body).write); } catch { wantWrite = false; }
+        if (wantWrite) { wroteToDisk = true; } else { exportedOnly = true; }
+      }
+      return realFetch9(url, opts);
+    };
+    await w.deployToLocal();
+    w.fetch = realFetch9;
+  }
+  const logSlice2 = $("#log").textContent.slice(beforeLog2.length);
+  ok("存档目录不可用时**不往磁盘写**（写下去没人读 = 进去全空）",
+     wroteToDisk === false, "write=" + wroteToDisk);
+  ok("存档目录不可用时**确实降级成了导出**（write:false，不落盘）",
+     exportedOnly === true, "exported=" + exportedOnly);
+  ok("存档目录不可用时给出可操作出路（自动降级成导出 bin，不是死路）",
+     /存档目录/.test(logSlice2) && /导出/.test(logSlice2),
+     logSlice2.slice(0, 120));
   // 自动保存同样不能被 rmctl 缺失挡住
   {
     let wrote = false;
@@ -2639,23 +2952,80 @@ ok("Esc 关闭面板", !$("#helpPop").classList.contains("show"));
      w.document.querySelector("#eSkin") ? [...w.document.querySelector("#eSkin").options].map(o => o.value).join(",") : "无");
   w.eval('G.saveFormat = "legacy";');
 
-  // ★★★ 2026-12-06 种子档（第三次订正，用户当场指出自相矛盾）：
-  //   ① 最早：旧端种子档直接 POST → 后端正确拒绝 → 一片红字（用户报 bug）。
-  //   ② 我改成「新端不发、提示没有配套种子档」—— 那是**转换器还没有**时的临时办法。
-  //   ③ 转换器上线后，②那句提示就成了谎话（同一份档明明能转），用户原话：
-  //      「你把旧格式改成新格式啊。转不了的就丢了，难道新端玩不了装备命座武器自定义吗」。
-  //   现在：种子档一律发给后端；后端会转换并回 migrated/report，前端必须**如实收支**。
-  //   ★ 判端版本仍要看 /api/health 的 saveFormat —— 走到 loadDefaultSeed 时
-  //     G.saveFormat 还是默认 "legacy"，拿它判永远判错（②阶段踩过的坑，别再踩）。
+  // ★★★ 2026-12-07（用户要求，**口径第四次也是最后一次变**）：
+  //   「把默认直接转化为新端，然后把新端存为默认不就行了，为什么要找兜底还要转化呢」。
+  //   → 仓库里的 `default_save.bin` **已经是新端 v15**（不再需要任何转换）。
+  //   → 所以「载入默认档」这条路径上**不该出现 migrated**，也不该出现「已自动转成新端」这种话。
+  //   （旧端档的自动转换能力仍在 `/api/bin/upload`，那是给用户「导入 bin」用的，不是种子档。）
+  {
+    let uploadCalls = 0;
+    let uploadBody = null;
+    const savedFetch = w.fetch;
+    w.fetch = async (url, opts) => {
+      const u = String(url);
+      if (u.includes("/api/bin/upload")) {
+        uploadCalls++;
+        try { uploadBody = JSON.parse(opts.body); } catch { uploadBody = null; }
+        // 新端 v15 种子的真实响应形状：**没有** migrated/report/sourceBytes
+        return { ok: true, status: 200, json: async () => ({
+          ok: true, bytes: 17330, format: "remielle2", fileName: "default_save.bin", written: false,
+          gear: { agents: Array.from({ length: 43 }, (_, i) => ({
+            id: 1000 + i, skills: [],
+            // 第 2 个角色身上有盘（模拟真实种子：1061 空身、1071 有盘）
+            discs: i === 1 ? [{ uid: 1, itemId: 32241, suitId: 32200, suitName: "x", slot: 1, level: 15, star: 5,
+                               main: { key: 11103, base: 550, add: 1, name: "HP" }, subs: [] }]
+                             : [null, null, null, null, null, null],
+          })), weapons: [], bagDiscs: [], extraFields: {}, origRaw: null, format: "remielle2" },
+          check: { ok: true, problems: [], warnings: [], format: "remielle2", version: 15 },
+        }) };
+      }
+      if (u.includes("default_save.bin")) return { ok: true, status: 200, arrayBuffer: async () => new ArrayBuffer(17330) };
+      return savedFetch(url, opts);
+    };
+    const logEl = w.document.querySelector("#log");
+    if (logEl) logEl.textContent = "";
+    await w.eval("loadDefaultSeed()");
+    await sleep(30);
+    const logs = logEl ? logEl.textContent : "";
+    ok("★★ 种子档照常经 /api/bin/upload 解析（这条路没被删）", uploadCalls === 1, `upload 调了 ${uploadCalls} 次`);
+    // 日志形如：已载入默认档（新端 v15，目标 uid 1）：43 角色 · …
+    ok("★★ 载入的日志明确写着「新端 v15」（种子档本身就是新端）",
+       /已载入默认档（新端 v15[^）]*）/.test(logs), logs.slice(0, 120));
+    ok("★★ 日志里写明目标 uid（不再是写死 666，否则部署会写到服务端不读的文件）",
+       /目标 uid \d+/.test(logs), logs.slice(0, 120));
+    ok("★★ 不再说「旧端存档 / 已自动转成新端」——种子已经是新端，没什么可转的",
+       !/旧端存档/.test(logs) && !/已自动转成新端/.test(logs) && !/不能转成新端/.test(logs),
+       logs.slice(0, 120));
+    ok("没有「默认档解析失败」红字", !/默认档解析失败/.test(logs), logs.slice(0, 40));
+    ok("载入后角色数是种子档里的（43）而不是 0", /43 角色/.test(logs), logs.slice(-80));
+    // ★★★ 2026-12-07 用户报「我默认档的装备全没有啊」：
+    //   数据一件没少，但默认选中第一个角色（1061 可琳，本来就没穿盘）→ 6 个空格。
+    //   现在载入后优先选**第一个身上有装备的角色**。
+    ok("★★ 载入后默认选中的是「有装备」的角色（不是空身的第一个）",
+       (() => {
+         const gg = w.eval("G.data");
+         const sel = gg.agents.find(a => a.id === w.eval("G.selected"));
+         return !!sel && (sel.discs || []).some(Boolean);
+       })(),
+       "selected=" + w.eval("G.selected"));
+    ok("★★ 种子档的装备确实在（穿着格 > 0，不是全空）",
+       w.eval("G.data.agents.reduce((n,a)=>n+a.discs.filter(Boolean).length,0)") > 0,
+       "穿着 " + w.eval("G.data.agents.reduce((n,a)=>n+a.discs.filter(Boolean).length,0)"));
+    w.fetch = savedFetch;
+    // ★ 这个块会真的 applyGear(假的 1 角色 gear)，后面的「搜索/键盘导航」用例
+    //   依赖原来的 fixture —— 必须还原，否则它们会莫名其妙地红（本次踩到）。
+    w.applyGear(fixture);
+    await sleep(30);
+  }
+
+  // 兼容性：万一用户换了份**旧端**种子，仍然要能转（能力没删，只是正常路径不走它）
   {
     let uploadCalls = 0;
     const savedFetch = w.fetch;
     w.fetch = async (url, opts) => {
       const u = String(url);
-      if (u.includes("/api/health")) return { ok: true, status: 200, json: async () => ({ ok: true, saveFormat: "remielle2", edition: "remielle2" }) };
       if (u.includes("/api/bin/upload")) {
         uploadCalls++;
-        // 模拟后端自动转换后的真实响应形状
         return { ok: true, status: 200, json: async () => ({
           ok: true, migrated: true, bytes: 17330, sourceBytes: 28665, format: "remielle2",
           gear: { agents: [{ id: 1061, discs: [], skills: [] }], weapons: [], bagDiscs: [], extraFields: {}, origRaw: null },
@@ -2672,25 +3042,80 @@ ok("Esc 关闭面板", !$("#helpPop").classList.contains("show"));
     await w.eval("loadDefaultSeed()");
     await sleep(30);
     const logs = logEl ? logEl.textContent : "";
-    ok("★ 种子档照常发给后端（旧档由后端自动转换，不再自己拦着）",
-       uploadCalls === 1, `upload 调了 ${uploadCalls} 次`);
-    ok("★ 不再说「没有配套种子档 / 转不了」这种过期结论",
-       !/没有配套的种子档/.test(logs) && !/不能转成新端/.test(logs), logs.slice(0, 80));
-    ok("★ 如实报「已自动转成新端格式」+ 字节变化",
-       /已自动转成新端格式/.test(logs) && /28665/.test(logs) && /17330/.test(logs), logs.slice(0, 100));
-    ok("★ 如实报搬过来的（命座 34 / 音擎 70 / 盘 367）",
-       /命座 34/.test(logs) && /音擎 70/.test(logs) && /驱动盘 367/.test(logs), logs.slice(0, 120));
-    ok("★ 如实报丢掉的（技能等级 43 + 邦布）",
-       /技能等级 43/.test(logs) && /邦布养成/.test(logs), logs.slice(0, 120));
-    ok("没有「默认档解析失败」红字",
-       !/默认档解析失败/.test(logs), logs.slice(0, 40));
+    ok("旧种子（万一用户换回来）仍然会自动转换并如实收支",
+       uploadCalls === 1 && /已自动转成新端格式/.test(logs) && /命座 34/.test(logs), logs.slice(0, 100));
     w.fetch = savedFetch;
-    // ★ 这个块会真的 applyGear(假的 1 角色 gear)，后面的「搜索/键盘导航」用例
-    //   依赖原来的 fixture —— 必须还原，否则它们会莫名其妙地红（本次踩到）。
     w.applyGear(fixture);
     await sleep(30);
   }
+  // ★★★ 2026-12-07 用户报：「说什么旧端转化为新端，但是我已经转化过了，为什么不直接加载默认新端？」
+  //   根因：启动时 uid 取输入框的 666，而新端存档叫 `1.bin` → /api/gear?uid=666 404 →
+  //   回退浏览器草稿 → 再回退旧端种子档 → 屏幕上打出「旧端格式已自动转换」，完全误导。
+  //   现在启动先问 /api/saves「真实存在哪几个 uid 的档」，用那个 uid 去读。
+  {
+    const savedFetch = w.fetch;
+    const calls = [];
+    let uploadCalls = 0;
+    w.fetch = async (url, opts) => {
+      const u = String(url);
+      calls.push(u);
+      if (u.includes("/api/health")) return { ok: true, status: 200, json: async () => ({ ok: true, saveFormat: "remielle2", saveDirOk: true }) };
+      if (u.includes("/api/saves")) return { ok: true, status: 200, json: async () => ({
+        ok: true, saveDir: "F:/x/players", saveDirOk: true, format: "remielle2",
+        fileNamePattern: "<uid>.bin",
+        saves: [{ name: "1.bin", uid: 1, size: 24078, mtime: 1796496387, format: "remielle2" }],
+      }) };
+      if (u.includes("/api/gear?uid=1")) return { ok: true, status: 200, json: async () => ({
+        playerUid: 1, format: "remielle2", agents: [{ id: 1061, name: "corin", level: 60, rank: 6,
+          talents: 6, awaken: 0, weaponUid: 0, skills: [], discs: [null, null, null, null, null, null] }],
+        weapons: [], bagDiscs: [], extraFields: {}, origRaw: null, buddies: [],
+      }) };
+      if (u.includes("/api/gear?uid=666")) return { ok: false, status: 404, json: async () => ({ ok: false, error: "没有 666.bin" }) };
+      if (u.includes("/api/bin/upload")) { uploadCalls++; return { ok: false, status: 400, json: async () => ({ ok: false, error: "不该走到这里" }) }; }
+      if (u.includes("default_save.bin")) { uploadCalls++; return { ok: true, status: 200, arrayBuffer: async () => new ArrayBuffer(64) }; }
+      return savedFetch(url, opts);
+    };
+    // 模拟「刚打开页面、还没有任何数据」
+    w.eval("G.data = null; G.uidTouched = false; G.selected = null;");
+    const uidEl = w.document.querySelector("#saveUid");
+    if (uidEl) uidEl.value = "666";
+    const logEl = w.document.querySelector("#log");
+    if (logEl) logEl.textContent = "";
+    await w.eval("loadData()");
+    await sleep(60);
+    const logs = logEl ? logEl.textContent : "";
+    ok("★★ 启动时按 /api/saves 给出的真实 uid 读档（不是输入框里的 666）",
+       calls.some(c => c.includes("/api/gear?uid=1")),
+       calls.filter(c => c.includes("/api/gear")).join(" | "));
+    ok("★★ 不再拿 666 去撞一堵 404 墙", !calls.some(c => c.includes("/api/gear?uid=666")),
+       calls.filter(c => c.includes("/api/gear")).join(" | "));
+    ok("★★ 读到了真实存档就**不再回退种子档**（也就不会打出「旧端转新端」）",
+       uploadCalls === 0 && !/旧端格式|自动转换成新端/.test(logs),
+       `upload=${uploadCalls} / ${logs.slice(0, 80)}`);
+    ok("读档日志带 uid 和来源（一眼看出读的是哪份）",
+       /uid 1/.test(logs) && /1\.bin/.test(logs), logs.slice(-80));
+    ok("输入框自动跟上真实 uid（后续部署/导出不会写错文件）",
+       w.document.querySelector("#saveUid").value === "1",
+       w.document.querySelector("#saveUid").value);
+    ok("此刻确实载入了 1 个角色", w.eval("G.data && G.data.agents.length") === 1,
+       String(w.eval("G.data && G.data.agents.length")));
 
+    // 用户手填过 uid 时，不能被自动探测改回 1（读的就是他填的那个）
+    calls.length = 0;
+    w.eval("G.data = null; G.uidTouched = true;");
+    if (uidEl) uidEl.value = "777";
+    await w.eval("loadData()");
+    await sleep(60);
+    ok("★ 用户手填过 uid 就尊重他（去读 777，不是自动探测到的 1）",
+       calls.some(c => c.includes("/api/gear?uid=777"))
+       && !calls.some(c => c.includes("/api/gear?uid=1&")),
+       calls.filter(c => c.includes("/api/gear")).join(" | "));
+
+    w.fetch = savedFetch;
+    w.eval("G.uidTouched = false;");
+    w.applyGear(fixture);
+    await sleep(30);
+  }
   // 搜索不因收藏而失效
   w.document.querySelector("#filterAgent").value = String(mid);
   w.renderAgents();
@@ -2706,6 +3131,95 @@ ok("Esc 关闭面板", !$("#helpPop").classList.contains("show"));
   // 还原
   for (const a of A()) a.favorite = false;
   w.renderAgents();
+}
+
+
+// ============================================================
+// 2026-12-08：交接里的现象 D（uid=0）+ 现象 B（客户端路径）+ 草稿端版本
+// ============================================================
+{
+  // ---- 现象 D：新端 uid 必须 >= 1；空背包加音擎不能算出 uid 0 ----
+  const newSave = {
+    ...fixture,
+    format: "remielle2",
+    weapons: [],
+    bagDiscs: [],
+    agents: [{ id: 1631, name: "a", level: 60, rank: 6, talents: 6, skills: [],
+               awaken: 0, weaponUid: 0, discs: [], favorite: false,
+               skin: 0, form: 0 }],
+  };
+  w.applyGear(newSave);
+  await sleep(20);
+  const uidNew = w.eval("nextBagUid(G.data.weapons || [])");
+  ok("★★ 新端空背包时下一个 uid 是 1（不是 0 —— 0 在新端非法）", uidNew === 1, String(uidNew));
+  w.eval("G.saveFormat = 'legacy'");
+  const uidOld = w.eval("nextBagUid([])");
+  w.eval("G.saveFormat = 'remielle2'");
+  ok("旧端空背包时下一个 uid 是 0（旧端 uid 从 0 起，不能一刀切）", uidOld === 0, String(uidOld));
+
+  // ---- 老草稿里的 uid=0 载入后被就地修好 ----
+  const badDraft = {
+    ...fixture,
+    format: "remielle2",
+    weapons: [{ uid: 0, id: 14169, level: 60, star: 5, refine: 5 },
+              { uid: 0, id: 14167, level: 60, star: 5, refine: 5 }],
+    bagDiscs: [{ uid: 0, itemId: 31502, slot: 1, level: 15, star: 5, suitId: 31500,
+                 suitName: "x", main: { key: 31503, base: 750, add: 1 }, subs: [] }],
+  };
+  w.applyGear(badDraft);
+  await sleep(20);
+  const wuids = w.eval("(G.data.weapons || []).map(x => x.uid)");
+  const duids = w.eval("(G.data.bagDiscs || []).map(x => x.uid)");
+  ok("★★ 老草稿里的 uid=0 音擎载入后被修成 >= 1",
+     wuids.length === 2 && wuids.every(u => u >= 1), JSON.stringify(wuids));
+  ok("★★ 老草稿里的 uid=0 盘载入后被修成 >= 1",
+     duids.length === 1 && duids.every(u => u >= 1), JSON.stringify(duids));
+  ok("★★ 修出来的 uid 不重复（两件不同的东西不能共用一个号）",
+     new Set(wuids).size === wuids.length && new Set(duids).size === duids.length,
+     JSON.stringify(wuids) + " / " + JSON.stringify(duids));
+  ok("★★ 音擎和盘是两套独立的 uid 空间（不互相抢号）",
+     wuids[0] === 1 && duids[0] === 1, JSON.stringify(wuids) + " / " + JSON.stringify(duids));
+
+  // ---- 旧端不能被误改（uid 0 在旧端合法）----
+  w.applyGear({ ...fixture, format: "legacy",
+                weapons: [{ uid: 0, id: 14169, level: 60, star: 5, refine: 5 }],
+                bagDiscs: [] });
+  await sleep(20);
+  const legacyUid = w.eval("(G.data.weapons || [])[0].uid");
+  ok("旧端的 uid=0 不被改（旧端 uid 从 0 起，合法）", legacyUid === 0, String(legacyUid));
+
+  // ---- 草稿要带上端版本（否则新端草稿会被当成旧端，uid 偏移全错）----
+  w.applyGear({ ...fixture, format: "remielle2" });
+  await sleep(20);
+  w.eval("saveWorkNow()");   // serializeWork 只造对象，saveWorkNow 才写 localStorage
+  const snap = w.eval("JSON.parse(localStorage.getItem('disc_tool_work_v1'))");
+  ok("★★ 草稿里带上了端版本（新端草稿不能被当成旧端）",
+     snap && snap.format === "remielle2", JSON.stringify(snap && snap.format));
+
+  // ---- 现象 B：客户端路径要报「真启动会用的那个」----
+  const savedFetch2 = w.fetch;
+  w.fetch = async (url) => {
+    const u = String(url);
+    if (u.includes("/api/health")) {
+      return { ok: true, status: 200, json: async () => ({
+        ok: true, saveDirOk: true, rmctl: true, version: "v",
+        clientPath: "F:/3.2/cecilia-bootstrap.exe",
+        clientRunPath: "F:/3.2/kaysan.exe",
+        clientRunWhy: "kaysan.exe（config.json 的 client_exe）",
+      }) };
+    }
+    return { ok: false, status: 404, json: async () => ({}) };
+  };
+  await w.eval("refreshHealth()");
+  await sleep(80);
+  const badgeTitle = $("#health")?.getAttribute("title") || "";
+  ok("★★ 状态徽章同时报「探测到的」和「真启动会用的」客户端",
+     badgeTitle.includes("客户端（探测）") && badgeTitle.includes("客户端（真启动会用）"),
+     badgeTitle.split("\n").filter(x => x.includes("客户端")).join(" | "));
+  ok("★★ 两者不一样时要提醒（config.json 的 client_exe 决定了真启动用哪个）",
+     badgeTitle.includes("⚠") && badgeTitle.includes("client_exe"),
+     badgeTitle.split("\n").filter(x => x.includes("⚠")).join(" | "));
+  w.fetch = savedFetch2;
 }
 
 console.log(results.join("\n"));

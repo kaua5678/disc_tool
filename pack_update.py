@@ -79,6 +79,11 @@ INCLUDE_FILES = [
     #   新端读档、战绩包（/api/battle/pack/*）、重生成资源表全报 ModuleNotFoundError。
     "player_storage.py",
     "gear2_io.py",
+    # ★★ 2026-12-07：`migrate_legacy.py` 漏在白名单外了 —— server.py 的 /api/bin/upload
+    #   会 `import migrate_legacy`（旧端档自动转新端）。用户装完增量包后点「导入 bin」
+    #   就会 ModuleNotFoundError。**新增任何被 server 直接 import 的模块都要加进来**，
+    #   `update_chain_test.py` 里有条静态扫描守着这条（别再漏）。
+    "migrate_legacy.py",
     "template_tb.py",
     "battle_pack.py",
     "gen_usd.py",
@@ -90,6 +95,8 @@ INCLUDE_FILES = [
     "online_kick_test.py",
     "skin_test.py",
     "hadal.py",
+    # ★ 2026-12-06：新端危局改 .zon 的回归（新端能改危局、只改一行、defaults/ 不写）
+    "hadal_new_edition_test.py",
     "battle_store.py",
     "cleanup.py",
     "pb.py",
@@ -103,7 +110,17 @@ INCLUDE_FILES = [
     "create_icon.bat",
     "README.md",
     "make_shortcut.bat",
+    # ★ 2026-12-07：`default_save.bin` 已换成**新端 v15**；旧端样本另放 `default_save_legacy.bin`
+    #   （只给旧端测试/沙箱用，别当种子档发出去 —— 用户要求「默认直接就是新端」）。
     "default_save.bin",
+    # ★ 2026-12-08：交接里的四个现象（启动卡死 / uid 非法 / exe 认错 / 旧端档）的回归。
+    #   它用到 `default_save_legacy.bin`（旧端样本）—— 那个文件**故意不在包里**（本地测试夹具）。
+    #   所以这个测试在**没装 default_save_legacy.bin 的机器上**会自动跳过那条断言（它自己判）。
+    "handoff_2026_12_08_test.py",
+    # ★ 2026-12-08：「服务端没装好也能改盘导出」的回归。
+    #   它用到 `default_save_legacy.bin`（旧端样本）—— 那个文件**故意不在包里**（本地夹具），
+    #   所以在**没装它的机器上**会自动跳过那条断言（它自己判）。
+    "server_missing_test.py",
 ]
 INCLUDE_DIRS = ["assets", "docs", "analytics"]
 # ★ 增量包排除这些大体积静态资源（头像图集 24MB / 旧图备份 13MB）。

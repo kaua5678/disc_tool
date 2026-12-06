@@ -322,6 +322,21 @@ def _looks_like_backup_dir(p: Path) -> bool:
 
 # ---------------------------------------------------------------- 路径设置（手动指定）
 
+def _detect_built_format(data: bytes) -> str:
+    """按**内容**认这份字节是哪一代格式（"remielle2" / "legacy" / ""）。
+
+    ★ 2026-12-08：写盘前用它核对「档的格式」与「存档目录」配不配对。
+      游戏服务端没装好时，存档目录可能还指着旧端的 Persistent/LocalStorage，
+      而工作集里是新端 v15 的档 —— 对不上就不能写（写下去服务端读不到）。
+    """
+    try:
+        from gear_io import detect_save_format
+
+        return detect_save_format(data)
+    except Exception:  # noqa: BLE001
+        return ""
+
+
 def _save_name(uid: int) -> str:
     """当前格式下该玩家里存档的文件名。旧端 USD_<uid>.bin，新端 <uid>.bin。"""
     return (f"{int(uid)}.bin" if SAVE_FORMAT == "remielle2" else f"USD_{int(uid)}.bin")
@@ -451,6 +466,48 @@ def current_server_log() -> Path:
     return SERVER_ERR
 
 
+
+def _with_shorts(rows: list[dict]) -> list[dict]:
+    """给每个候选补上**本入口口径**的短号（前端直接用，别自己算）。
+
+    ★ 普通危局和绝境的短号口径**不一样**：
+      · 绝境：7 位 id 取第 4、5 位（6905421 -> 54）
+      · 普通危局：候选混着 5 位老格式（69001 -> 01）和 7 位新格式（6905411 -> 54），
+        一律取第 4、5 位会让 `69001`~`69009` 全撞成 `00`（短号就不唯一了）。
+      详见 hadal.zone_short_for_entry 的 docstring。
+
+    ★ 短号**只在本入口内唯一**，所以前端解析时必须限定在本入口的候选里找。
+    """
+    import hadal as _h
+
+    out = []
+    for r in rows or []:
+        item = dict(r)
+        item["short"] = _h.zone_short_for_entry(int(r.get("id") or 0))
+        out.append(item)
+    return out
+
+
+def _entry_indexes(index: int, name: str) -> list[int]:
+    """这个入口的「同类入口」下标（普通危局 → 全部 trial_*；绝境 → 全部 adversity_*）。
+
+    ★ 为什么需要（2026-12-06 用户实测「普通的我改了没用」）：
+      游戏里普通危局/绝境**都只显示一处**，客户端认哪个 entrance_id 读不出来
+      （上游 3.4.x 只配了 trial_1 / adversity_1 各一个，
+      见 git show 5af610b:defaults/cecilia.zon）。
+      只改一个入口 → 客户端若认的是另一个，就**改了等于没改**。
+      → 改的时候把**全部同类入口**都写成同一个 zone。
+    """
+    import hadal as _h
+
+    try:
+        if name.startswith(_h.ADVERSITY_PREFIX):
+            return _h.adversity_indexes()
+        if name.startswith(_h.TRIAL_PREFIX):
+            return _h.trial_indexes()
+    except Exception:  # noqa: BLE001
+        pass
+    return [index]
 
 def run_rmctl(args: list[str]) -> dict:
     # ★ 必须用 rmctl_ready()（is_file），不能用 RMCTL.exists()：
@@ -901,6 +958,37 @@ def _remielle_server_running() -> bool:
     except Exception:  # noqa: BLE001
         return False
 
+def _remielle_server_running() -> bool:
+    """gamesv（游戏服务端）在不在跑 —— 决定只补客户端，还是连服务端一起起。"""
+    try:
+        import remielle_patch as rp
+
+        return bool(rp.server_running())
+    except Exception:  # noqa: BLE001
+        return False
+
+
+# ★★ 2026-12-08：`server_running()` 要连两个 TCP 端口（20501 / 12401），
+#   本机实测 **0.73 秒**（Windows 防火墙把 SYN 丢了 → connect 要等超时）。
+#   /api/health 把它算进去 → **每次 2.2 秒**（那时 launch.port_open_tcp 的 timeout 还是 1.5 秒）。
+#   后果：① 前端每次轮询 health 都要等 2 秒多，页面明显发木；
+#         ② app.py 判「服务端起来了没」用 0.5 秒超时的话**永远判不出来**。
+#   所以这里给**只读**的探测加一个极短的缓存（1.5 秒）。
+#   ★ 只缓存「读」的路径（/api/health）。**写**的路径（踢人、部署闸门）
+#     一律用最新的值 —— 那几处走 rmctl，不靠这个。
+_SR_CACHE: dict = {"at": 0.0, "val": False}
+_SR_CACHE_TTL = 1.5
+
+
+def _server_running_cached() -> bool:
+    """/api/health 用的「服务端在不在跑」（带 1.5 秒缓存，免得每次都等 0.7 秒）。"""
+    now = time.time()
+    if now - _SR_CACHE["at"] < _SR_CACHE_TTL:
+        return bool(_SR_CACHE["val"])
+    val = _remielle_server_running()
+    _SR_CACHE["at"] = now
+    _SR_CACHE["val"] = val
+    return val
 
 def _launch_game_cmd(running: bool | None = None) -> list[str]:
     """要执行的命令。服务端已在跑 → 只补客户端（重启服务端会冲掉内存档/危局期数）。
@@ -1137,6 +1225,36 @@ def kick_player(uid: int) -> dict:
     }
 
 
+def _client_run_target() -> dict:
+    """**真启动游戏时**会用哪个客户端文件。
+
+    ★ 2026-12-08（现象 B）：`/api/health` 里的 clientPath 走的是
+      `locate.client_in()`（纯探测），而真正启动时走的是
+      `launch.find_client()` —— 两者**不同源**。
+      本机实测：`clientPath` = F:\3.2\cecilia-bootstrap.exe（harp 链，连私服），
+      而 config.json 里 client_exe = kaysan.exe（战斗日志链，**不连私服**），
+      真启动用的是 kaysan.exe —— 界面显示的客户端路径是**假的**。
+      现在两个都报出来：clientPath（探测）/ clientRunPath（真会用）。
+
+    两者的差异通常来自 config.json 的 client_exe（显式值优先级最高）。
+    """
+    out = {"clientRunPath": "", "clientRunWhy": "", "clientRunFound": False}
+    try:
+        import launch as _launch
+
+        root = Path(GAME_ROOT_RAW) if GAME_ROOT_RAW else Path()
+        if not GAME_ROOT_RAW and REMEILLE_RAW:
+            root = Path(REMIELLE_RAW).parent
+        cfg = read_cfg_file()
+        exe, why = _launch.find_client(root, cfg)
+        if exe:
+            out["clientRunPath"] = str(exe)
+            out["clientRunWhy"] = str(why)
+            out["clientRunFound"] = Path(exe).is_file()
+    except Exception as e:  # noqa: BLE001
+        out["clientRunWhy"] = f"探测失败：{e}"
+    return out
+
 def _game_status(fast: bool = False) -> dict:
     """给「▶ 启动游戏 / 随启动游戏」两个控件的状态。
 
@@ -1146,12 +1264,19 @@ def _game_status(fast: bool = False) -> dict:
     client = CLIENT_RAW
     found = bool(client) and Path(client).is_file()
     running = None if fast else _remielle_server_running()
+    run_target = _client_run_target()
     out = {
         "ok": True,
         "launchGame": bool(LAUNCH_GAME),
         "launchGameKey": LAUNCH_GAME_KEY,
         "clientExe": client,
         "clientFound": found,
+        # ★ 2026-12-08：真启动时用的客户端（launch.find_client 的结果）。
+        #   clientExe 是 locate.client_in() 的探测值 —— 两者不同源，
+        #   config.json 的 client_exe 会让真启动走另一条链。
+        "clientRunPath": run_target["clientRunPath"],
+        "clientRunWhy": run_target["clientRunWhy"],
+        "clientRunFound": run_target["clientRunFound"],
         "remielle": REMEILLE_RAW,
         "serverRunning": running,
         # 客户端 exe 没显式配也给按钮留活路：launch.py 自己会按游戏根探测
@@ -1194,6 +1319,15 @@ class Handler(SimpleHTTPRequestHandler):
 
     def do_GET(self):  # noqa: N802
         path = urlparse(self.path).path
+        if path == "/api/ping":
+            # ★★ 2026-12-08：**极轻量**的存活探针（不查任何外部状态）。
+            #   /api/health 里含「服务端在不在跑」这个探测，要连 20501/12401 两个
+            #   TCP 端口 —— Windows 防火墙会把 SYN 丢掉 → 每次要等 ~0.7 秒。
+            #   app.py 判「服务端起来了没」要用它，0.5 秒的预算根本不够 → 永远判不出来
+            #   （2026-12-08 现象 A：遮罩卡在「正在启动本地服务端」16 秒）。
+            #   这个 /api/ping 只回一个 ok:true，**毫秒级**。
+            self._json(200, {"ok": True, "pong": True})
+            return
         if path == "/api/health":
             log_path = current_server_log()
             self._json(200, {
@@ -1212,6 +1346,9 @@ class Handler(SimpleHTTPRequestHandler):
                 "remiellePath": str(REMEILLE) if REMEILLE_RAW else "",
                 "gameRootPath": GAME_ROOT_RAW,
                 "clientPath": CLIENT_RAW,
+                # ★ 2026-12-08：clientPath 是「探测到的」，clientRunPath 是「真启动会用的」。
+                #   两者不同源（config.json 的 client_exe 优先），别再只报一个。
+                **_client_run_target(),
                 "pathSource": PATH_SOURCE,
                 "pathDetected": PATH_DETECTED,
                 "pathProblems": PATH_PROBLEMS,
@@ -1220,7 +1357,7 @@ class Handler(SimpleHTTPRequestHandler):
                 # ★ 2026-12-01 补：这个字段**前端一直在读**（deployToLocal 用它决定要不要弹
                 #   「服务端在跑」的确认），但以前根本没返回 → h.serverRunning 恒为 undefined
                 #   → 那个确认框从来没弹过。别再删。
-                "serverRunning": _remielle_server_running(),
+                "serverRunning": _server_running_cached(),
                 # 谁现在有会话（只读日志推断；读不到时是空集，别据此断言「没人」）
                 "online": sorted(online_uids()),
                 "saveFiles": _save_files_brief(),
@@ -1305,6 +1442,37 @@ class Handler(SimpleHTTPRequestHandler):
             except Exception as e:  # noqa: BLE001
                 self._json(200, {"ok": False, "error": str(e), "patched": False})
             return
+        if path == "/api/saves":
+            # ★★★ 2026-12-07（用户报「我已经转化过了，为什么不直接加载默认新端」）：
+            #   前端启动时要知道「这台机器上真实存在哪几个 uid 的存档」。以前它只能猜 666，
+            #   而新端（cecilia）的档叫 `1.bin` —— 猜错就 404，一路回退到旧端种子档，
+            #   屏幕上于是打出「默认档是旧端格式，已自动转换成新端」，用户根本没法理解。
+            #   这里**只列文件名和 mtime**，不解析 bin（轻、且坏档也不影响列表）。
+            try:
+                names = _save_files_brief(limit=999)
+                if SAVE_FORMAT == "remielle2":
+                    pat = re.compile(r"(\d+)\.bin$", re.I)
+                else:
+                    pat = re.compile(r"USD_(\d+)\.bin$", re.I)
+                saves = []
+                for f in names:
+                    m = pat.match(f["name"])
+                    if not m:
+                        continue
+                    saves.append({**f, "uid": int(m.group(1)), "format": SAVE_FORMAT})
+                self._json(200, {
+                    "ok": True,
+                    "saveDir": str(SAVE_DIR),
+                    "saveDirOk": save_dir_ready(),
+                    "format": SAVE_FORMAT,
+                    "fileNamePattern": ("<uid>.bin" if SAVE_FORMAT == "remielle2"
+                                        else "USD_<uid>.bin"),
+                    "saves": saves,
+                })
+            except Exception as e:  # noqa: BLE001
+                self._json(500, {"ok": False, "error": str(e), "saves": []})
+            return
+
         if path == "/api/save/meta":
             # 只读元信息（不解析 bin）：前端用来判断「磁盘上的存档有没有被别处改过」
             from urllib.parse import parse_qs
@@ -1661,20 +1829,39 @@ class Handler(SimpleHTTPRequestHandler):
                 running = hadal.is_server_running()
                 # 新端（cecilia）没有 gamesv/CALENDAR.bin：能力要如实降级（见下面 ctlSupported）
                 new_edition = hadal.is_new_edition_root(hadal._remielle_root())
+                # ★★ 2026-12-06：新端的「当前生效值」来自**运行时 cecilia.zon**
+                #   （不是 CALENDAR.bin —— 新端根本没那个文件）。
+                #   读它才知道现在指向哪一期，改完也能显示成什么样。
+                new_zones = hadal.new_edition_zones() if new_edition else {}
                 entries = []
                 for idx in sorted(set(list(names) + list(st["current"])) | hadal.SPACER_INDEXES):
                     if idx in hadal.SPACER_INDEXES:
                         continue
                     name = names.get(idx, f"entrance_{idx}")
-                    entries.append({
-                        "index": idx,
-                        "name": name,
-                        # disk = CALENDAR.bin 里记的（diskOk 为假时用默认值兜底）
-                        "disk": st["current"].get(idx, 0),
-                        "default": st["defaults"].get(idx, 0),
-                        "fromDisk": idx in st["disk"],
-                        "options": zones.get(idx, []),
-                    })
+                    if new_edition:
+                        # disk = 运行时 .zon 里现在的值；default = 编译期内嵌的默认值
+                        cur = int(new_zones.get(idx, 0))
+                        entries.append({
+                            "index": idx,
+                            "name": name,
+                            "disk": cur,
+                            "default": int(st["defaults"].get(idx, 0)),
+                            "fromDisk": bool(cur),
+                            # ★ 同类入口（普通/绝境各一组）—— 改的时候全部写上
+                            "indexes": _entry_indexes(idx, name),
+                            "options": _with_shorts(zones.get(idx, [])),
+                        })
+                    else:
+                        entries.append({
+                            "index": idx,
+                            "name": name,
+                            # disk = CALENDAR.bin 里记的（diskOk 为假时用默认值兜底）
+                            "disk": st["current"].get(idx, 0),
+                            "default": st["defaults"].get(idx, 0),
+                            "fromDisk": idx in st["disk"],
+                            "indexes": _entry_indexes(idx, name),
+                            "options": _with_shorts(zones.get(idx, [])),
+                        })
                 self._json(200, {
                     "ok": True,
                     "version": st["version"],
@@ -1690,8 +1877,17 @@ class Handler(SimpleHTTPRequestHandler):
                     # ★★ 2026-12-06：新端（cecilia）没有 ctl/rmctl，也**没有 CALENDAR.bin**
                     #   （入口表是编译期常量 + defaults/cecilia.zon）。这两个能力前端必须据此
                     #   关掉/改文案，别让人对着按钮干瞪眼，也别写出一个新端根本不读的文件。
+                    # ★★ 2026-12-06 口径订正（实测确证）：
+                    #   ctlSupported     = 有没有 rmctl（**新端没有**，但**照样能改危局**）
+                    #   calendarSupported= 有没有 CALENDAR.bin（新端没有）
+                    #   ★ 新增 **zonSupported**：新端改运行时 cecilia.zon 就行 —— 能改。
+                    #   前端据此把「新端只能看不能改」改成「能改，但要重启服务端」。
                     "ctlSupported": not new_edition,
                     "calendarSupported": not new_edition,
+                    "zonSupported": new_edition,
+                    # ★ 新端能改 = 「有办法改」，不是「有 rmctl」。
+                    #   前端用它决定「改期数」按钮给不给点。
+                    "canSet": True,
                     "edition": "remielle2" if new_edition else "legacy",
                     # ★ 2026-12-05：绝境 4 个入口给前端**合并成一行**用（用户朋友要求
                     #   「绝境就一个入口，就留一行」「输 54 直接补齐」）。
@@ -1732,6 +1928,10 @@ class Handler(SimpleHTTPRequestHandler):
             import base64
             try:
                 from gear_io import unified_build_bin_from_gear, unified_write_bin, unified_verify_bin
+                # ★★ 2026-12-08：按**原档的格式**重建，不再看全局 SAVE_FORMAT。
+                #   游戏服务端没装好时全局可能是 legacy，但工作集带的是新端 v15 的
+                #   origRaw —— 必须走新端整档重建，否则导出的文件服务端根本不认。
+                #   （unified_build_bin_from_gear 内部会按 origRaw 识别格式。）
                 data = unified_build_bin_from_gear(payload)
                 check = unified_verify_bin(data)
                 write = bool(payload.get("write"))
@@ -1756,6 +1956,28 @@ class Handler(SimpleHTTPRequestHandler):
                     return
                 out = {"ok": True, "bytes": len(data), "check": check, "written": False,
                        "base64": base64.b64encode(data).decode("ascii")}
+                # ★★ 2026-12-08：**写盘前核对「这份档的格式」和「存档目录」是不是配对的**。
+                #   游戏服务端没装好时，路径探测可能把存档目录指到旧端的
+                #   Persistent/LocalStorage —— 而工作集里装的是新端 v15 的档。
+                #   这时写下去 = 在旧端目录里造一个 `<uid>.bin`，新端服务端永远读不到，
+                #   而界面还报「部署成功」→ 正是「进去全空」那种坑。
+                #   所以：**格式和目录对不上就不写**，并说清楚该怎么弄。
+                if write:
+                    _built_fmt = _detect_built_format(data)
+                    _dir_fmt = "remielle2" if SAVE_FORMAT == "remielle2" else "legacy"
+                    if _built_fmt and _built_fmt != _dir_fmt:
+                        self._json(400, {
+                            "ok": False, "bytes": len(data), "check": check, "written": False,
+                            "error": (f"这份档是**新端**格式（v10..15），但当前存档目录是旧端的："
+                                      f"{SAVE_DIR}\n"
+                                      "写下去新端服务端读不到（进去还是全空）。\n"
+                                      "两条路：① 点「📁 路径」把存档目录指到 cecilia-storage/players"
+                                      "（服务端装好后就有了）；② 或者点「导出 bin（下载）」，"
+                                      "把文件存下来手动放进 cecilia-storage/players/<uid>.bin。"),
+                            "format": _built_fmt,
+                            "dirFormat": _dir_fmt,
+                        })
+                        return
                 if write:
                     uid = int(payload.get("playerUid") or 666)
                     with SAVE_LOCK:
@@ -1947,6 +2169,23 @@ class Handler(SimpleHTTPRequestHandler):
                 self._json(500, {"ok": False, "error": str(e)})
             return
 
+        if path == "/api/hadal/restart":
+            # ★★ 2026-12-06：改完新端 .zon 后**必须重启服务端**才生效
+            #   （上游 cecilia 没有 reload 命令，配置是启动时读一次就常驻内存）。
+            #   语义：踢在线角色是**必然结果**，不是可选项 —— 所以直接重启，不做权衡。
+            try:
+                import hadal
+                import remielle_patch as rp
+                root = rp.remielle_root()
+                if not root:
+                    self._json(400, {"ok": False, "error": "没找到 cecilia 目录（先用「路径」按钮指定）"})
+                    return
+                res = rp.restart_server_new_edition(root, wait_s=float(payload.get("wait") or 90))
+                self._json(200 if res.get("ok") else 500, res)
+            except Exception as e:  # noqa: BLE001
+                self._json(500, {"ok": False, "error": str(e)})
+            return
+
         if path == "/api/remielle/patch/revert":
             try:
                 import remielle_patch as rp
@@ -2069,6 +2308,11 @@ class Handler(SimpleHTTPRequestHandler):
                 #   新端以 `u32 file_version == 10` 开头且长度自洽；旧端是 protobuf。
                 from gear_io import unified_load_gear, unified_verify_bin
                 import player_storage as ps
+                # ★★ 2026-12-08：按**内容**认格式，不看全局 SAVE_FORMAT。
+                #   以前这里写死 `SAVE_FORMAT != "remielle2"` 就 400 拒绝新端档 ——
+                #   而 SAVE_FORMAT 是**路径探测**推出来的：游戏服务端还没下好/正在重下时
+                #   探测判成 legacy → 新端 v15 的种子档直接被拒 → **「不加载」**。
+                #   存档格式是**文件自己的属性**，服务端在不在不该决定它。
                 is_new = False
                 try:
                     ps.parse_storage(data)
@@ -2077,12 +2321,26 @@ class Handler(SimpleHTTPRequestHandler):
                     if "版本不符" in str(e) and "旧端" not in str(e):
                         pass
                     # 版本不是 10 也可能只是别的版本；继续走旧端解析，失败再报错
+                # ★ 新端档 + 工具在旧端模式 → **不再拒绝**：照常按新端解析载入。
+                #   写盘时 unified_write_bin 会按档的格式决定文件名（<uid>.bin），
+                #   所以「改完导出」这条路在服务端没装好时照样能用。
                 if is_new and SAVE_FORMAT != "remielle2":
-                    self._json(400, {
-                        "ok": False,
-                        "error": ("这是**新端**存档（cecilia-storage/players/<uid>.bin），"
-                                  "但当前工具处在旧端模式。请到「路径」里指向新端的 cecilia-storage/players。"),
-                        "fileName": fname, "size": len(data), "detectedFormat": "remielle2",
+                    _hint = ("这份是新端存档（v10..15），已按新端载入。"
+                             "当前工具没探到新端服务端，所以「部署到本机存档」暂时找不到目录 —— "
+                             "改盘后用「导出 bin（下载）」把文件存下来，"
+                             "等服务端装好后放进 cecilia-storage/players/<uid>.bin 即可。")
+                    self._json(200, {
+                        "ok": True,
+                        "bytes": len(data),
+                        "fileName": fname,
+                        "path": None,
+                        "written": False,
+                        "format": "remielle2",
+                        "detectedFormat": "remielle2",
+                        "serverMissing": True,
+                        "note": _hint,
+                        "gear": unified_load_gear(uid, raw=data),
+                        "check": unified_verify_bin(data),
                     })
                     return
                 if not is_new:
@@ -2410,6 +2668,17 @@ class Handler(SimpleHTTPRequestHandler):
                         if hint:
                             extra = (f"（{short_in} 是**普通**危局，同期的绝境是 "
                                      f"{hint['short']} = {hint['id']}）")
+                        else:
+                            # ★ 2026-12-06：54/55/56 是「困难」期，挂在另外三个绝境入口上，
+                            #   而客户端**只认第一个绝境入口**（实测）→ 选了也不生效。
+                            #   要**明确说清**，别让用户以为是 bug。
+                            try:
+                                _sn = int(short_in)
+                            except ValueError:
+                                _sn = None
+                            if _sn is not None and 54 <= _sn <= 56:
+                                extra = (f"（{short_in} 期是「困难」期，客户端的绝境入口不读它 —— "
+                                         f"游戏里那个位置用的是 42~53 期）")
                         self._json(400, {
                             "ok": False,
                             "error": f"绝境里没有 {short_in} 这一期{extra}。"
@@ -2418,9 +2687,14 @@ class Handler(SimpleHTTPRequestHandler):
                         return
                     index = int(payload.get("index") or hit["index"])
                     zone_id = int(hit["id"])
+                    # ★ 绝境也只改这一个入口（4 个绝境入口虽然游戏里只显示一处，
+                    #   但它们是**不同的入口 id**，写全会互相盖）。
+                    extra_indexes = []
                 else:
                     index = int(payload.get("index"))
                     zone_id = int(payload.get("zoneId"))
+                    # ★ 每个入口各写各的（客户端按 entrance 分组显示，别写全部 —— 见新端分支的注释）。
+                    extra_indexes = []
                 names = hadal.entrance_names()
                 entrance = names.get(index)
                 if not entrance:
@@ -2456,6 +2730,40 @@ class Handler(SimpleHTTPRequestHandler):
                         f"服务端只校验「该 zone 有层」，所以大概率能改成功；"
                         f"如果进副本是空白，那是客户端不认这个 zone，不是服务端的问题。"
                     )
+
+                # ★★ 2026-12-06 新端（cecilia）分流：没有 rmctl，改**运行时 cecilia.zon**。
+                #   实测确证：cecilia 每次启动都重读 cwd 根下的 cecilia.zon（src/main.zig:184-190），
+                #   所以「改文件 + 重启服务端」就能生效，**不用重编译**。
+                #   （旧端仍然是 rmctl 改内存 + 写 CALENDAR.bin，下面 else 分支保持原样。）
+                new_edition = hadal.is_new_edition_root(hadal._remielle_root())
+                if new_edition:
+                    try:
+                        # ★★ 只改**这一个入口**（2026-12-06 订正，见 hadal.adversity_options
+                        #   的 docstring）：
+                        #   客户端是**按 entrance 分组显示**的 —— 游戏里本来显示
+                        #   「3 个普通 + 1 个木桩 + 1 个绝境」，把 3 个普通入口写成同一个 zone
+                        #   就会**合并成 1 个**（用户实测）。所以绝不能「写全部入口」。
+                        written = hadal.save_new_edition_zones({index: zone_id})
+                    except Exception as e:  # noqa: BLE001
+                        self._json(400, {"ok": False, "error": str(e)})
+                        return
+                    # ★ 配置是**启动时**读的 → 必须重启服务端才生效。
+                    #   不自动重启：重启会踢掉在线角色，得让用户自己决定。
+                    self._json(200, {
+                        "ok": True,
+                        "entrance": entrance,
+                        "index": index,
+                        "zoneId": zone_id,
+                        "warnings": warnings,
+                        "zoneKnown": known,
+                        "edition": "remielle2",
+                        "persisted": written,
+                        # ★ 前端据此提示「需要重启服务端」，而不是说「已生效」。
+                        "needRestart": True,
+                        "rmctl": {"ok": True, "note": "新端走 .zon 改写，不用 rmctl"},
+                        "log": server_log_tail(20),
+                    })
+                    return
 
                 rm = run_rmctl(["mod-hadal-entrance", entrance, str(zone_id)])
                 persisted = None

@@ -93,9 +93,17 @@ def main() -> int:  # noqa: C901
         # ---- 3. save_dir_in ----
         ok("旧端存档目录 = Persistent/LocalStorage",
            locate.save_dir_in(lg_rem) == lg_rem / "Persistent" / "LocalStorage")
-        ok("新端存档目录 = cecilia-storage/players（改名后的默认）",
-           locate.save_dir_in(nw_rem) == nw_rem / "cecilia-storage" / "players",
+        # ★ 2026-12-07（下）：夹具把 storage 放在**游戏根**（storage_at_game_root=True），
+        #   而 save_dir_in 现在会先看源码目录、再看它的上一层（游戏根）——
+        #   因为 cecilia.exe 是从游戏根启动的，storage 常常就落在那里。
+        #   以前这条断言测的是「默认推导」，现在要测「认得出真实位置」。
+        ok("新端存档目录认得出来（源码目录没有时看上一层＝游戏根）",
+           locate.save_dir_in(nw_rem) == nw_root / "cecilia-storage" / "players",
            str(locate.save_dir_in(nw_rem)))
+        ok("源码目录里自己有 storage 时，优先用它自己的",
+           locate.save_dir_in(mk_new(tmp / "nw2", storage_at_game_root=False))
+           == tmp / "nw2" / "remielle" / "cecilia-storage" / "players",
+           str(locate.save_dir_in(tmp / "nw2" / "remielle")))
         ok("save_dir_in 可显式指定版本",
            locate.save_dir_in(nw_rem, locate.EDITION_LEGACY) == nw_rem / "Persistent" / "LocalStorage")
 
@@ -246,6 +254,129 @@ def main() -> int:  # noqa: C901
         # 游戏根识别：cecilia-bootstrap.exe 在 = 游戏根（remielle.exe 已被改名 .legacy-350）
         ok("cecilia-bootstrap.exe 让目录算游戏根（remielle.exe 改名后仍认得出）",
            locate.is_game_root(root))
+
+    # ---- ★★ 2026-12-07（下）：朋友报「他的版本没办法扫描新端」 ----
+    #   查下来是**发布版** locate.py 缺三样（cecilia 支持只在未发布的提交里）：
+    #     ① NEW_STORAGE_DIR_NAMES 里没有 cecilia-storage；② 不认 defaults/cecilia.zon；
+    #     ③ GAME_MARKERS / client_in 不认 cecilia-bootstrap.exe / harp.dll。
+    #   本机当前版本必须三样都认，且两种真实布局都要扫得出来。
+    with tempfile.TemporaryDirectory() as td:
+        tmp = Path(td)
+        ok("★ 认 cecilia-storage（改名后的存档根）",
+           "cecilia-storage" in locate.NEW_STORAGE_DIR_NAMES,
+           str(locate.NEW_STORAGE_DIR_NAMES))
+        ok("★ 认 defaults/cecilia.zon（改名后的标志文件）",
+           any(m[-1] == "cecilia.zon" for m in locate.STRONG_MARKERS),
+           str(["/".join(m) for m in locate.STRONG_MARKERS]))
+        ok("★ 认 cecilia-bootstrap.exe（改名后的客户端 loader）",
+           "cecilia-bootstrap.exe" in locate.GAME_MARKERS, str(locate.GAME_MARKERS))
+        ok("★ client_in 优先 cecilia-bootstrap.exe",
+           (lambda g: (g / "cecilia-bootstrap.exe").write_bytes(b"MZ")
+            or locate.client_in(g).name == "cecilia-bootstrap.exe")(tmp / "gr")
+           if (tmp / "gr").mkdir() or True else False,
+           "client_in 未识别")
+
+        # 布局 A：群友发的整包 —— 只有 exe + storage，**没有源码目录**
+        a = tmp / "A" / "3.2"
+        a.mkdir(parents=True)
+        (a / "cecilia-bootstrap.exe").write_bytes(b"MZ")
+        (a / "cecilia-storage" / "players").mkdir(parents=True)
+        resA = locate.scan(roots=[str(tmp / "A")], depth=6, deadline_s=5.0, max_dirs=5000)
+        hitA = [c for c in resA if c.get("saveDir")]
+        ok("★ 布局A（无源码、只有 cecilia.exe+storage）扫得到存档目录",
+           bool(hitA) and hitA[0]["saveDir"].endswith("players"),
+           str([c.get("saveDir") for c in resA])[:120])
+
+        # 布局 B：源码在 cecilia，存档在**游戏根**（cecilia.exe 从游戏根启动）
+        b = tmp / "B" / "3.2"
+        src = b / "cecilia"
+        (src / "assets" / "TemplateTb").mkdir(parents=True)
+        (src / "assets" / "TemplateTb" / "AvatarBaseTemplateTb.bin").write_bytes(b"\0" * 8)
+        (src / "defaults").mkdir()
+        (src / "defaults" / "cecilia.zon").write_text(".{}", encoding="utf-8")
+        (b / "cecilia-bootstrap.exe").write_bytes(b"MZ")
+        (b / "cecilia-storage" / "players").mkdir(parents=True)
+        resB = locate.scan(roots=[str(tmp / "B")], depth=6, deadline_s=5.0, max_dirs=5000)
+        hitB = [c for c in resB if c.get("remielle")]
+        ok("★ 布局B（源码 + 游戏根 storage）saveDir 指向游戏根那个（不是源码里虚构的）",
+           bool(hitB) and Path(hitB[0]["saveDir"]).is_dir()
+           and "3.2" in hitB[0]["saveDir"],
+           str([c.get("saveDir") for c in resB])[:140])
+        ok("★ 报出来的 saveDir 必须**真实存在**（别再给用户一个不存在的路径）",
+           all(Path(c["saveDir"]).is_dir() for c in resB + resA if c.get("saveDir")),
+           str([c.get("saveDir") for c in resB + resA if c.get("saveDir")]))
+
+        # 布局 C：★ 朋友发来的 `cecilia-351-standalone.zip` 那种**整合包**
+        #   server/ 放任意位置（比如 D:\cecilia），只有：
+        #       cecilia.exe / cecilia.zon（**根目录**，不在 defaults/）/ cecilia-storage/players
+        #   没有任何源码标志（assets/TemplateTb、gamesv、filecfg 全没有），
+        #   客户端补丁单独放游戏根。
+        #   以前 edition_of 只认源码标志 → 判成旧端 → saveDir 推成 Persistent/LocalStorage（不存在）。
+        c = tmp / "C"
+        game_c = c / "3.2"
+        srv_c = c / "cecilia"
+        srv_c.mkdir(parents=True)
+        (srv_c / "cecilia.exe").write_bytes(b"MZ")
+        (srv_c / "cecilia.zon").write_text(".{}", encoding="utf-8")
+        (srv_c / "cecilia-storage" / "players").mkdir(parents=True)
+        (srv_c / "cecilia-storage" / "players" / "1.bin").write_bytes(b"\0" * 64)
+        game_c.mkdir()
+        for fn in ("cecilia-bootstrap.exe", "harp.dll", "go2k.bat", "ZenlessZoneZeroBeta.exe"):
+            (game_c / fn).write_bytes(b"MZ")
+
+        ok("★ 整合包：根目录的 cecilia.zon 也算新端标志",
+           locate.edition_of(srv_c) == locate.EDITION_NEW,
+           locate.edition_of(srv_c))
+        ok("★ 整合包：save_dir_in 指出真实的 cecilia-storage/players",
+           locate.save_dir_in(srv_c) == srv_c / "cecilia-storage" / "players",
+           str(locate.save_dir_in(srv_c)))
+        resC = locate.scan(roots=[str(c)], depth=6, deadline_s=5.0, max_dirs=5000)
+        hitC = [x for x in resC if x.get("saveDir")]
+        ok("★ 整合包：扫盘能给出可用的存档目录（指向真实存在的 players）",
+           bool(hitC) and Path(hitC[0]["saveDir"]).is_dir()
+           and hitC[0]["saveDir"].replace("\\", "/").endswith("cecilia-storage/players"),
+           str([(x.get("edition"), x.get("saveDir")) for x in resC])[:160])
+        ok("★ 整合包：edition 报 remielle2（不是 legacy）",
+           bool(hitC) and hitC[0].get("edition") == "remielle2",
+           str(hitC[0].get("edition") if hitC else None))
+        ok("★ 整合包：edition 报 remielle2（不是 legacy）",
+           bool(hitC) and hitC[0].get("edition") == "remielle2",
+           str(hitC[0].get("edition") if hitC else None))
+
+        # ★★ 2026-12-08（朋友包 zzz-prive-3.5.1-friend.zip）：
+        #   **服务端还没启动过**时，包里的 cecilia/ 目录只有 cecilia.exe + cecilia.zon ——
+        #   `cecilia-storage/players` 是服务端首次启动才生成的。
+        #   以前靠那个目录（弱特征）才认得出这个包 → 首次启动前**扫不到、手工指定也被拒**
+        #   → 朋友看到的就是「工具认不出我的服务端」。
+        #   现在 standalone 布局（cecilia.exe + 根目录 cecilia.zon）是**强特征**，首次启动前也能认。
+        c2 = c.parent / "friend_pkg_not_started"
+        srv2 = c2 / "cecilia"
+        srv2.mkdir(parents=True)
+        (srv2 / "cecilia.exe").write_bytes(b"MZ")
+        (srv2 / "cecilia.zon").write_text(".{}", encoding="utf-8")
+        cli2 = c2 / "storyteller"
+        cli2.mkdir()
+        (cli2 / "cecilia-bootstrap.exe").write_bytes(b"MZ")
+        ok("★★ 整合包：服务端还没启动（没有 cecilia-storage）也认得出是 remielle 根",
+           locate.is_remielle_root(srv2), str(srv2))
+        ok("★★ 整合包：没启动过也认得是新端（edition=remielle2）",
+           locate.edition_of(srv2) == locate.EDITION_NEW, locate.edition_of(srv2))
+        _r2 = locate.locate_from(str(srv2))
+        ok("★★ 整合包：locate_from 能认出它，并指出 cecil ia 目录",
+           _r2.get("remielle") == str(srv2), str(_r2.get("remielle")))
+        ok("★★ 整合包：存档目录指向服务端目录下的 cecilia-storage/players",
+           (_r2.get("saveDir") or "").replace("\\", "/").endswith("cecilia/cecilia-storage/players"),
+           str(_r2.get("saveDir")))
+        ok("★★ 整合包：客户端也认得出（storyteller/cecilia-bootstrap.exe）",
+           (_r2.get("client") or "").endswith("cecilia-bootstrap.exe"), str(_r2.get("client")))
+        # resolve_paths：存档目录必须跟着**服务端 exe 所在目录**走，
+        # 不能被 game_root（客户端在 storyteller 里）带偏。
+        _p2 = locate.resolve_paths({"remielle": str(srv2)})
+        ok("★★ resolve_paths 的存档目录在服务端目录下（不是客户端目录）",
+           (_p2.get("save_dir") or "").replace("\\", "/").endswith("cecilia/cecilia-storage/players"),
+           str(_p2.get("save_dir")))
+        ok("★★ resolve_paths 判出新端（remielle2）",
+           _p2.get("edition") == "remielle2", str(_p2.get("edition")))
 
     fails = [x for x in results if not x[0]]
     print()
