@@ -927,6 +927,20 @@ POST /api/remielle/kick            ← 第一步，不再先查在线（省掉 1
 - **批量按行号替换 `setDirty` 会踩坑**：曾经把 `xxx.onchange = …` 这类 one-liner 整行冲掉。
   行号批量替换前先确认该行是独立语句。
 - 改 bin 编码 / 后端协议属于高危操作，先备份 `default_save.bin`。
+- ★★★ **旧端 protobuf → 新端 v15 有转换器了**（2026-12-06，用户推翻了「转不了」的旧结论）。
+  用户原话：「你把旧格式改成新格式啊。转不了的就丢了，难道新端玩不了装备命座武器自定义吗」。
+  以前 `/api/bin/upload` 收到旧档直接 400，是把「有些字段新端没有」说成了「整份档转不了」。
+  - 实现在 **`migrate_legacy.py`**：`convert(raw, uid)` → `(storage_data, report)`。
+  - **能搬**：角色 id/等级/阶/**命座（旧端 `talents` field 5 = 新端 `bits.mindscape`）**/收藏/
+    装扮/形态/潜能激发开关/展示音擎；音擎与驱动盘的 uid·id·refine·词条（key+base+add 同构）。
+  - **只能丢**（新端存储里根本没这些字段）：`skills[7]`、`buddy`、`hall/mctime/team/accessory`、
+    盘与音擎的 level/star。`report` 里**逐项报出来**，别假装都转了。
+  - ★★ **uid 必须重编号**：旧端 uid 是 **0 起**的背包序号，角色身上存的是**协议 uid = 背包 uid + 基址**
+    （音擎 `+0x010000` / 盘 `+0x020000`）。**0 既表示「uid=0 的那件」也表示「这个盘位没穿东西」**，
+    判空必须看原始值是否为 0，不能用 `v or default`（踩过：43 个角色的盘位全指到最后一件）。
+  - ★ 旧端 repeated 段外面**还套一层 wrapper**：`parse_message(msg[2][0][1]).get(1, [])`，
+    直接遍历 `msg[2]` 会得到 0 个角色（`migrate_legacy._entries()` 已收口）。
+  - 验证口径：**必须过真 `cecilia.exe print-player`**（`migrate_legacy_test` 25 条 + 变异测试）。
 - ★★ **种子档 `default_save.bin` 是「旧端 protobuf」，新端工具不会自动载入它**（2026-12-06）。
   换档步骤：① 覆盖文件；② **`attrib -R` 去掉只读**（用户给的文件常带 `ReadOnly`，
   `copy2` 会把它带进沙箱 → 写盘报 `PermissionError`，看着像存档坏了）；

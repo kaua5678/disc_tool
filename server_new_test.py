@@ -221,15 +221,58 @@ def main() -> int:  # noqa: C901
         ok("并且带 reason（不是静默空）", bool(b.get("reason")))
 
         # ---- 8. 上传：认格式 ----
+        # 造一份**真的旧端 protobuf 档**（3 角色 / 2 音擎 / 6 盘），给第 9 节的转换用
+        import gen_usd as _gu
+        _ab = b""
+        # 盘 uid _j 的 itemId 末位 = (_j % 5) + 2 → 它只能穿在 (_j%5)+2 号位。
+        #   所以按「号位 → 该号位的盘 uid」建表，别按顺序塞。
+        _by_slot = {}
+        for _j in range(12):
+            _by_slot.setdefault((_j % 5) + 2, []).append(_j)
+        for _i, _aid in enumerate((1061, 1171, 1371)):
+            _eq = [0] * 6
+            for _slot in (2, 3, 4, 5, 6):
+                _pool = _by_slot.get(_slot) or []
+                if _pool:
+                    _eq[_slot - 1] = _gu.EQUIP_UID_BASE + _pool[0]
+            _ab += _gu.f_msg(1, _gu.encode_avatar_item(
+                avatar_id=_aid, level=60, rank=6, talents=3 + _i,
+                skill_levels=[12, 12, 12, 12, 12, 7, 12],
+                weapon_uid=_gu.WEAPON_UID_BASE + (_i if _i < 2 else 0),
+                equipment_uids=_eq,
+                skin_id=0, form_id=0, favorite=False))
+        _wb = b""
+        for _i in range(8):
+            _wb += _gu.f_msg(1, _gu.encode_weapon_item(_i, 13101 + _i, 60, 5, 1))
+        _eb = b""
+        # ★ itemId 末位 = 盘位（2..6），造数据时按位置取，别随手 31341+i（会盘位不符）
+        for _j in range(12):
+            _slot = (_j % 5) + 2          # 2..6
+            _eb += _gu.f_msg(1, _gu.encode_equip_item(
+                _j, 31340 + _slot, 15, 5, [(11103, 550, 1), (20103, 600, 2)]))
+        _legacy = _gu.f_msg(2, _ab) + _gu.f_msg(3, _wb) + _gu.f_msg(4, _eb)
+        legacy_b64 = base64.b64encode(_legacy).decode()
+
         st, u = http("/api/bin/upload", {"playerUid": 1, "base64": g["origRaw"],
                                          "fileName": "1.bin"})
         ok("上传新端存档 → 认得 format=remielle2", u.get("format") == "remielle2", str(u)[:150])
 
-        # ---- 9. 旧端存档喂给新端模式 → 明确报错（不试图硬转）----
-        st, u2 = http("/api/bin/upload", {"playerUid": 1, "base64": "CAYSBAgBEAE=",
+        # ---- 9. 旧端存档喂给新端模式 → **自动转换**（2026-12-06 用户改口径）----
+        #   用户原话：「你把旧格式改成新格式啊。转不了的就丢了，难道新端玩不了装备命座武器自定义吗」。
+        #   以前这里断言「必须拒绝」，那是把「有些字段新端没有」说成了「整份档转不了」。
+        #   现在：能搬的（装备/命座/音擎/装扮/收藏）真的搬，搬不了的（技能/邦布/盘星级）如实报。
+        #   ★ 用一个**真的旧端档**（不是随手编的字节），否则区分不出「转换成功」和「碰巧解析不炸」。
+        st, u2 = http("/api/bin/upload", {"playerUid": 1, "base64": legacy_b64,
                                           "fileName": "USD_1.bin"})
-        ok("旧端 protobuf 喂新端模式 → 拒绝并说明", u2.get("ok") is False
-           and ("旧端" in (u2.get("error") or "")), (u2.get("error") or "")[:100])
+        ok("旧端 protobuf 喂新端模式 → 自动转换成功（不再拒绝）",
+           u2.get("ok") is True and u2.get("migrated") is True, str(u2)[:160])
+        ok("转换后格式标成 remielle2", u2.get("format") == "remielle2", str(u2.get("format")))
+        _rep = u2.get("report") or {}
+        ok("转换报告里有角色/音擎/盘数量",
+           _rep.get("avatars", 0) > 0 and _rep.get("weapons", 0) > 0,
+           str({k: _rep.get(k) for k in ("avatars", "weapons", "equipment")}))
+        ok("★ 丢掉的字段被如实说出来（技能/邦布/盘星级）",
+           (u2.get("note") or "").find("技能") >= 0, (u2.get("note") or "")[:80])
 
         # ---- 10. 清空/导出 JSON ----
         st, ex = http("/api/bin/export-json?uid=1")

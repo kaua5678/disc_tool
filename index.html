@@ -3948,6 +3948,21 @@ async function importBinFile(file) {
   if (data.ok && data.gear && data.gear.agents && data.gear.agents.length) {
     applyGear(data.gear);
     log(`已导入「${file.name}」· ${data.bytes} 字节 · ${data.gear.agents.length} 角色`);
+    // ★★ 2026-12-06：旧端存档现在会**自动转成新端格式**（用户要求
+    //   「你把旧格式改成新格式啊，转不了的就丢了，难道新端玩不了装备命座武器自定义吗」）。
+    //   必须把「搬了过来什么 / 丢了什么」如实打在日志里，不能让人以为全都转了。
+    if (data.migrated) {
+      const r = data.report || {};
+      const left = r.dropped || {};
+      log(`这是旧端存档，已自动转成新端格式：${data.sourceBytes} → ${data.bytes} 字节`, "warn");
+      log(`  搬过来：命座 ${r.mindscape_migrated || 0} 个角色 · 收藏 ${r.favorite_migrated || 0} · `
+          + `装扮 ${r.skin_migrated || 0} · 形态 ${r.form_migrated || 0} · `
+          + `音擎 ${r.weapons || 0} · 驱动盘 ${r.equipment || 0}`);
+      log(`  丢掉（新端存储里根本没有这些字段）：技能等级 ${left.skills || 0} 个角色`
+          + (left.buddy ? " · 邦布养成" : "")
+          + " · 盘/音擎的等级星级", "warn");
+      toast("旧存档已转换（只读预览，部署后才写盘）");
+    }
   } else if (data.ok && data.gear) {
     applyGear(data.gear);
     log(`文件写入了，但解析到 0 个角色——可能不是 remielle 的 USD_*.bin`, "err");

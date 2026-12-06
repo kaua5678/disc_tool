@@ -2087,13 +2087,40 @@ class Handler(SimpleHTTPRequestHandler):
                     return
                 if not is_new:
                     if SAVE_FORMAT == "remielle2":
-                        self._json(400, {
-                            "ok": False,
-                            "error": ("这是**旧端**存档（USD_<uid>.bin / protobuf），"
-                                      "但当前工具处在新端模式。旧端存档没法转成新端格式（字段对不上），"
-                                      "请用新端自己生成的 <uid>.bin。"),
-                            "fileName": fname, "size": len(data), "detectedFormat": "legacy",
-                        })
+                        # ★★★ 2026-12-06 用户要求：「你把旧格式改成新格式啊。转不了的就丢了，
+                        #   难道新端玩不了装备命座武器自定义吗」。
+                        #   以前这里直接 400 拒绝，是把「有些字段新端没有」说成了「整份档转不了」。
+                        #   实际上装备 / 命座 / 音擎 / 装扮 / 收藏都能搬 —— 走 migrate_legacy.convert。
+                        #   这里**直接转换并把结果当成本次导入的内容**（不写盘，用户确认后再部署）。
+                        try:
+                            import migrate_legacy
+                            mdata, mreport = migrate_legacy.convert(data, int(payload.get("playerUid") or 666))
+                            mbytes = ps.build_storage(mdata)
+                            mchk = ps.verify(mbytes)
+                            self._json(200, {
+                                "ok": True,
+                                "migrated": True,
+                                "bytes": len(mbytes),
+                                "sourceBytes": len(data),
+                                "fileName": fname,
+                                "path": None,
+                                "written": False,
+                                "format": "remielle2",
+                                "report": mreport,
+                                "gear": unified_load_gear(int(payload.get("playerUid") or 666), raw=mbytes),
+                                "check": mchk,
+                                "note": ("已把旧端存档转成新端格式（只读预览，没有写盘）。"
+                                         "装备/命座/音擎/装扮/收藏都搬过来了；"
+                                         "丢掉的只有新端存储里根本没有的字段"
+                                         f"（技能等级、邦布、盘星级 {mreport.get('dropped_disc_star', 0)} 件）。"),
+                            })
+                        except Exception as me:  # noqa: BLE001
+                            self._json(400, {
+                                "ok": False,
+                                "error": ("这是**旧端**存档（USD_<uid>.bin / protobuf），自动转换失败："
+                                          f"{me}"),
+                                "fileName": fname, "size": len(data), "detectedFormat": "legacy",
+                            })
                         return
                     from gen_usd import parse_message
                     msg = parse_message(data)
