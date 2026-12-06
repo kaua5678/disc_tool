@@ -283,6 +283,27 @@ def main() -> int:
     finally:
         updater._get, updater._get_asset = orig_get, orig_asset
 
+
+    # ---- ★★ 2026-12-06：测试**不许弹窗 / 抢焦点**（用户报「每次测试都打开 4 个窗口」）----
+    #   真因：测试直接起 server.py，而 server.py 默认会 webbrowser.open() 开页面，
+    #   子进程还会弹一个控制台窗口。4 个起服务的测试 = 4 个窗口 + 抢焦点。
+    #   这里做**静态扫描**：以后谁再写一个起 server.py 的测试却忘了关，这里会红。
+    #   （纯文本检查，不起进程，秒过。）
+    _here = Path(__file__).resolve().parent
+    _tests = [p for p in _here.glob("*_test.py") if p.name != Path(__file__).name]
+    _offenders = []
+    for _p in _tests:
+        _src = _p.read_text(encoding="utf-8", errors="replace")
+        _starts_server = ("server.py" in _src) and ("Popen" in _src)
+        if not _starts_server:
+            continue
+        if "DISC_TOOL_NO_BROWSER" not in _src:
+            _offenders.append(f"{_p.name}: 没设 DISC_TOOL_NO_BROWSER（会开浏览器窗口）")
+        if "CREATE_NO_WINDOW" not in _src:
+            _offenders.append(f"{_p.name}: 没设 CREATE_NO_WINDOW（会弹控制台窗口）")
+    ok("★ 所有起 server.py 的测试都关掉了浏览器窗口 / 控制台窗口",
+       not _offenders, "；".join(_offenders)[:200])
+
     bad = 0
     for name, cond, extra in results:
         print(("PASS  " if cond else "FAIL  ") + name + (f" · {extra}" if extra else ""))

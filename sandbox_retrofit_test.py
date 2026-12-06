@@ -49,10 +49,14 @@ def main() -> int:
     env["SAVE_DIR"] = str(tmp)
     env["DISC_TOOL_PORT"] = str(PORT)
     env["REMEILLE"] = str(ROOT.parent.parent / "3.2" / "remielle")
+    # ★ 2026-12-06：测试起 server.py 必须关掉自动开浏览器 + 不开控制台窗口
+    #   （用户报「每次测试都弹 4 个窗口还把我拉到前台」）
+    env["DISC_TOOL_NO_BROWSER"] = "1"
 
     proc = subprocess.Popen(
         [sys.executable, "server.py"], cwd=str(ROOT), env=env,
         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     )
     results = []
     try:

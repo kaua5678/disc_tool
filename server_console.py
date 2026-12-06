@@ -34,7 +34,16 @@ def build_server_cmd(zig: Path, remielle: Path) -> list:
     """决定用哪条命令起服务端。
 
     旧端（remielle-legacy）：`zig build serve-all`（run step，不产出 exe）。
-    新端（xeon 重写版）     ：`zig-out/bin/remielle.exe serve`（单 exe；没编译就先 build）。
+    新端（xeon 重写版）     ：`zig-out/bin/<exe> serve`（单 exe；没编译就先 build）。
+
+    ★★★ 2026-12-06 用户报「启动游戏怎么启动不了」的真因：
+      上游改名 remielle → **cecilia**，产物也从 `remielle.exe` 变成 **`cecilia.exe`**
+      （`F:\3.2\cecilia\zig-out\bin\` 里只有 cecilia.exe / cecilia.pdb）。
+      这里以前**写死** `zig-out/bin/remielle.exe` → 永远 is_file()=False →
+      退到 `zig build`（**没有 serve 参数，只编译不启动**）→ 20 秒后退出码 0 →
+      客户端连不上服务端 → 「启动不了」。日志里只剩 `start` / `exit 0` 两行。
+      → 现在按「新端可能的 exe 名」逐个找（cecilia.exe 优先，remielle.exe 兼容老装），
+        一个都没有才回退 zig build，并**明确喊出来**（别再静默退化成「只编译不启动」）。
     """
     try:
         import locate
@@ -42,9 +51,13 @@ def build_server_cmd(zig: Path, remielle: Path) -> list:
     except Exception:  # noqa: BLE001
         is_new = False
     if is_new:
-        exe = remielle / "zig-out" / "bin" / "remielle.exe"
-        if exe.is_file():
-            return [str(exe), "serve"]
+        bindir = remielle / "zig-out" / "bin"
+        for name in ("cecilia.exe", "remielle.exe"):
+            exe = bindir / name
+            if exe.is_file():
+                return [str(exe), "serve"]
+        print(f"[!] {bindir} 里没有 cecilia.exe / remielle.exe —— 先 zig build 编译。")
+        print("    （编译完还要再启动一次；这条命令只编译，不会把服务端起起来）")
         return [str(zig), "build"]
     return [str(zig), "build", "serve-all"]
 

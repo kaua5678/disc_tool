@@ -35,6 +35,16 @@
   ★ 新端种子档：仓库里的 `default_save.bin` 是**旧端 protobuf**，新端读不了 → `loadDefaultSeed()`
   **不再发送**它（以前会 POST 上去然后被后端正确拒绝，用户看到一片红字）。
   ⚠ 判端版本要看 `/api/health` 的 `saveFormat`：走到 `loadDefaultSeed()` 时 `G.saveFormat` 还是 `"legacy"`。
+- ★★ **服务端产物也叫 `cecilia.exe`，不是 `remielle.exe`**（2026-12-06 用户报「启动不了」）。
+  `F:\3.2\cecilia\zig-out\bin\` 里只有 `cecilia.exe`。`server_console.build_server_cmd()`
+  以前写死 `zig-out/bin/remielle.exe` → 永远找不到 → **退化成 `zig build`（只编译不启动）** →
+  日志只剩 `start` / `exit 0` 两行、客户端连不上 20501/12401。现在按 `cecilia.exe` → `remielle.exe`
+  逐个找，都没有才回退编译并**明确喊出来**。新端起服务端就是 `cecilia.exe serve`。
+- ★★ **测试不许弹窗**（2026-12-06 用户报「每次测试都打开 4 个窗口还把我拉到前台」）：
+  任何 `Popen(server.py)` 的测试都必须同时带 `DISC_TOOL_NO_BROWSER=1`（否则 `server.py`
+  会 `webbrowser.open()` 开标签页）和 `creationflags=CREATE_NO_WINDOW`（否则闪控制台）。
+  `update_chain_test` 里有条**静态扫描**守着这条，新测试忘了会自动红。
+  ⚠ 别用 `Get-Process msedge` 的计数当判据（Edge 自己会起后台进程）。
   `kick_player` 在新端返回 `noCtl`（诚实说踢不了），前端据此弹「先退角色」的确认框。
 - 3.5.1 新端模板**已经有** `BuddyBaseTemplateTb` / `AvatarSkinBaseTemplateTb`（3.4.x 没有），
   `build_data._build_from_tb` 是「有则读」。

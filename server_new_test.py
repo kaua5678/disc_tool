@@ -126,7 +126,9 @@ def main() -> int:  # noqa: C901
         proc = subprocess.Popen([sys.executable, str(ROOT / "server.py")],
                                 cwd=str(ROOT), env=env,
                                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                                text=True, encoding="utf-8", errors="replace")
+                                text=True, encoding="utf-8", errors="replace",
+                                # ★ 2026-12-06：测试不许弹控制台窗口
+                                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
         # 等端口
         deadline = time.time() + 30
         up = False
@@ -255,7 +257,9 @@ def main() -> int:  # noqa: C901
             bkproc = subprocess.Popen([sys.executable, str(ROOT / "server.py")],
                                       cwd=str(ROOT), env=env_b,
                                       stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                                      text=True, encoding="utf-8", errors="replace")
+                                      text=True, encoding="utf-8", errors="replace",
+                                      # ★ 2026-12-06：测试不许弹控制台窗口（用户报「每次测试弹几个窗口抢焦点」）
+                                      creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
             up_b = False
             for _ in range(80):
                 try:

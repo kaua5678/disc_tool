@@ -51,8 +51,14 @@ def start_server(tmp: Path) -> subprocess.Popen:
     env["SAVE_DIR"] = str(tmp)
     env["DISC_TOOL_PORT"] = str(PORT)
     env["PYTHONIOENCODING"] = "utf-8"
+    # ★ 2026-12-06 用户报「为啥每次测试都要打开 4 个窗口并且把我拉到前台」：
+    #   ① DISC_TOOL_NO_BROWSER=1 —— 不加的话 server.py 启动就 webbrowser.open()，
+    #      每个测试各开一个浏览器标签页（4 个测试 = 4 个窗口），还会抢焦点；
+    #   ② CREATE_NO_WINDOW —— 不给的话子进程会弹一个控制台窗口。
+    env["DISC_TOOL_NO_BROWSER"] = "1"
     p = subprocess.Popen([sys.executable, "server.py"], cwd=str(ROOT), env=env,
-                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     for _ in range(120):
         try:
             if http("/api/health").get("ok"):
@@ -193,6 +199,44 @@ def main() -> int:
         ok("显式 launch_game=false 重启后仍是 false（迁移不覆盖用户选择）",
            st3.get("launchGame") is False and read_cfg().get("launch_game") is False,
            f"status={st3.get('launchGame')} cfg={read_cfg().get('launch_game')}")
+
+        # ---- ④ ★★ 2026-12-06 用户报「启动游戏怎么启动不了」----
+        #   真因：上游改名 remielle → cecilia，产物从 remielle.exe 变成 **cecilia.exe**，
+        #   但 server_console.build_server_cmd 写死找 zig-out/bin/remielle.exe →
+        #   永远找不到 → 退化成 `zig build`（**只编译不启动**）→ 20 秒后退出码 0 →
+        #   客户端连不上服务端。日志里只剩 start/exit 0 两行，非常难看出来。
+        #   这里用**假目录树**钉住「按端挑对 exe」，不依赖本机装没装 cecilia。
+        import server_console as sc
+        fake = tmp / "editions"
+        newroot = fake / "cecilia"
+        (newroot / "assets" / "TemplateTb").mkdir(parents=True, exist_ok=True)
+        (newroot / "defaults").mkdir(parents=True, exist_ok=True)
+        # 新端特征：defaults/cecilia.zon（locate.edition_of 认这个）
+        (newroot / "defaults" / "cecilia.zon").write_text("", encoding="utf-8")
+        fakebin = newroot / "zig-out" / "bin"
+        fakebin.mkdir(parents=True, exist_ok=True)
+        (fakebin / "cecilia.exe").write_bytes(b"MZ")
+        cmd_new = sc.build_server_cmd(Path("zig.exe"), newroot)
+        ok("★ 新端服务端命令用 cecilia.exe serve（不是 remielle.exe）",
+           cmd_new[0].endswith("cecilia.exe") and cmd_new[1] == "serve", str(cmd_new))
+        ok("★ 不会退化成只编译不启动的 zig build",
+           "build" not in cmd_new, str(cmd_new))
+        # 老装（产物仍叫 remielle.exe）要兼容
+        oldbin = fake / "old" / "zig-out" / "bin"
+        oldbin.mkdir(parents=True, exist_ok=True)
+        (oldbin / "remielle.exe").write_bytes(b"MZ")
+        (fake / "old" / "defaults").mkdir(parents=True, exist_ok=True)
+        (fake / "old" / "defaults" / "cecilia.zon").write_text("", encoding="utf-8")
+        cmd_old = sc.build_server_cmd(Path("zig.exe"), fake / "old")
+        ok("老装产出的 remielle.exe 仍然认得",
+           cmd_old[0].endswith("remielle.exe") and cmd_old[1] == "serve", str(cmd_old))
+        # 都没有 exe 时才回退编译（而且必须说出来，别静默）
+        emptyroot = fake / "empty"
+        (emptyroot / "defaults").mkdir(parents=True, exist_ok=True)
+        (emptyroot / "defaults" / "cecilia.zon").write_text("", encoding="utf-8")
+        cmd_empty = sc.build_server_cmd(Path("zig.exe"), emptyroot)
+        ok("没有 exe 时回退 zig build（只编译，调用方要再启动一次）",
+           cmd_empty[0].endswith("zig.exe") and "build" in cmd_empty, str(cmd_empty))
     finally:
         if proc is not None:
             stop_server(proc)

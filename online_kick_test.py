@@ -201,9 +201,13 @@ def main() -> int:
     # --- 5) 真 HTTP：health 必须带 serverRunning + 两个接口 ---
     port = _free_port()
     env = dict(os.environ, SAVE_DIR=str(tmp / "saves"), DISC_TOOL_PORT=str(port),
-               PYTHONIOENCODING="utf-8", RMCTL=str(good))
+               PYTHONIOENCODING="utf-8", RMCTL=str(good),
+               # ★ 测试起 server.py 必须关掉自动开浏览器 + 不开控制台窗口
+               #   （2026-12-06 用户报「每次测试都弹 4 个窗口还抢焦点」）
+               DISC_TOOL_NO_BROWSER="1")
     proc = subprocess.Popen([sys.executable, str(ROOT / "server.py")], cwd=str(ROOT), env=env,
-                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     try:
         base = f"http://127.0.0.1:{port}"
 

@@ -111,7 +111,8 @@ def main() -> int:
     env.pop("SAVE_DIR", None)
 
     proc = subprocess.Popen([sys.executable, "server.py"], cwd=str(ROOT), env=env,
-                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     try:
         for _ in range(60):
             try:
@@ -241,7 +242,8 @@ def main() -> int:
                      #   这条断言就变成「永远通过」，白测（实测踩到：不打补丁也能过）。
                      "PYTHONIOENCODING": "cp936"})
         proc2 = subprocess.Popen([sys.executable, "server.py"], cwd=str(ROOT), env=env2,
-                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
         try:
             up = False
             for _ in range(60):
