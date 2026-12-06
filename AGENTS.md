@@ -927,6 +927,13 @@ POST /api/remielle/kick            ← 第一步，不再先查在线（省掉 1
 - **批量按行号替换 `setDirty` 会踩坑**：曾经把 `xxx.onchange = …` 这类 one-liner 整行冲掉。
   行号批量替换前先确认该行是独立语句。
 - 改 bin 编码 / 后端协议属于高危操作，先备份 `default_save.bin`。
+- ★★ **种子档 `default_save.bin` 是「旧端 protobuf」，新端工具不会自动载入它**（2026-12-06）。
+  换档步骤：① 覆盖文件；② **`attrib -R` 去掉只读**（用户给的文件常带 `ReadOnly`，
+  `copy2` 会把它带进沙箱 → 写盘报 `PermissionError`，看着像存档坏了）；
+  ③ 同步 `version.json` 的 `core["default_save.bin"]`（打包时 `pack_update.py` 会重算，
+  但本地 `verify_core` 要自洽）；④ 跑一遍全套（有两条测试会读种子档内容）。
+  ★ 测试**不许**把种子档的具体内容当断言前提（换档就假红）—— 该自己造样本；
+  元素盘那条尤其：玩家可以给电系角色戴以太伤盘，那是配装不是损坏。
 
 ## 已知坑
 

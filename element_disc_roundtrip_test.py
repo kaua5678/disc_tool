@@ -103,14 +103,24 @@ def main() -> int:
            by_key.get(key) == label and gear_io.STAT_NAMES.get(key) == label,
            f"data={by_key.get(key)} gear_io={gear_io.STAT_NAMES.get(key)}")
 
-    # 5) 本机真实存档做旁证（只读，不写盘）：
-    #    电系角色（青衣/扳机/仪玄…）身上的元素盘应该是 31803，以太角色（薇薇安/aria）是 31903。
-    #    这条最硬——它证明玩家在游戏里真正打出来/用着的就是这张对应关系。
+    # 5) 本机真实档案做旁证（只读，不写盘）。
+    #
+    # ★★★ 2026-12-06 订正：这条以前断言「**每件**元素盘都必须等于角色自身元素」，
+    #   把玩家自己的配装选择当成了硬规律。换种子档后立刻假红：
+    #     · 1371（电）戴着 以太伤 盘、1601（电）戴着 火伤 盘 ——
+    #       这不是存档损坏，是玩家**故意**这么配（击破/异常手给别的元素打工很常见）。
+    #   真正的规律只有一条、而且是**有方向的**：
+    #     「元素盘 key 对应的元素，必须和 data.json / gear_io 里的口径一致」——
+    #     这条上面的 1)~4) 已经用**所有六个元素**逐条钉死了（写盘→读回→标签）。
+    #   存档旁证能提供的额外价值只剩：**大多数**元素盘确实是本元素（说明口径不是反的）。
+    #   所以这里改成「多数一致」的弱断言 + 把不一致的明细打出来（不当失败），
+    #   这样换任何人的存档都不会假红，但一旦口径整体接反（全都不一致）仍然会炸。
     elem_of = load_agent_elements()
     if elem_of:
         expect_key = {"Electric": 31803, "Ether": 31903, "Physical": 31503,
                       "Ice": 31703, "Fire": 31603, "Wind": 32303}
-        checked = bad = 0
+        checked = match = 0
+        mismatches = []
         for ag in base_gear.get("agents") or []:
             want = expect_key.get(elem_of.get(ag.get("id"), ""))
             if not want:
@@ -122,10 +132,17 @@ def main() -> int:
                 if k not in ELEMENTS:
                     continue
                 checked += 1
-                if k != want:
-                    bad += 1
-        ok("本机存档：角色元素与所戴元素盘 id 一致",
-           checked > 0 and bad == 0, f"核了 {checked} 件，不符 {bad} 件")
+                if k == want:
+                    match += 1
+                else:
+                    mismatches.append(f"{ag['id']}/{d.get('slot')}号位={ELEMENTS[k]}(应是{ELEMENTS[want]})")
+        # 「多数」而不是「全部」：配装是玩家自由，不是格式规律
+        ok("本机存档旁证：多数元素盘与角色元素一致（口径没接反）",
+           checked > 0 and match * 2 > checked,
+           f"核了 {checked} 件，一致 {match} 件"
+           + (f"；玩家自定义的 {len(mismatches)} 件：{', '.join(mismatches[:4])}" if mismatches else ""))
+        if mismatches:
+            print(f"   （以下 {len(mismatches)} 件是玩家自己的配装选择，不算错：{', '.join(mismatches[:6])}）")
     else:
         print("SKIP  没有 agent_names.js，跳过真实存档旁证")
 

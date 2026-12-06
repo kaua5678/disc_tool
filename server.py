@@ -2521,14 +2521,25 @@ def main() -> None:
 
     httpd, actual = bind_server(HOST, PORT)
     url = f"http://{HOST}:{actual}/"
-    # 把实际端口写回 config.json，让下次启动与前端回退地址都对得上
-    try:
-        cfg = dict(_cfg)
-        if cfg.get("port") != actual:
-            cfg["port"] = actual
-            _cfg_path.write_text(json.dumps(cfg, ensure_ascii=False, indent=2), encoding="utf-8")
-    except OSError:
+    # 把实际端口写回 config.json，让下次启动与前端回退地址都对得上。
+    #
+    # ★★ 2026-12-06：**端口是被 DISC_TOOL_PORT 显式指定时，绝不写回**。
+    #   以前不分青红皂白就写：测试/沙箱都用 DISC_TOOL_PORT 挑一个临时端口起服务，
+    #   跑一趟测试就把用户的 config.json 改成那个临时端口（实证：8781 → 8799）。
+    #   症状是「工具下次启动跑到一个莫名其妙的端口上」，而且测试跑得越多漂得越远。
+    #   现在只有「自己的端口是从 config 读来的」才允许把顺延后的实际端口记回去。
+    #   （app.py 也是用 DISC_TOOL_PORT 指定端口起服务端的，它自己会读 config 跟随，
+    #     不需要这里替它写。）
+    if os.environ.get("DISC_TOOL_PORT"):
         pass
+    else:
+        try:
+            cfg = dict(_cfg)
+            if cfg.get("port") != actual:
+                cfg["port"] = actual
+                _cfg_path.write_text(json.dumps(cfg, ensure_ascii=False, indent=2), encoding="utf-8")
+        except OSError:
+            pass
 
     print(f"Disc tool: {url}")
     # 起服务时把三个路径摊开说清楚：以后用户报"拒绝访问"，先看这三行

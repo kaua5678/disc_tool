@@ -44,6 +44,14 @@ def main() -> int:
     if not seed.exists():
         seed = Path(r"F:\3.2\remielle\Persistent\LocalStorage\USD_666.bin")
     shutil.copy2(seed, tmp / "USD_666.bin")
+    # ★★ 2026-12-06：种子档可能带 Windows **只读**属性（用户给的那份就是），
+    #   copy2 会把它带进沙箱 → 后面写盘报 PermissionError，长得像「存档坏了」。
+    #   复制完必须补回写权限（沙箱里要能改它）。
+    try:
+        _dst = tmp / "USD_666.bin"
+        _dst.chmod(_dst.stat().st_mode | 0o200)
+    except OSError:
+        pass
     print(f"沙箱基准存档：{seed}")
     env = dict(os.environ)
     env["SAVE_DIR"] = str(tmp)

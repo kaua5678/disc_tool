@@ -158,6 +158,14 @@ def main() -> int:
     seed = ROOT / "default_save.bin"
     if seed.exists():
         shutil.copy2(seed, tmp / "USD_666.bin")
+        # ★★ 2026-12-06：种子档可能带 Windows **只读**属性（用户给的那份就是），
+        #   copy2 会把它带进沙箱 → 后面写盘报 PermissionError，长得像「存档坏了」。
+        #   复制完必须补回写权限（沙箱里要能改它）。
+        try:
+            _dst = tmp / "USD_666.bin"
+            _dst.chmod(_dst.stat().st_mode | 0o200)
+        except OSError:
+            pass
     proc = None
     try:
         # 清掉 launch_game，模拟「老用户第一次跑新版本」

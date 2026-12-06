@@ -62,7 +62,22 @@ def main():
     ok("读档读出 favorite 字段", all("favorite" in a for a in gear["agents"]),
        f"{len(gear['agents'])} 个角色")
     ok("favorite 是布尔（不是 0/1）", all(isinstance(a["favorite"], bool) for a in gear["agents"]))
-    ok("默认存档里本来就有收藏（样本有效）", len(existing) > 0, f"{len(existing)} 个：{existing}")
+    # ★★ 2026-12-06：这里以前要求「默认存档里本来就有收藏」，否则判失败。
+    #   那是把**种子档的具体内容**当成了测试前提 —— 换一份种子档（2026-12-06 换成
+    #   43 角色那份，里面一个收藏都没有）整条测试就假红。
+    #   改成一个**真断言**：先确认读出来的都是布尔，再由测试**自己造**出「有收藏」
+    #   的样本（同一次 build 里既加又删），覆盖增加/取消/未改动三种情况。
+    #   空收藏的档也是合法输入，不能当成「样本无效」。
+    if not existing:
+        seed = copy.deepcopy(gear)
+        for a in seed["agents"][:2]:
+            a["favorite"] = True
+        base_raw = build(seed, [a["id"] for a in seed["agents"][:2]], seed["origRaw"])
+        gear = load_gear(UID, raw=base_raw)
+        orig_fav = {a["id"]: a["favorite"] for a in gear["agents"]}
+        existing = [i for i, v in orig_fav.items() if v]
+        raw = base_raw
+    ok("能构造出「已有收藏」的样本（读回确认）", len(existing) >= 2, f"{len(existing)} 个：{existing}")
 
     # ---- 1) 只改两个角色的收藏，其余不动 ----
     work = copy.deepcopy(gear)
