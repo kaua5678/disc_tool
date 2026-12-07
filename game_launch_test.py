@@ -133,24 +133,44 @@ def main() -> int:
         (lg / "assets" / "filecfg" / "AvatarBaseTemplateTb.zon").write_text("", encoding="utf-8")
         ok("旧端：所需 zig 仍是 0.16.0", launch.zig_version_for(lg) == "0.16.0",
            launch.zig_version_for(lg))
-        # 旧端 loader 是 remielle.exe（这台机器上用户把它改名成 .legacy-350 了，
-        # 所以测试样本里自己造一个；真实环境里「没有 remielle.exe」会回落到 kaysan）
+        # 旧端已退役：即使目录里还躺着旧 loader，也绝不能自动选它。
         (g / "remielle.exe").write_bytes(b"MZ")
         got2, why2 = launch.find_client(g, {})
-        ok("★ 旧端：自动选 remielle.exe（thaumiel 链）", got2 is not None
-           and got2.name == "remielle.exe", f"{got2} / {why2}")
+        ok("★★ 旧 remielle.exe 不再作为启动候选（只选 cecilia bootstrap）",
+           got2 is not None and got2.name == "cecilia-bootstrap.exe", f"{got2} / {why2}")
 
-        # 没有 remielle.exe（用户把它改名 .legacy-350 防误用）→ 回落到 kaysan，并说明它不连私服
         (g / "remielle.exe").unlink()
         got2b, why2b = launch.find_client(g, {})
-        ok("旧端没有 remielle.exe 时回落 kaysan，且提示它不连私服",
-           got2b is not None and got2b.name == "kaysan.exe" and "不连私服" in why2b,
-           f"{got2b} / {why2b}")
+        ok("★★ kaysan 也不再作为自动兜底（显式 client_exe 才允许）",
+           got2b is not None and got2b.name == "cecilia-bootstrap.exe", f"{got2b} / {why2b}")
+
+        # 没有 bootstrap 时必须停下，不能拉原版游戏假装启动成功。
+        (g / "cecilia-bootstrap.exe").unlink()
+        got2c, why2c = launch.find_client(g, {})
+        ok("★★ 没有 bootstrap 就报错，不自动启动 kaysan / 原版游戏",
+           got2c is None and "cecilia-bootstrap.exe" in why2c, f"{got2c} / {why2c}")
 
         # 显式 client_exe 仍然最高优先（用户可能就是想开战斗日志那条去录数据）
         got3, why3 = launch.find_client(g, {"cecilia": str(nm), "client_exe": "kaysan.exe"})
         ok("★ client_exe 显式指定时压过自动探测（要开战斗日志链时用）",
            got3 is not None and got3.name == "kaysan.exe", f"{got3} / {why3}")
+
+    # 朋友布局：config 只有 remielle=D:\zzz\zinni，没有 cecilia 键。
+    # 界面能识别 bootstrap，但启动链以前按 legacy 回落到 kaysan / 原版 exe。
+    with tempfile.TemporaryDirectory() as td2:
+        root2 = Path(td2)
+        game2 = root2 / "3.4"
+        game2.mkdir()
+        (game2 / "ZenlessZoneZeroBeta.exe").write_bytes(b"MZ")
+        (game2 / "cecilia-bootstrap.exe").write_bytes(b"MZ")
+        server2 = root2 / "zinni"
+        (server2 / "assets" / "TemplateTb").mkdir(parents=True)
+        (server2 / "assets" / "TemplateTb" / "AvatarBaseTemplateTb.bin").write_bytes(b"\x00" * 8)
+        (server2 / "defaults").mkdir(parents=True)
+        (server2 / "defaults" / "cecilia.zon").write_text(".{}", encoding="utf-8")
+        got4, why4 = launch.find_client(game2, {"remielle": str(server2)})
+        ok("★★ 只有 remielle 配置键也按 cecilia 选 bootstrap（朋友布局）",
+           got4 is not None and got4.name == "cecilia-bootstrap.exe", f"{got4} / {why4}")
 
     # ---------------- ②③ 真 HTTP（沙箱） ----------------
     bak = CFG.read_bytes() if CFG.exists() else None

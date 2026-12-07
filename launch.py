@@ -258,9 +258,8 @@ def find_client(game_root: Path, cfg: dict | None = None) -> tuple[Path | None, 
       · go2k.bat / cecilia-bootstrap.exe → 注入 harp.dll（连 cecilia 私服，玩游戏必须用这条）
       **两者不能同时用**（两个 loader 各注一份补丁，必冲突）。
 
-    探测顺序（先看出的是哪一代端）：
-      新端（cecilia）: cecilia-bootstrap.exe > remielle.exe > 原版 exe
-      旧端（legacy） : remielle.exe（thaumiel loader）> kaysan.exe > 原版 exe
+    自动启动只支持新端：cecilia-bootstrap.exe；找不到就明确报错。
+    旧端 remielle.exe、kaysan 与原版游戏都不再作为自动兜底。
 
     config.json 的 client_exe 仍然可以覆盖（本机专属）。写相对游戏根或绝对路径都行；
     文件不存在就当没配、回退自动探测（并在终端说一句）。
@@ -274,44 +273,19 @@ def find_client(game_root: Path, cfg: dict | None = None) -> tuple[Path | None, 
             return cand, f"{cand.name}（config.json 的 client_exe）"
         print(f"[!] config.json 的 client_exe 指向 {cand}，但文件不存在 —— 回退自动探测")
 
-    # 新端：cecilia 的客户端补丁叫 harp，loader 是 cecilia-bootstrap.exe
-    try:
-        import locate
-        is_new = (locate.edition_of(game_root) == locate.EDITION_NEW
-                  or locate.edition_of(Path(str((cfg or {}).get("cecilia") or game_root)))
-                  == locate.EDITION_NEW)
-    except Exception:  # noqa: BLE001
-        is_new = False
-    if is_new:
-        for name, why in (
-            ("cecilia-bootstrap.exe", "cecilia-bootstrap.exe（harp loader，连 cecilia）"),
-            ("remielle.exe", "remielle.exe（harp loader 的旧名）"),
-        ):
-            cand = game_root / name
-            if cand.is_file():
-                return cand, why
-        client = game_root / "ZenlessZoneZeroBeta.exe"
-        if client.is_file():
-            return client, ("ZenlessZoneZeroBeta.exe"
-                            "（⚠ 没找到 cecilia-bootstrap.exe，原版客户端连不上私服）")
-        return None, "未找到"
+    # 旧端已彻底退役，自动启动只认 cecilia bootstrap。
+    # 找不到就停下：旧 remielle.exe、kaysan 和原版游戏都不能冒充可用启动链。
+    cand = game_root / "cecilia-bootstrap.exe"
+    if cand.is_file():
+        return cand, "cecilia-bootstrap.exe（harp loader，连 cecilia）"
 
-    loader = game_root / "remielle.exe"
-    if loader.is_file():
-        return loader, "remielle.exe（thaumiel loader）"
-    kaysan = game_root / "kaysan.exe"
-    if kaysan.is_file():
-        return kaysan, "kaysan.exe（战斗日志 loader —— 注意它不连私服）"
-    client = game_root / "ZenlessZoneZeroBeta.exe"
-    if client.is_file():
-        return client, "ZenlessZoneZeroBeta.exe（⚠ 没找到 loader，这是原版客户端）"
-    # 兜底：游戏根里只有 _Data 目录时，exe 可能在上一层（某些装法）
+    # 游戏根里只有 _Data 目录时，loader 可能在上一层（某些装法）。
     up = game_root.parent
-    for name in ("remielle.exe", "cecilia-bootstrap.exe", "ZenlessZoneZeroBeta.exe"):
-        cand = up / name
-        if cand.is_file():
-            return cand, f"{name}（在上一层的 {up}）"
-    return None, "未找到"
+    cand = up / "cecilia-bootstrap.exe"
+    if cand.is_file():
+        return cand, f"cecilia-bootstrap.exe（在上一层的 {up}）"
+    return None, ("只支持 cecilia：未找到 cecilia-bootstrap.exe。"
+                  "把它和 harp.dll 放到游戏根（和 ZenlessZoneZeroBeta.exe 同层）")
 
 
 def port_open_udp(port: int) -> bool:
@@ -919,7 +893,7 @@ def main() -> int:
     force_client = False if args.no_client else (True if args.client else None)
     if should_open_client(cfg, force_client):
         if not exe:
-            print(f"[!] 找不到客户端。把 remielle.exe 放在 {game_root} 里（和 ZenlessZoneZeroBeta.exe 同目录）。")
+            print(f"[!] 找不到 cecilia 客户端。把 cecilia-bootstrap.exe 和 harp.dll 放在 {game_root} 里（和 ZenlessZoneZeroBeta.exe 同目录）。")
             return 3
         # 本机专属启动参数（DLSS / 分辨率 / 窗口化）从 config.json 的 client_args 来
         ex_args = client_args(cfg)

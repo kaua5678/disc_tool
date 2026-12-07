@@ -2,6 +2,14 @@
 
 给后续接手的 agent / harness 看的约定。**改代码前先读这个。**
 
+## ★★ 2026-12-07：客户端启动选择必须同时认 `remielle` / `cecilia`（v2026.11.51）
+
+- 朋友配置只有 `remielle=D:\zzz\zinni` 时，路径界面能找到 `cecilia-bootstrap.exe`，
+  但 `launch.find_client()` 以前误按 legacy 回落到 kaysan / 原版游戏 exe。
+- 用户拍板：**自动启动只认 `cecilia-bootstrap.exe`**。旧 `remielle.exe`、`kaysan.exe`、原版游戏
+  一律不做兜底；找不到 bootstrap 就报错并停止。显式 `client_exe` 覆盖保留给明确的战斗日志用途。
+  `game_launch_test.py` 钉住朋友布局与「没有 bootstrap 不启动」，47/47 通过。
+
 ## ★★★ 2026-12-07：安装版本与存档格式分开判定（v2026.11.50）
 
 - `server.apply_paths()` 的 `PATH_EDITION` 只描述服务端安装版本；实际读写格式必须再看显式 `SAVE_DIR`：
