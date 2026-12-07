@@ -67,16 +67,44 @@ SAVE_DIR = Path(DEFAULT_SAVE_DIR)
 # 具体的二进制读写在 `player_storage.py`，JSON 门面在 `gear2_io.py`。
 SAVE_FORMAT = "legacy"
 
+# ★★★ 2026-12-06：新端口径改成 cecilia（上游 2026-11-29 就改名了，
+#   这里却一直叫 remielle2 = 「remielle 第 2 代」）。
+#   **老值 "remielle2" 必须继续认** —— 它被写进 localStorage 草稿
+#   （index.html serializeWork 存 format），只认新名会让老草稿被判成旧端
+#   → 音擎/盘 uid 偏移算错 → 穿戴关系全乱（2026-12-08 真踩过）。
+NEW_FORMAT = "cecilia"
+NEW_FORMAT_ALIASES = (NEW_FORMAT, "remielle2")
+NEW_FORMAT_VALUES = frozenset(NEW_FORMAT_ALIASES)
+
+
+def is_new_edition_value(v) -> bool:
+    """这个值是不是「新端」（不管它写的是 cecilia 还是老名 remielle2）。"""
+    return str(v or "").strip().lower() in NEW_FORMAT_VALUES
+
+
+def normalize_edition(v) -> str:
+    """规范化端标识："cecilia" / "legacy" / 原样返回（认不出不瞎猜）。"""
+    s = str(v or "").strip().lower()
+    if s in NEW_FORMAT_VALUES:
+        return NEW_FORMAT
+    if s == "legacy":
+        return "legacy"
+    return str(v or "")
+
 
 def save_path(player_uid: int) -> Path:
     """当前格式下该玩家的存档文件路径。"""
-    if SAVE_FORMAT == "remielle2":
+    if is_new_format():
         return SAVE_DIR / f"{int(player_uid)}.bin"
     return SAVE_DIR / f"USD_{int(player_uid)}.bin"
 
 
 def is_new_format() -> bool:
-    return SAVE_FORMAT == "remielle2"
+    """当前 SAVE_FORMAT 是不是新端（cecilia）。
+
+    ★ 老值 "remielle2" 继续认 —— 见 NEW_FORMAT_ALIASES 的注释。
+    """
+    return SAVE_FORMAT in NEW_FORMAT_VALUES
 
 
 # ======================================================================
@@ -123,7 +151,7 @@ def detect_save_format(data: bytes) -> str:
 
         ver = _struct.unpack_from("<I", raw, 0)[0]
         if ver in ps.LAYOUTS:
-            return "remielle2"
+            return "cecilia"
         if ps._looks_like_legacy_protobuf(ver):
             return "legacy"
     except Exception:  # noqa: BLE001
@@ -1353,7 +1381,7 @@ def _resolve_fmt(raw: bytes | None = None, fmt: str | None = None) -> str:
       路径探测判成 legacy，于是新端 v15 的种子档被拒（「不加载」）。
       存档格式是**文件自己的属性**，不能由「服务端在不在」决定。
     """
-    if fmt in ("remielle2", "legacy"):
+    if normalize_edition(fmt) in ("cecilia", "legacy"):
         return fmt
     if raw:
         try:
@@ -1381,7 +1409,7 @@ def unified_load_gear(player_uid: int = 666, raw: bytes | None = None,
     ★ raw 有内容时按内容认格式（见 _resolve_fmt）：服务端没装好也能读新端档。
     """
     f = _resolve_fmt(raw, fmt)
-    if f == "remielle2":
+    if is_new_edition_value(f):
         return _g2_load(player_uid, raw=raw)
     return load_gear(player_uid, raw=raw)
 
@@ -1393,7 +1421,7 @@ def unified_write_bin(player_uid: int, data: bytes, fmt: str | None = None) -> d
       但写出去的必须还是服务端认的那个文件名（写错名字 = 服务端读不到）。
     """
     f = _resolve_fmt(data, fmt)
-    if f == "remielle2":
+    if is_new_edition_value(f):
         path = SAVE_DIR / f"{int(player_uid)}.bin"
         path.parent.mkdir(parents=True, exist_ok=True)
         bak = None
@@ -1422,7 +1450,7 @@ def unified_build_bin_from_gear(payload: dict, fmt: str | None = None) -> bytes:
         except Exception:  # noqa: BLE001
             raw = None
     f = _resolve_fmt(raw, fmt)
-    if f == "remielle2":
+    if is_new_edition_value(f):
         return _g2().build_bin_from_gear(payload, players_dir=SAVE_DIR,
                                          player_uid=payload.get("playerUid"))
     return build_bin_from_gear(payload)
@@ -1431,7 +1459,7 @@ def unified_build_bin_from_gear(payload: dict, fmt: str | None = None) -> bytes:
 def unified_verify_bin(data: bytes, fmt: str | None = None) -> dict:
     """自检。**按这份字节的格式**走对应的那套校验。"""
     f = _resolve_fmt(data, fmt)
-    if f == "remielle2":
+    if is_new_edition_value(f):
         import player_storage as ps
         return ps.verify(data, known_item_ids=_valid_item_ids(),
                          known_weapon_ids=_valid_weapon_ids())

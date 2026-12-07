@@ -2,6 +2,46 @@
 
 给后续接手的 agent / harness 看的约定。**改代码前先读这个。**
 
+## ★★★ 2026-12-07：安装版本与存档格式分开判定（v2026.11.50）
+
+- `server.apply_paths()` 的 `PATH_EDITION` 只描述服务端安装版本；实际读写格式必须再看显式 `SAVE_DIR`：
+  `edition_of_save_dir(SAVE_DIR)` 有结果时覆盖 `SAVE_FORMAT`。装着 cecilia 时打开旧档沙箱/备份，
+  仍应按 `USD_<uid>.bin` 读取；以前被覆盖成 cecilia，首个 `/api/gear` 会错找 `<uid>.bin` 并 404。
+- 备份目录只读 guard 必须先于 bin 重建：无效工作集不能盖住「备份目录禁止写入」的确定 400。
+- `online_kick_test` 用临时 legacy 根隔离本机 cecilia 环境；`app_profile_test` 只复制 Preferences/Sessions，
+  不复制运行中 Edge 锁住的缓存。这两项是测试环境修复，不改变产品行为。
+- 全量验收：24 个 Python 入口 + `smoke_test.mjs` 全绿（前端 481/481）；详见当日 devlog。
+
+## ★★★ 2026-12-06：**旧端（remielle）彻底退役** —— 别再拿它当活选项
+
+用户原话：「旧端并不是和新端平行的，而完全是被迭代的旧版，我无法下载旧版游戏，所以旧端没用。
+你提醒我也是语气向着旧端，完全多此一举」。
+
+- **remielle → cecilia 是改名 + 迭代，不是两代并存**。旧端已被完全取代。
+- 本机已删（旧端目录**改名**成 `_deleted-20261206`，可秒回滚）：
+  `F:\3.2\remielle`（696 MB 源码树）· `remielle-3.4.x-street-avatar.zip` ×3 ·
+  `remielle.exe.legacy-350` · `thaumiel.dll.legacy-350`。
+  旧存档（`USD_666.bin` 等 6 个）已备份到 `disc_tool/legacy_saves_backup/`（97 KB）。
+- ★ **rmctl 整套在工具里已删干净**：
+  ① 危局弹窗不再有「没找到 rmctl.exe」提示、「编译 remielle」按钮、「一键修复（补 build.zig）」按钮；
+  ② 徽章不再因为 rmctl 缺失报 warn（只看存档目录在不在）；
+  ③ 路径弹窗不再列 rmctl 那一行；
+  ④ 「④ 服务端补丁」和「⑤ 清理」两块（都是旧端专属：新端没有 gamesv/quest.zig，
+     补丁无从下手，也不会产生 endbattle pb）连 UI 带 JS 一起删了。
+- ★ 后端 `server.py` 的旧端分支（rmctl mod-hadal-entrance / 写 CALENDAR.bin）**暂时留着**
+  （`remielle_patch.py` 里还住着新端要用的 `restart_server_new_edition()` 和 git 更新，
+  拆不干净就先不动，但**新端路径绝不碰 rmctl**）。
+- ★ `hadal.save_calendar()` 在新端直接 raise（没 CALENDAR.bin 这套）——
+  `hadal_calendar_test.py` 里旧端专属那组已改成 **SKIP**（不是失败）。
+- ★★ **顺带修好一个真 bug**：`free_training` 在旧端是**下标 0**、在新端是 **entrance_id 901**。
+  旧端在时 `entrance_names()` 优先读旧端 Calendar.zig → 给的是 0，
+  而 zone 表里木桩挂在 **901** 下 → **木桩那一行的 options 一直是空的**（「此入口无可选项」）。
+  删掉旧端后自动回落到 cecilia 的 `Configuration.zig`（901）→ 两边一致，木桩能改了。
+- 回归：`hadal_new_edition_test.py`(47) · `hadal_calendar_test.py`(45) · `smoke_test.mjs`(481) ·
+  `player_storage`(104) · `locate_new`(63) · `update_chain`(45) · `server_new`(39)。
+
+---
+
 ## ★★★ 2026-12-06：新端（已改名 cecilia）跟到 3.5.1 —— 存档 **v10 → v15**（改这里之前先读这条）
 
 - 上游 **改名**：`CovenantOfDayat/remielle` → `CovenantOfDayat/cecilia`（2026-11-29）。
@@ -55,6 +95,14 @@
     **其余字节一个不动**（.zon 里还有 .version.hotfix = 客户端热更清单，冲掉会重下几个 GB）；
     原子写 + 先备份 `.bak`；`defaults/cecilia.zon` **不写**（写了等于骗人说"生效了"）。
     写完**必须重启服务端**才生效（配置是启动时读的，没有热重载）。
+  ★★★ 2026-12-06 **端到端已实机验证**（用户原话：「改了，有效」）——
+    这是本项目第一次拿到「工具改→写盘→重启→**游戏里真的换期**」的完整链路证据：
+    · 普通危局第 1 期改 `690511`（短号 **51**）→ 游戏里 51 期；
+    · 绝境第 1 期改 `6905621`（短号 **56**）→ 游戏里 56 期。
+    · 真机 `.bak` → 现状 **逐行 diff：改动 1 行 / 总 51 行，行数不变，
+      `.version.hotfix` 12 行逐字一致**（不会触发客户端重下几 GB）。
+      ⇒ 「就地定点替换」的设计是对的：不是重生成整份配置，是在原文件上换一个数字。
+    ★ `.bak` 是**每次写盘前**覆盖生成的，只保留**上一次**状态（滚动备份，符合设计）。
   ★ `/api/hadal/info` 新增 `zonSupported/canSet`；前端按 `zonSupported` 分流提示文案，
     「改期数」按钮**不再**因为「没有 rmctl」被禁用（新端改的是文件，服务端没跑也能改）。
   ★ 回归：`hadal_new_edition_test.py`（18 条，含**真 cecilia.exe 读得进去**那条验证）。
@@ -69,12 +117,18 @@
       cwd 不对 → 读到别的目录的配置 → 改了不生效而且**不报错**。
     ★ 日志写到工具自己的 `logs/` 目录，不往 cecilia 源码树里丢文件。
 
-  ★★★ 短号口径：**普通危局和绝境不一样**（2026-12-06 用户报「普通危局为何也不能有这个功能」）
-  · 绝境：7 位 id 取第 4、5 位（`6905421` → `54`）
-  · 普通危局：候选**混着** 5 位老格式（`69001`~`69041`）和 7 位新格式（`6905411`），
-    一律取第 4、5 位会让 `69001`~`69009` 全撞成 `00`（**短号不唯一**）。
-    所以按长度分三种：5 位 → 去掉 `690`（`69001`→`01`）、6 位 → 第 4、5 位（`690041`→`04`）、
-    7 位 → 第 4、5 位（`6905411`→`54`）。实现：`hadal.zone_short_for_entry()`。
+  ★★★ 短号口径：**一条规则 —— 第 4、5 位**（2026-12-06 用户拍板
+  「这个搜索只从 4 号位开始搜索不就行了」）
+  · `短号 = zone_id[3:5]`，**不分长度**：`69001`→`01`、`690041`→`04`、`6905411`→`54`、
+    `6905421`→`54`、`690031`→`03`。实现只有一份：`hadal.zone_short()`，
+    `zone_short_for_entry()` 只是**别名**（委托，不是第二份实现）。
+  · ★★ **撤回我 2026-12-06 早先那条错结论**：「普通危局一律取第 4、5 位会让
+    `69001`~`69009` 全撞成 `00`」。**那是错的** —— 它们的第 4、5 位是 `01`~`09`，根本不撞
+    （错因：把「去掉 690 取后两位」和「取第 4、5 位」数错了位）。
+    实测全部 **200 个 zone**：旧的按长度三分支 vs 新的单规则，**0 处差别**。
+  · 唯一的真冲突是 **5 位 vs 6 位**（`69003`/`690031` 都是 `03`、`69027`/`690270` 都是 `27`）
+    —— 但那是 6 位格式 `690+短号2+种类位1` **本来就设计成同短号**（同 `690521`/`690522`），
+    不是取位取错。用 `ambiguous` 表达「多候选」，**不算错误、不禁用按钮**。
   · ★ 短号**只在本入口内唯一**，解析必须限定在本入口候选里找。
   · 后端在 `options[].short` 里给好，前端**别自己切字符串**（`server._with_shorts`）。
 
@@ -115,11 +169,29 @@
       （**ent 16 有 12 个：42~53 期**；17/18/19 各 1 个：54/55/56「困难」期）
   · ★ **客户端读的是 trial_1/2/3（试炼1/2/3）和 adversity_1（绝境1）** ——
     实测：把 adversity_1 配成 690512 → 游戏里立刻显示「异构·库萨里库」（= 51 期）。
-    而 adversity_2/3/4（54/55/56 困难期）配什么都不显示。
-  · ★★ **客户端要求 zone 的 entrance 归属匹配**：探针里给 adversity_2 配了归属在
-    ent16 的 690432 → 客户端**直接丢掉**它（不是显示错，是不显示）。
-  · ★ **所以绝境候选只给 ent16 的 12 期（42~53）** —— 54/55/56 困难期**不列出来**
-    （列出来 = 骗用户说能改，实际改了没用）。用户输 54~56 时后端明确说明原因。
+  · ★★★★ 2026-12-06 **绝境最终定论**（用户实测「只渲染1个啊」+ 客户端实测，
+    **取代上面那条「归属匹配」**，别再推翻）：
+    **① 客户端绝境只渲染 1 个位置**，读的就是 `entrance_id=16`（adversity_1）那一格。
+       ent17/18/19 那三项**客户端压根不发请求** —— 配什么都看不见。
+       上游默认配了 4 个绝境入口也只显示 1 个，就是这个原因。
+    **② 那一格不校验 zone 自己的 entrance 归属**（决定性证据 = 用户那次实测：
+       给 7 个入口配**名字互不相同**的 zone，绝境那格显示的是「异构·库萨里库」
+       = 配给 **ent16** 的 690512 —— 客户端只按「这一格的 entrance_id」取 zone_id）。
+    **③ ⇒ 54/55/56「困难」期（6905421/6905521/6905621，归属 ent17/18/19）
+       直接写进 ent16 就能显示。写 ent17/18/19 纯属白费。**
+    ⇒ 实现：`hadal.adversity_options()` 把**全部 15 个候选（42~56）的 index
+       一律设成 16**（`primary`），`indexes` 也只返回 `[16]`；
+       `server._entry_indexes()` 对绝境只返回 `[16]`；
+       写盘只动 `boss_challenge_adversity_1` 那一行。
+       **跨入口配置不再给 warning**（旧文案说「客户端不认这个 zone」是错的）。
+    ★ **撤回 2026-12-06 早先那条错结论**：「客户端要求 zone 的 entrance 归属匹配，
+       归属对不上就丢掉」。**那是错的** —— 客户端只有一格，ent17/18/19 **根本没人去取**，
+       「看不见」和「归属校验」在现象上完全一样，当时的探针区分不了。
+       服务端侧也没有这个校验：`src/commands/quest.zig:127` 的 BeginHadalBattleCsReq
+       只用 zone_id 查表；`src/templates.zig:399` 的 isFreeTraining 只看 entrance_id==901。
+    ★ 回归：`hadal_calendar_test.py`(70，钉「候选 15 个 / index 全是 16 / 短号 54 和 56
+       都认得出」) + `hadal_new_edition_test.py`(33，钉「写 56 只动 ent16 一行」)
+       + `smoke_test.mjs`(509)。
   · ★ **每个入口各写各的，绝不能「写全部」** —— 写成同一个 zone 客户端会**合并成一处**
     （用户实测：「游戏里本来显示3个普通…改了这次后变成1个普通了」）。
   · ★ 用户造「新的 trial 入口让绝境显示 3 处」的创意：**服务端可行、客户端不可行** ——
@@ -132,7 +204,23 @@
   → 游戏里普通危局也只显示一处、客户端认哪个 entrance 读不出来 →
   **改普通危局时 trial_1/2/3 全写成同一个 zone**（`hadal.trial_indexes()` +
   `server._entry_indexes()`）。
-  ★ 绝境同理（`adversity_indexes()`，4 个入口全写）。
+  ★ 绝境**不同**：客户端只读 ent16 那一格，绝境**只写 ent16**（不写全部 4 个）——
+    见上面「绝境最终定论」。
+
+  ★★★ 2026-12-06 **重复行必须去重**（真 bug，用户报「改了没用」的第三种成因）
+  · 症状：配置里同一个 entrance 写了多行（同事做实验时给 `adversity_1` 写了 4 行）后，
+    在工具里改期数 → 写进去了 → 但**界面读回来还是旧值** → 用户看到「改了没用」。
+  · 根因：**读写口径相反**。写侧 `pat.search` 改的是**第一行**，
+    读侧 `out[idx] = ...` 是 **last-wins**（取最后一行）→ 写完一读就自我推翻。
+  · 另一层害处：`HadalEntranceList` 是**定长** `Configuration.Hadal.EntranceId.count = 14`
+    的 `multi_array.Bounded`（`src/protobuf/pack.zig:264`），
+    `src/commands/hadal_zone.zig:13` 用 `addOneAssumeCapacity()` 逐条塞 →
+    **超过 14 条 = 越界内存损坏**，服务端一开危局就炸（同事第一版写了 16 行）。
+    所以重复行不只是白占额度，还是**崩溃隐患**。
+  · 现在：`hadal.new_edition_zones()` **first-wins**（和写侧同口径）；
+    `hadal._dedupe_zone_lines()` 在写盘前把重复 entrance 收敛成**一行**（保留第一行 = 刚改的那行），
+    返回里的 `deduped` 字段报去重计数；**只有重复行、值没变时也要落盘**（否则脏配置永远清不掉）。
+  · 回归：`hadal_new_edition_test.py`（47 条，第 14 组 7 条钉去重、7.5 组 10 条钉短号单规则）。
 
   ★★★ 短号输入框：**回车即生效 + 自动选中下拉**（2026-12-06 用户报
   「我输入56，回车后并没有自动填充和自动选择」）
@@ -279,6 +367,45 @@
   `smoke_test.mjs`(447) · `hadal_calendar`(59) · `game_launch`(22) + 旧端全套（locate 28、
   paths 41、bin_roundtrip 16、…）。
 
+## ★★★ 2026-12-07：朋友那台「原生解压就用不了」—— cecilia 起不来的四种成因 + 只读诊断脚本
+
+用户原话：「他没改动，原生解压进去打开脚本就用不了」「他目前使用了别人的服务器和启动器，
+我们要写诊断脚本就不能占他的端口，也不能抢已有服务端的网络循环」「他估计没有外面这层解压的包了，
+他直接把里面的两个文件夹和脚本放进游戏根目录了」。
+
+截图症状：启动器打印 `cecilia started, pid 26104`，然后 `12401/tcp listen: NO` /
+`20501/tcp listen: NO` 刷满屏，服务端始终不监听。
+
+- ★★ **`cecilia started, pid XXX` 证明不了 cecilia 起来了**：`Invoke-Detached` 走的
+  WMI `Win32_Process::Create` 返回的是**外层 `cmd.exe` 的 pid**（本机实测）。判「起没起来」
+  只能看端口 + `.err` 日志。
+- ★★★ **「pid 打出来了但端口永不监听」只有四种成因**（都在本机复现过）：
+  1. `cecilia.zon` 解析失败 → `error: cecilia.zon:1:4: … invalid token`；
+  2. 存档根打不开（`cecilia-storage` 是个同名**文件** / 不可写）→ `failed to open storage root … NotDir`；
+  3. 端口被别的进程**独占** → `NTSTATUS=0xc0000022 (ACCESS_DENIED)` + `failed to initialize http server`；
+  4. **隐藏子进程看不见那个目录**（映射盘 / 别人的用户会话 / 权限）→ 连 `cd /d` 都失败，cecilia 从没被调用，
+     所以 `.err` 是**空的**。
+  ★ 前三种 cecilia.exe **都不退出**，而是卡在 `Press any key to exit...`；启动器是隐藏窗口，
+  那个「按任意键」永远没人按 → 进程一直挂着。
+- ★★ **zon 编码的实测口径（别再传错）**：单个 UTF-8 BOM **能正常跑**（cecilia 会跳过）；
+  **两个 BOM** → `invalid token`；**UTF-16** → `invalid token`；GBK/ANSI（中文注释乱码）**能跑**。
+  踩双 BOM 的典型姿势：`Set-Content -Encoding UTF8` 写一个**已经带 BOM** 的文件。
+- ★★ **这个 exe 的 CLI 只认 `--flag=value`**；`--storage-path X`（空格分隔）会**静默**打印 help 并 exit 0，
+  很容易被当成「跑起来了」。诊断/自检要挪端口就用
+  `--http-listen-address=127.0.0.1:PORT` `--gate-listen-address=127.0.0.1:PORT2` `--storage-path=DIR`。
+- ★★ **只读诊断脚本：`diag_cecilia.ps1` + `diag_cecilia.bat`（仓库根）**。三条硬规矩钉在文件头：
+  ① 绝不 bind / connect 12401、20501（只用 `Get-NetTCPConnection -State Listen` 读，老系统退 `netstat -ano`）；
+  ② 绝不动正在跑的 cecilia 进程；③ 要「真跑一次」只跑 `%TEMP%\disc_diag_*` 里的**副本**
+  （改名 `cc_selftest.exe`、从 32401 起挑空闲端口、`--storage-path=storage` 指临时目录、跑完杀掉）。
+  **谁要是把它改成「在原目录直接 `& cecilia.exe serve`」就违反用户红线**（会占朋友端口、
+  会抢别人服务端的网络循环）—— 原来根目录那个 `诊断服务端.ps1` 就是这么写的，已删除。
+- 报告分节：1 文件/哈希 · 2 盘符（映射盘警告）· 3 端口归属（判「是不是你这个 exe」）· 4 进程（只读）·
+  5 `.err` 日志尾 30 行（**真因常只在这里**）· 5.5 谁在当启动器（只列文件不执行）· 6 zon 编码 ·
+  7 storage 是目录还是文件 · 8 客户端补丁是否还在 `storyteller\` 里 · 8.5 隐藏子进程能否看见目录 ·
+  9 隔离自检（9.1 `version` / 9.2 直起 / **9.3 1:1 复刻启动器的 WMI+cmd+重定向链**）· 10 结论。
+- ★ 写 `.ps1` 时**必须存成 UTF-8 with BOM + CRLF**，否则 PowerShell 5.1 把中文读成 ANSI 直接语法报错。
+  `tools.edit` 会掉 BOM，改完记得补（本仓库踩过）。
+- 细节与实测矩阵见 `docs/devlog/2026-12-07.md`。
 ## ★★★ 2026-12-08：朋友那台机器的四个现象（启动卡死 / uid 非法 / exe 认错 / 旧端档）—— 全部已修
 
 来源：`docs/HANDOFF-2026-12-08.md`（那一轮**只诊断、没改代码**）。这一轮把四条都修了。

@@ -122,7 +122,7 @@ def main() -> int:
            st == 200 and up.get("ok") is True,
            f"status={st} error={str(up.get('error'))[:90]}")
         ok("★★ 认成新端格式（不是按服务端在不在判的）",
-           up.get("format") == "remielle2", str(up.get("format")))
+           up.get("format") == "cecilia", str(up.get("format")))
         gear = up.get("gear") or {}
         ok("★★ 角色/音擎/盘都读出来了（不是空壳）",
            len(gear.get("agents") or []) > 0 and len(gear.get("weapons") or []) > 0,
@@ -218,7 +218,7 @@ def main() -> int:
                 "base64": base64.b64encode(legacy.read_bytes()).decode("ascii"),
                 "fileName": "USD_1.bin"})
             ok("旧端档不会被误认成新端",
-               lu.get("format") in ("legacy", "remielle2"),
+               lu.get("format") in ("legacy", "cecilia"),
                f"format={lu.get('format')} migrated={lu.get('migrated')}")
         else:
             ok("旧端档不会被误认成新端（跳过：本地没有 default_save_legacy.bin）", True)

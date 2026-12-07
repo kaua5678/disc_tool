@@ -63,7 +63,7 @@ CFG_PATH = ROOT / "config.json"
 BACKUP_DIR = ROOT / ".old_version"
 
 # 更新的文件白名单：只允许覆盖这些后缀，杜绝"更新包把 runtime 或存档搞坏"
-# .bin 只放行 default_save.bin（种子档）；用户存档 USD_*.bin 不在更新包里也不该被覆盖
+# .bin 只放行 default_save.bin（种子档，2026-12-07 起是**新端 v15**）；用户存档 USD_*.bin 不在更新包里也不该被覆盖
 # ★ `.js` / `.mjs` 是 2026-11-02 补进来的（真踩到）：`analytics/` 下的战绩卡脚本
 #   全是 .js，以前**全部被静默跳过** —— 更新包里有新版本，装完却还是旧脚本，
 #   日志里只有一行「跳过非白名单文件 analytics/xxx.js」。用户永远拿不到战绩卡修复。

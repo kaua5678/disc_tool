@@ -42,6 +42,7 @@ RUNTIME_FILES = [
     "gear_io.py",
     # ★ 2026-11-19 补：11-14 两代 remielle 的运行时模块（以前漏了 → 装完就 ModuleNotFoundError）
     "player_storage.py",
+    "migrate_legacy.py",
     "gear2_io.py",
     "template_tb.py",
     "battle_pack.py",
@@ -67,6 +68,8 @@ RUNTIME_FILES = [
     "fetch_weapon_names.py",
     "pb.py",
     "data.json",
+    # ★ 2026-12-07：`default_save.bin` 已换成**新端 v15**；旧端样本另放 `default_save_legacy.bin`
+    #   （只给旧端测试/沙箱用，别当种子档发出去 —— 用户要求「默认直接就是新端」）。
     "default_save.bin",
     "test_create.json",
     "start.bat",

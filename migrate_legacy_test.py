@@ -74,7 +74,16 @@ def build_legacy_fixture() -> bytes:
         (1061, 60, 6, 6, True, 0, 0, W + 0, [E + 0, E + 1, E + 2, E + 3, E + 4, E + 5]),
         (1171, 55, 5, 3, False, 3111711, 0, W + 1, [E + 6, 0, 0, 0, 0, 0]),
         (1371, 1, 1, 0, False, 0, 1, 0, [0] * 6),
+        # ★ 2026-12-07：两个**潜能激发**的坏情况样本（做新端种子时 cecilia 当场抓出来的）
+        #   1651：旧端记着 6 层，但新端 AvatarSpecialAwakenTemplateTb 里**没有这个角色**
+        #         → 原样搬 = `avatar_awake_level_invalid`，整档读不进去
+        #   1341：旧端 awake_enabled=true 但层数 0
+        #         → `avatar_awake_enable_invalid`（pack-player 实测报的就是这句）
+        (1651, 60, 6, 0, False, 0, 0, 0, [0] * 6),
+        (1341, 60, 6, 0, False, 0, 0, 0, [0] * 6),
     ]
+    # ★ 潜能激发：1651 记 6 层（新端无模板）；1341 只把开关打开、层数 0
+    awake_by_id = {1651: 6, 1341: 0}
     abody = b""
     for (aid, lvl, rank, ms, fav, skin, form, wu, eqs) in avatars:
         abody += gen_usd.f_msg(1, gen_usd.encode_avatar_item(
@@ -82,6 +91,7 @@ def build_legacy_fixture() -> bytes:
             skill_levels=[12, 12, 12, 12, 12, 7, 12],
             weapon_uid=wu, equipment_uids=eqs,
             skin_id=skin, form_id=form, favorite=fav,
+            awaken_level=awake_by_id.get(aid, 0),
         ))
 
     # ★ 外层 wrapper：PlayerSave 的每个 repeated 段里还套一层 field 1
@@ -100,7 +110,7 @@ def main() -> int:
     st = ps.parse_storage(raw)
 
     # ---- 1) 数量 ----
-    ok("角色数量对", len(st["avatars"]) == 3, str(len(st["avatars"])))
+    ok("角色数量对", len(st["avatars"]) == 5, str(len(st["avatars"])))
     ok("音擎数量对", len(st["weapons"]) == 4, str(len(st["weapons"])))
     ok("驱动盘数量对", len(st["equipment"]) == 7, str(len(st["equipment"])))
 
@@ -147,9 +157,25 @@ def main() -> int:
        rep["unmapped_weapon_refs"] == 0 and rep["unmapped_equip_refs"] == 0,
        f"{rep['unmapped_weapon_refs']}/{rep['unmapped_equip_refs']}")
 
+    # ---- 5b) ★★ 潜能激发：不能写出「服务端读档就失败」的状态 ----
+    #   cecilia 的 Player/Zon.zig 两条硬校验（2026-12-07 做新端种子档时被 print-player 抓到）：
+    #     ① enabled 但 level == 0        → avatar_awake_enable_invalid
+    #     ② level != 0 但模板里没这个角色 → avatar_awake_level_invalid
+    #   以前这里 awake 写死 0、awake_enabled 原样搬 → 老档里「开关开、层数 0」的角色
+    #   会让整个档读不进去（实测报 avatar "Koleda" awake cannot be enabled）。
+    ok("★ 开关打开但层数 0 → 一并关掉（否则 pack-player 报 awake cannot be enabled）",
+       byid[1341]["bits"]["awake"] == 0 and byid[1341]["bits"]["awake_enabled"] is False,
+       str((byid[1341]["bits"]["awake"], byid[1341]["bits"]["awake_enabled"])))
+    ok("★ 有层数但新端没模板 → 层数丢掉（否则 avatar_awake_level_invalid）",
+       byid[1651]["bits"]["awake"] == 0 and byid[1651]["bits"]["awake_enabled"] is False,
+       str((byid[1651]["bits"]["awake"], byid[1651]["bits"]["awake_enabled"])))
+    ok("丢掉的两类都在 report 里如实报出来",
+       rep["dropped"].get("awake_no_template", 0) == 1
+       and rep["dropped"].get("awake_switch", 0) >= 1, str(rep["dropped"]))
+
     # ---- 6) 丢掉的字段要如实报出来 ----
     ok("★ 技能等级被如实标为「丢了」（新端没有这个字段）",
-       rep["dropped"]["skills"] == 3, str(rep["dropped"]["skills"]))
+       rep["dropped"]["skills"] == 5, str(rep["dropped"]["skills"]))
     ok("命座统计正确（2 个角色有命座）", rep["mindscape_migrated"] == 2,
        str(rep["mindscape_migrated"]))
 
@@ -157,7 +183,7 @@ def main() -> int:
     import gear2_io
     g = gear2_io.load_gear(Path("."), 666, raw=raw)
     ag = {a["id"]: a for a in g["agents"]}
-    ok("★ 新端 load_gear 读得出来（工具界面能显示）", len(g["agents"]) == 3, str(len(g["agents"])))
+    ok("★ 新端 load_gear 读得出来（工具界面能显示）", len(g["agents"]) == 5, str(len(g["agents"])))
     ok("★ 读出来命座还是 6（talents 字段）", ag[1061]["talents"] == 6, str(ag[1061]["talents"]))
     ok("读出来装扮还在", ag[1171]["skin"] == 3111711, str(ag[1171]["skin"]))
     ok("读出来 6 个盘位都在", sum(1 for d in ag[1061]["discs"] if d) == 6,

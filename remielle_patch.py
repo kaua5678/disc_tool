@@ -946,62 +946,105 @@ if __name__ == "__main__":
 
 # ------------------------------------------------------------------ 重启服务端
 
-def server_running() -> bool:
-    """gamesv 的 ctl 端口 15810/udp 有没有 bind（和 hadal / launch 同口径）。"""
-    import socket
+def server_running(root: Path | None = None) -> bool:
+    """服务端在不在跑。**委托给 launch.server_running（全工具唯一实现）**。
+
+    ★★ 2026-12-07：这里原来写死「看 UDP 15810」。新端（cecilia）没有 ctl，
+      15810 永远不通 → 永远判「没在跑」→ /api/health 的 serverRunning、
+      /api/remielle/server/status、重启服务端全都跟着错（还害得 launch.py 每次重编）。
+      判端 + 端口口径只留一份：launch.server_running()。
+    """
     try:
-        import subprocess
-        out = subprocess.run(
-            ["powershell", "-NoProfile", "-Command",
-             "if (Get-NetUDPEndpoint -LocalPort 15810 -ErrorAction SilentlyContinue) "
-             "{ 'yes' } else { 'no' }"],
-            capture_output=True, text=True, timeout=15,
-            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-        ).stdout.strip().lower()
-        return "yes" in out
+        from launch import server_running as _sr
+        return bool(_sr(root))
     except Exception:  # noqa: BLE001
         return False
 
 
-def stop_server(root: Path) -> dict:
-    """停掉 gamesv（按进程名 kill 所有 remielle-gamesv.exe）。
+def _server_process_names(root: Path | None = None) -> list[str]:
+    """这台机器上「服务端进程」叫什么名字（按端）。
 
-    ★ 为什么用进程名而不是端口：`zig build serve-all` 起的 exe 路径在
-      `.zig-cache\\o\\<hash>\\` 里，每次编译 hash 都可能变，按路径记不准。
-      而 remielle-gamesv.exe 这个进程名是"一个窗口一个"的，杀掉就是停了服务端。
-    ★ 这是**强制杀**（不走优雅关闭），所以和 `zzz_server.ps1 stop` 一样：
-      危局期数之类只存在内存里的东西会丢。工具已经写了 CALENDAR.bin，重启能恢复。
+    ★★ 2026-12-07：以前这里写死 remielle-gamesv（旧端 zig build serve-all 的产物）。
+      新端（cecilia）是**单个 cecilia.exe serve**，进程名就叫 cecilia ——
+      按旧名字去杀永远「本来就没在跑」，重启服务端等于没重启。
+    """
+    try:
+        from launch import detect_edition
+        ed = detect_edition(root)
+    except Exception:  # noqa: BLE001
+        ed = "legacy"
+    if ed == "remielle2":
+        return ["cecilia", "remielle"]
+    return ["remielle-gamesv"]
+
+
+def _running_server_pids(names: list[str]) -> list[str]:
+    """这些名字里还有哪些进程活着（判「服务端停了没」用这个，别用端口）。
+
+    ★ 端口判据在「刚 kill 完」那一刻不可靠：进程没了但端口还挂在 TIME_WAIT，
+    netstat 里照样看得到 → 会误判成「没停下来」。进程名才是准的。
     """
     try:
         p = subprocess.run(
             ["powershell", "-NoProfile", "-Command",
-             "Get-Process -Name remielle-gamesv -ErrorAction SilentlyContinue | "
+             "Get-Process -Name " + ",".join(names) + " -ErrorAction SilentlyContinue | "
+             "ForEach-Object { $_.Id }"],
+            capture_output=True, text=True, timeout=20,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+        return [x.strip() for x in (p.stdout or "").splitlines() if x.strip().isdigit()]
+    except Exception:  # noqa: BLE001
+        return []
+
+def stop_server(root: Path | None = None) -> dict:
+    """停掉服务端进程（按进程名 kill）。
+
+    ★ 为什么用进程名而不是端口：旧端 zig build serve-all 起的 exe 路径在
+      .zig-cache 里，每次编译 hash 都可能变，按路径记不准；
+      新端虽然路径固定（zig-out/bin/cecilia.exe），但用户也可能从别处起。
+    ★ 这是**强制杀**（不走优雅关闭），危局期数之类只存在内存里的东西会丢。
+    """
+    names = _server_process_names(root)
+    try:
+        p = subprocess.run(
+            ["powershell", "-NoProfile", "-Command",
+             "Get-Process -Name " + ",".join(names) + " -ErrorAction SilentlyContinue | "
              "ForEach-Object { $_.Id }"],
             capture_output=True, text=True, timeout=20,
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )
         pids = [x.strip() for x in (p.stdout or "").splitlines() if x.strip().isdigit()]
         if not pids:
-            return {"ok": True, "killed": [], "detail": "服务端本来就没在跑"}
+            return {"ok": not server_running(root), "killed": [],
+                    "detail": "服务端本来就没在跑"}
         subprocess.run(
             ["powershell", "-NoProfile", "-Command",
-             "Get-Process -Name remielle-gamesv -ErrorAction SilentlyContinue | "
+             "Get-Process -Name " + ",".join(names) + " -ErrorAction SilentlyContinue | "
              "Stop-Process -Force"],
             capture_output=True, text=True, timeout=30,
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )
-        time.sleep(2)
-        return {"ok": not server_running(), "killed": pids,
-                "detail": f"已停止 {len(pids)} 个 gamesv 进程"}
+        # ★★ 2026-12-06：判「停了没」要**看进程**，不能看端口。
+        #   进程刚 kill 掉，端口还挂在 TIME_WAIT（netstat 里还看得到），
+        #   以前用 server_running()（查端口）判 → 误报「没停下来」
+        #   → restart_server 直接放弃 → **改了期数却没重启**（用户报的现象）。
+        #   正确判据：进程名还在不在。
+        left = _running_server_pids(names)
+        if left:
+            time.sleep(1.5)
+            left = _running_server_pids(names)
+        return {"ok": not left, "killed": pids,
+                "detail": f"已停止 {len(pids)} 个服务端进程（{','.join(names)}）"
+                        + (f"（还有 {len(left)} 个没停掉）" if left else "")}
     except Exception as e:  # noqa: BLE001
         return {"ok": False, "killed": [], "detail": f"停止失败：{e}"}
 
 
 def start_server(root: Path, wait_s: float = 90.0) -> dict:
-    """`zig build serve-all` 起服务端（run step，不产出 exe，只能这么起）。"""
+    """起服务端（旧端 zig build serve-all / 新端 cecilia.exe serve），**带可见窗口**。"""
     zig = find_zig(root)
     if not zig:
-        return {"ok": False, "detail": "没找到 zig，起不了 serve-all"}
+        return {"ok": False, "detail": "没找到 zig，起不了服务端"}
     try:
         # python.exe + CREATE_NEW_CONSOLE：给用户一个**看得见**的服务端窗口
         #   （战斗伤害占比是打在 stderr 的，藏起来就没法看了）
@@ -1013,7 +1056,7 @@ def start_server(root: Path, wait_s: float = 90.0) -> dict:
             log = root / f"server_{time.strftime('%Y%m%d_%H%M%S')}.err"
             cmd = [exe, str(console), "--zig", zig, "--remielle", str(root), "--log", str(log)]
         else:
-            # 兜底：直接 zig build serve-all（窗口就是我们自己这个，会跟着工具关掉）
+            # 兜底：旧端 zig build serve-all（窗口就是我们自己这个，会跟着工具关掉）
             cmd = [zig, "build", "serve-all"]
         subprocess.Popen(
             cmd, cwd=str(root),
@@ -1026,10 +1069,96 @@ def start_server(root: Path, wait_s: float = 90.0) -> dict:
     deadline = time.time() + wait_s
     while time.time() < deadline:
         time.sleep(2)
-        if server_running():
-            return {"ok": True, "detail": "服务端已就绪（15810/udp 已 bind）"}
+        # ★ 2026-12-07：必须带 root（按端挑端口），否则新端永远等不到 15810/udp
+        if server_running(root):
+            return {"ok": True, "detail": "服务端已就绪"}
     return {"ok": False, "detail": f"{wait_s:.0f} 秒内没等到服务端就绪"}
 
+
+def restart_server_new_edition(root: Path, wait_s: float = 90.0) -> dict:
+    """**新端（cecilia）**重启服务端：停 → 起 → 等就绪。
+
+    ★ 为什么单独写一个：
+    ① **zig 版本**：新端要 0.17.1（`build.zig.zon` 的 minimum_zig_version），
+      而本机 PATH 上是 0.16.0 —— `find_zig()` 是 PATH 优先，会挑到 0.16.0 编不过。
+      所以这里改用 `launch.find_zig()`（按 `build.zig.zon` 的版本挑）。
+   ② **启动命令**：新端是单个 exe（`cecilia.exe serve`），没有 `zig build serve-all` 那个 run step。
+   ③ **不需要编译**：服务端**就是那个 exe 本身**，改配置（.zon）不需要重新编译 ——
+     只需重启进程让它重读配置。exe 不存在时才编。
+
+    ★★ 语义（2026-12-06 用户明确）：**踢在线角色是必然结果，不是可选项**。
+      上游 cecilia 没有 reload 命令（`src/commands/` 下 10 个命令文件里没有），
+      配置是启动时读一次就常驻内存 → 改期数**必须**重启进程。
+      所以这个函数直接重启，不做「要不要踢人」的权衡（那是没有意义的权衡）。
+
+    返回 {ok, stop, start, detail, edition}
+    """
+    try:
+        from launch import detect_edition, find_zig
+    except Exception:  # noqa: BLE001
+        detect_edition = None
+        find_zig = None
+
+    edition = detect_edition(root) if detect_edition else "remielle2"
+    if edition != "remielle2":
+        # 旧端走原路径（zig build serve-all）
+        return dict(restart_server(root, wait_s), edition=edition)
+
+    # ---- 停 ----
+    st = stop_server(root)
+    if not st.get("ok"):
+        return {"ok": False, "stop": st, "start": None, "edition": edition,
+                "detail": "停不掉旧服务端，已放弃（别让两个 cecilia 抢端口）"}
+
+    # ---- 起 ----
+    exe = root / "zig-out" / "bin" / "cecilia.exe"
+    if not exe.is_file():
+        alt = root / "zig-out" / "bin" / "remielle.exe"
+        if alt.is_file():
+            exe = alt
+    if not exe.is_file():
+        return {"ok": False, "stop": st, "start": None, "edition": edition,
+                "detail": f"找不到服务端 exe（{root / 'zig-out' / 'bin'}），先编译一次"}
+
+    # ★ 日志写到**工具自己的** logs 目录，不往 cecilia 源码树里丢文件
+    #   （旧端 start_server 是丢在 root 下 —— 那是源码树，会被 git status 看见）。
+    try:
+        log_dir = Path(__file__).resolve().parent / "logs"
+        log_dir.mkdir(parents=True, exist_ok=True)
+    except Exception:  # noqa: BLE001
+        log_dir = root
+    log_path = log_dir / f"cecilia_{time.strftime('%Y%m%d_%H%M%S')}.err"
+    try:
+        # ★ cwd 必须是 root —— cecilia 是按**工作目录**找 cecilia.zon 的！
+        #   cwd 不对 → 它读到的是别的目录的配置 → 改的期数不生效（而且不会报错）。
+        proc = subprocess.Popen(
+            [str(exe), "serve"],
+            cwd=str(root),
+            stdout=subprocess.DEVNULL,
+            stderr=open(log_path, "ab"),
+            creationflags=getattr(subprocess, "CREATE_NEW_CONSOLE", 0),
+            close_fds=True,
+        )
+    except Exception as e:  # noqa: BLE001
+        return {"ok": False, "stop": st, "start": None, "edition": edition,
+                "detail": f"启动失败：{e}"}
+
+    # ---- 等就绪（按端挑端口）----
+    deadline = time.time() + wait_s
+    while time.time() < deadline:
+        time.sleep(1.5)
+        if server_running(root):
+            return {"ok": True, "stop": st, "edition": edition,
+                    "pid": proc.pid, "log": str(log_path),
+                    "detail": "服务端已重启（已重读 cecilia.zon）"}
+
+    try:
+        proc.kill()
+    except Exception:  # noqa: BLE001
+        pass
+    return {"ok": False, "stop": st, "start": None, "edition": edition,
+            "log": str(log_path),
+            "detail": f"{wait_s:.0f} 秒内没等到服务端就绪（看日志 {log_path}）"}
 
 def restart_server(root: Path, wait_s: float = 90.0) -> dict:
     """停 → 起。返回 {ok, stop, start, detail}"""

@@ -65,6 +65,8 @@ sys.path.insert(0, str(ROOT))
 import gen_usd
 import player_storage as ps
 
+_AWAKE_CACHE: dict = {}
+
 WEAPON_UID_BASE = gen_usd.WEAPON_UID_BASE
 EQUIP_UID_BASE = gen_usd.EQUIP_UID_BASE
 
@@ -123,6 +125,38 @@ def _props(entry: dict) -> list[tuple[int, int, int]]:
     return out
 
 
+def _awaken_avatars() -> set[int]:
+    """**新端** AvatarSpecialAwakenTemplateTb 里有哪些角色（只有这些允许有潜能激发层数）。
+
+    ★ 2026-12-07：cecilia 的 Zon.zig 会校验 `getByAvatarIdAndIndex(avatar, level) != null`，
+      没有模板还带层数 = avatar_awake_level_invalid，整档读不进去。
+      优先读新端模板；读不到才退回 data.json 的 awakenAgentIds（旧端口径）。
+    """
+    cached = _AWAKE_CACHE.get("ids")
+    if cached is not None:
+        return cached
+    ids: set[int] = set()
+    try:
+        import template_tb
+        cfg_path = ROOT / "config.json"
+        root = ""
+        if cfg_path.is_file():
+            root = json.loads(cfg_path.read_text(encoding="utf-8-sig")).get("cecilia") or ""
+        if root:
+            tb = Path(root) / "assets" / "TemplateTb" / "AvatarSpecialAwakenTemplateTb.bin"
+            if tb.is_file():
+                ids = {int(r["avatarId"]) for r in template_tb.avatar_special_awaken(tb.parent)}
+    except Exception:  # noqa: BLE001
+        ids = set()
+    if not ids:
+        try:
+            ids = {int(x) for x in (json.loads(
+                (ROOT / "data.json").read_text(encoding="utf-8-sig")).get("awakenAgentIds") or [])}
+        except Exception:  # noqa: BLE001
+            ids = set()
+    _AWAKE_CACHE["ids"] = ids
+    return ids
+
 def convert(legacy_raw: bytes, player_uid: int = 666) -> tuple[dict, dict]:
     """旧端 protobuf → 新端 build_storage 的 data 结构。"""
     msg = gen_usd.parse_message(legacy_raw)
@@ -177,6 +211,13 @@ def convert(legacy_raw: bytes, player_uid: int = 666) -> tuple[dict, dict]:
         level = _first(a, 2) or 1
         rank = _first(a, 4) or 1
         mindscape = _first(a, 5)
+        # 潜能激发层数：优先 awake_material_count(15)，回退 awake_id(14) 的低两位+1
+        #   （和 gear_io.load_gear 同一套口径，别在两边写出不同结果）
+        awake_level_raw = _first(a, 15)
+        if not isinstance(awake_level_raw, int) or awake_level_raw == 0:
+            aid14 = _first(a, 14)
+            if isinstance(aid14, int) and aid14:
+                awake_level_raw = (aid14 % 100) + 1
         # ★ 角色身上存的是**协议 uid** = 背包 uid + 基址（音擎 +0x010000 / 盘 +0x020000），
         #   而音擎/驱动盘自己的 uid 是 0 起的背包序号 —— 必须先减基址再查表。
         #   （2026-12-06 实测：43 个音擎引用、236 个盘引用，减基址后 100% 命中。）
@@ -205,6 +246,27 @@ def convert(legacy_raw: bytes, player_uid: int = 666) -> tuple[dict, dict]:
             slots.append(nu)
         while len(slots) < 6:
             slots.append(0)
+        # ★★★ 2026-12-07 真 bug（做「新端种子档」时被 cecilia 当场抓出来）：
+        #   旧端的 awake_enabled(field 13) 在**没有 awake 模板的角色**上也可能为 true
+        #   （老存档里 8 个角色的 f13=1、f14/f15=0 → 潜能激发「已启用但 0 层」）。
+        #   而新端 `Player/Zon.zig` 明确拒绝这种状态：
+        #       if (avatar_zon.awake.enabled and avatar_zon.awake.level == 0)
+        #           return diag.fail(.avatar_awake_enable_invalid, ...)
+        #   实测 `cecilia.exe pack-player` 报：avatar "Koleda" awake cannot be enabled。
+        #   → 转出来这种档**服务端根本读不进去**。所以：没层数就一并把开关关掉，
+        #     并且只对有模板的角色的 field 12/13 才认（新端也是按模板判断能不能激发）。
+        awake_level = max(0, min(6, int(awake_level_raw or 0)))
+        want_awake = bool(_first(a, 13) or _first(a, 12))
+        # ★ 还要过一遍**新端模板**：cecilia 的 Zon.zig 会拒绝「有层数但模板里没有」的角色
+        #   （avatar_awake_level_invalid）。旧端存档里有 6 个角色记着 6 层，而新端
+        #   AvatarSpecialAwakenTemplateTb 里根本没有它们（1341/1441/1471/1551/1651/1671）——
+        #   原样搬过去 = 服务端读档失败。这条只能丢，并且如实报出来。
+        if awake_level and int(aid) not in _awaken_avatars():
+            dropped["awake_no_template"] = dropped.get("awake_no_template", 0) + 1
+            awake_level = 0
+        awake_enabled = bool(want_awake and awake_level > 0)
+        if want_awake and not awake_enabled:
+            dropped["awake_switch"] = dropped.get("awake_switch", 0) + 1
         avatars.append({
             "id": int(aid),
             "bits": {
@@ -212,8 +274,9 @@ def convert(legacy_raw: bytes, player_uid: int = 666) -> tuple[dict, dict]:
                 "level": max(1, min(60, int(level))),
                 "favorite": bool(_first(a, 7)),
                 "mindscape": max(0, min(6, int(mindscape))),
-                "awake": 0,
-                "awake_enabled": bool(_first(a, 13) or _first(a, 12)),
+                # ★ 旧端潜能激发层数在 field 15（awake_material_count）/ 14（awake_id）
+                "awake": awake_level,
+                "awake_enabled": awake_enabled,
                 "show_weapon": int(_first(a, 16) or 0),
                 "skin": int(_first(a, 9) or 0),
                 "form_index": int(_first(a, 17) or 0),

@@ -155,7 +155,10 @@ def main() -> int:
     # ---------------- ②③ 真 HTTP（沙箱） ----------------
     bak = CFG.read_bytes() if CFG.exists() else None
     tmp = Path(tempfile.mkdtemp(prefix="game_launch_"))
-    seed = ROOT / "default_save.bin"
+    # ★ 2026-12-07：`default_save.bin` 现在是**新端 v15**（用户要求「默认直接就是新端」）。
+        #   这两个测试的沙箱是**旧端**（Persistent/LocalStorage + USD_666.bin），
+        #   所以基准档必须用旧端样本 `default_save_legacy.bin`，否则读档直接报 wire 7。
+    seed = ROOT / "default_save_legacy.bin"
     if seed.exists():
         shutil.copy2(seed, tmp / "USD_666.bin")
         # ★★ 2026-12-06：种子档可能带 Windows **只读**属性（用户给的那份就是），
@@ -245,6 +248,130 @@ def main() -> int:
         cmd_empty = sc.build_server_cmd(Path("zig.exe"), emptyroot)
         ok("没有 exe 时回退 zig build（只编译，调用方要再启动一次）",
            cmd_empty[0].endswith("zig.exe") and "build" in cmd_empty, str(cmd_empty))
+
+        # ---- ⑤ ★★ 2026-12-07 用户报「zig build 这个为何每次进去都要编译 / 编完了又进不去游戏」----
+        #   根因：app / remielle_patch / hadal **各写了一份**「只看 UDP 15810」的服务端探测。
+        #   新端（cecilia）没有 ctl、15810 永远不通 → 永远判「没在跑」→ 每次走
+        #   start_game_stack() → launch.py 无条件 zig build → 覆盖正在运行的 cecilia.exe
+        #   → AccessDenied → 退出码 1 → 服务端没起、客户端也没开。
+        #   这里钉住三件事：① 判端 ② 探测口径只有一份 ③ 服务端在跑时不编译。
+        ok("★ detect_edition：新端目录判 cecilia",
+           launch.detect_edition(newroot) == "cecilia", launch.detect_edition(newroot))
+        ok("★ detect_edition：没有 cecilia.zon 的目录按旧端处理",
+           launch.detect_edition(Path(td) / 'nope') == "legacy")
+
+        # 三个模块的探测必须是**同一份实现**（以前各写一份，只有 launch 是对的）
+        import inspect
+        for mod, fn in (("app", app_mod.server_running),
+                        ("remielle_patch", __import__("remielle_patch").server_running),
+                        ("hadal", __import__("hadal").is_server_running)):
+            src = inspect.getsource(fn)
+            # 判据：① 真的调了 launch.server_running ② **函数体**里没有自己发 PowerShell
+            #   去查端口（docstring 里提 15810 是说明历史，不算）。
+            body = src.split('"""')[-1] if '"""' in src else src
+            ok(f"★ {mod} 的服务端探测委托给 launch（不再自己查端口）",
+               "from launch import server_running" in src
+               and "Get-NetUDPEndpoint" not in body
+               and "port_open_" not in body,
+               body.strip().splitlines()[0][:70] if body.strip() else "(空)")
+
+        # 新端判据：按 TCP 端口，不看 15810/udp
+        ok("★ 新端 server_running 用 TCP 端口判（15810/udp 在新端永远不通）",
+           launch.server_running(newroot, edition="cecilia")
+           == all(launch.port_open_tcp(p) for p in launch.NEW_TCP_PORTS))
+        ok("新端口径里没有 UDP 端口", launch.NEW_UDP_PORTS == (), str(launch.NEW_UDP_PORTS))
+
+        # 增量编译：exe 比源码新 → 不编；源码更新 → 编
+        inc = tmp / "inc"
+        (inc / "src").mkdir(parents=True)
+        (inc / "src" / "main.zig").write_text("// x", encoding="utf-8")
+        (inc / "build.zig").write_text("// b", encoding="utf-8")
+        fakeexe = inc / "zig-out" / "bin" / "cecilia.exe"
+        fakeexe.parent.mkdir(parents=True)
+        fakeexe.write_bytes(b"MZ")
+        now = time.time()
+        os.utime(inc / "src" / "main.zig", (now - 600, now - 600))
+        os.utime(inc / "build.zig", (now - 600, now - 600))
+        os.utime(fakeexe, (now, now))
+        want, why = launch.needs_rebuild(inc, fakeexe)
+        ok("★ exe 比源码新 → 不重编（这就是「为何每次进去都要编译」的修复）",
+           want is False, why)
+        os.utime(inc / "src" / "main.zig", (now + 60, now + 60))
+        want2, why2 = launch.needs_rebuild(inc, fakeexe)
+        ok("源码比 exe 新 → 要重编", want2 is True, why2)
+        ok("exe 不存在 → 要重编", launch.needs_rebuild(inc, inc / "nope.exe")[0] is True)
+
+        # ---- ⑦ ★★ 2026-12-07（下）朋友截图「[*] 服务端 : 没在跑」的两个误报来源 ----
+        #   ① config.remielle 还指着**旧端源码**（两代同装时的常态），而跑的是 cecilia
+        #      → 只按目录判端会去问 UDP 15810，永远不通 → 永远「没在跑」。
+        #   ② 新端要求 http 12401 与 gateway 20501 **都**监听才算跑；
+        #      少一个就判死，可客户端只连 gateway。
+        ok("★ 旧端目录 + config.cecilia 指新端 → 判成 cecilia（不能只看目录）",
+           launch.detect_edition(newroot) == "cecilia",
+           launch.detect_edition(newroot))
+
+        # ② 端口判据：gateway 在、http 不在，仍然要算「在跑」
+        saved_open = launch.port_open_tcp
+        try:
+            launch.port_open_tcp = lambda p: (p == 20501)   # 只开 gateway
+            ok("★ 只开着 gateway(20501)、http(12401) 没监听 → 仍然算「在跑」",
+               launch.server_running(edition="cecilia") is True)
+            launch.port_open_tcp = lambda p: (p == 12401)   # 只开 http
+            ok("只开着 http(12401) → 也算「在跑」（宁可当活着，也别误判死）",
+               launch.server_running(edition="cecilia") is True)
+            launch.port_open_tcp = lambda p: False          # 都没开
+            ok("两个端口都不通 → 才判「没在跑」",
+               launch.server_running(edition="cecilia") is False)
+        finally:
+            launch.port_open_tcp = saved_open
+
+        # ---- ⑥ 端到端（打桩，不真起进程）：服务端在跑时 launch.main 绝不能编译 ----
+        #   这就是用户看到的那条：「zig build → 覆盖正在运行的 cecilia.exe →
+        #   AccessDenied → 退出码 1 → 编完了又进不去游戏」。
+        import io
+        import contextlib
+        calls: dict[str, str] = {}
+        saved = (launch.server_running, launch.run_zig_build, launch.start_server,
+                 launch.open_client)
+        try:
+            launch.server_running = lambda *a, **k: True      # 假装服务端在跑
+            launch.run_zig_build = lambda *a, **k: calls.setdefault("build", "called") and False
+            launch.start_server = lambda *a, **k: calls.setdefault("server", "called") and True
+            launch.open_client = lambda gr, ex, args=None: calls.setdefault("client", str(ex)) and True
+            saved_argv = sys.argv
+            sys.argv = ["launch.py", "--client", "--wait", "1"]
+            buf = io.StringIO()
+            try:
+                with contextlib.redirect_stdout(buf):
+                    rc = launch.main()
+            finally:
+                sys.argv = saved_argv
+            out = buf.getvalue()
+            ok("★ 服务端在跑时 launch 不编译（否则必然 AccessDenied）",
+               "build" not in calls, f"calls={calls}")
+            ok("★ 服务端在跑时仍然会把客户端拉起来（不再「编完就退出」）",
+               calls.get("client", "").endswith("cecilia-bootstrap.exe") or "client" in calls,
+               f"calls={calls}")
+            ok("launch.main 返回 0（以前这里 return 1 就是「进不去游戏」）", rc == 0, f"rc={rc}")
+            ok("日志里明确说了为什么跳过编译", "跳过 zig build" in out, out[-160:])
+
+            # 反过来：服务端没跑 + 需要编译 → 必须编（这里用 --force-build 模拟「exe 过期」，
+            #   免得依赖本机 cecilia.exe 到底比源码新还是旧）。
+            calls.clear()
+            launch.server_running = lambda *a, **k: False
+            launch.run_zig_build = lambda *a, **k: (calls.setdefault("build", "called"), True)[1]
+            sys.argv = ["launch.py", "--client", "--wait", "1", "--force-build"]
+            buf = io.StringIO()
+            try:
+                with contextlib.redirect_stdout(buf):
+                    rc2 = launch.main()
+            finally:
+                sys.argv = saved_argv
+            ok("服务端没跑且 exe 缺失/过期 → 照常编译（不能一律不编）",
+               "build" in calls, f"calls={calls}")
+        finally:
+            (launch.server_running, launch.run_zig_build, launch.start_server,
+             launch.open_client) = saved
     finally:
         if proc is not None:
             stop_server(proc)

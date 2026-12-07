@@ -11,8 +11,18 @@ sys.path.insert(0, r"F:\zzz_upgrade\disc_tool")
 from app import prepare_app_profile
 
 SRC = Path(r"F:\zzz_upgrade\disc_tool\.app_profile")
+if not SRC.is_dir():
+    print(f"SKIP: 源目录不存在: {SRC}")
+    sys.exit(0)
+
 tmp = Path(tempfile.mkdtemp(prefix="appprof_")) / ".app_profile"
-shutil.copytree(SRC, tmp)
+src_default = SRC / "Default"
+tmp_default = tmp / "Default"
+tmp_default.mkdir(parents=True)
+# 清理逻辑只读 Preferences 和 Sessions；整树复制会撞上运行中 Edge 锁住的缓存。
+shutil.copy2(src_default / "Preferences", tmp_default / "Preferences")
+if (src_default / "Sessions").is_dir():
+    shutil.copytree(src_default / "Sessions", tmp_default / "Sessions")
 
 prefs = tmp / "Default" / "Preferences"
 before = json.loads(prefs.read_text(encoding="utf-8", errors="replace"))

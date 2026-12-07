@@ -22,6 +22,11 @@ from pathlib import Path
 
 import player_storage as ps
 
+# ★★★ 2026-12-06：新端口径改成 cecilia（上游 2026-11-29 就改名了）。
+#   老值 "remielle2" 只在**读**时认（用户草稿/config 里可能还有），写出统一用新名。
+NEW_FORMAT_NAME = "cecilia"
+NEW_FORMAT_ALIASES = (NEW_FORMAT_NAME, "remielle2")
+
 # 服务端写死的常量，只为让 UI 显示得和游戏里一致
 DISC_LEVEL = 15
 DISC_STAR = 5
@@ -116,7 +121,7 @@ def load_gear(players_dir: Path, player_uid: int, raw: bytes | None = None,
         "path": str(path),
         "size": len(raw),
         "mtime": (path.stat().st_mtime if path.exists() else None),
-        "format": "remielle2",
+        "format": NEW_FORMAT_NAME,
         # 新端格式没有“未知顶层字段”，也没有邦布；这两个字段保留成空壳，
         # 让前端的老代码路径不至于报错（但 UI 里应隐藏对应面板）
         "extraFields": {},
@@ -199,6 +204,13 @@ def build_bin_from_gear(payload: dict, players_dir: Path | None = None,
             return None
         su = d.get("uid")
         su = int(su) if su not in (None, "") else None
+        # ★★★ 2026-12-08（真 bug，用户报「音擎 uid 非法（0）」）：
+        #   uid=0 必须和「没有 uid」同等对待 —— 新端 uid 从 1 起，0 非法。
+        #   前端在空背包时加东西算出来的就是 uid=0（maxUid 初始 -1 → 0），
+        #   老草稿里也存着 uid 0 的条目。以前这里只兜 None/空串，
+        #   0 被原样透传到 build_storage → 报「驱动盘 uid 非法（0）」，导出/自动保存全废。
+        if su is not None and su <= 0:
+            su = None
         if su is not None and su in equip_rows:
             return su
         if su is None:
@@ -291,6 +303,10 @@ def build_bin_from_gear(payload: dict, players_dir: Path | None = None,
             continue
         wu = w.get("uid")
         wu = int(wu) if wu not in (None, "") else None
+        # ★ 同上：uid=0 视为「没有 uid」（新端 uid 从 1 起）。
+        #   不这么兜的话，前端空背包加出来的 uid=0 会一路透传到 build_storage 硬报错。
+        if wu is not None and wu <= 0:
+            wu = None
         if wu is None or (wu in weapon_rows):
             wu = alloc_wp()
         used_wp.add(wu)

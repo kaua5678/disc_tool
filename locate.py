@@ -68,11 +68,33 @@ STRONG_MARKERS = (
 )
 WEAK_MARKERS = (
     ("Persistent", "LocalStorage"),
-    # 新端的存档根（<启动目录>/remielle-storage/players/<uid>.bin）；
+    # 新端的存档根（<启动目录>/cecilia-storage/players/<uid>.bin）；
     # 本身也可能是「只有存档没有源码」的目录，所以算弱特征。
+    # ★★ 2026-12-06 真 bug：这两条以前只看**目录在不在**，不看里面有没有档。
+    #   于是 F:\\zzz_upgrade\\cecilia-storage\\players（**空的**，0 个文件，
+    #   某次把服务端 cwd 设错留下的）让整个 F:\\zzz_upgrade（装着几百个日志、
+    #   几个 zip、源码副本的目录）被判成「服务端根」，扫盘时 score=9 排第一，
+    #   把真正的好友包压到第 4 位。
+    #   ⇒ 现在要求 players 里**至少有一个 .bin** 才算（见 _has_real_saves）。
     ("cecilia-storage", "players"),
     ("remielle-storage", "players"),
 )
+
+
+def _has_real_saves(players_dir: Path) -> bool:
+    """players 目录里有没有**真的存档**（至少一个 *.bin）。
+
+    ★ 空目录不算 —— 见 WEAK_MARKERS 那段注释（空壳目录害得整棵树被认成服务端）。
+    """
+    try:
+        if not players_dir.is_dir():
+            return False
+        for f in players_dir.iterdir():
+            if f.is_file() and f.suffix.lower() == ".bin":
+                return True
+    except OSError:
+        return False
+    return False
 # 兼容旧代码引用
 MARKERS = STRONG_MARKERS + WEAK_MARKERS
 
@@ -81,6 +103,76 @@ MARKERS = STRONG_MARKERS + WEAK_MARKERS
 #   旧的 remielle.exe 已被用户改名成 remielle.exe.legacy-350（防误用）。
 GAME_MARKERS = ("cecilia-bootstrap.exe", "remielle.exe", "harp.dll",
                 "ZenlessZoneZeroBeta.exe", "version_info")
+
+# ★★★ 2026-12-06：**客户端补丁目录名**（好友包布局里那个 storyteller\）。
+#   好友包是这么装的：
+#       <包>\cecilia\      ← 服务端 exe + cecilia.zon + cecilia-storage\players
+#       <包>\storyteller\  ← 客户端补丁：cecilia-bootstrap.exe + harp.dll
+#   **真正的游戏根（ZenlessZoneZeroBeta.exe 所在层）是另一个目录。**
+#   storyteller 里有 cecilia-bootstrap.exe → is_game_root() 命中 → 被当成游戏根，
+#   于是工具去启动 storyteller 里的 loader —— 但那个 loader **必须复制到游戏根才生效**。
+CLIENT_PATCH_DIR_NAMES = ("storyteller",)
+
+
+def is_client_patch_dir(p: Path) -> bool:
+    """这个目录是**客户端补丁包**，不是游戏根。
+
+    ★ 判据用「有 loader 但没有游戏本体」：只有 cecilia-bootstrap.exe / harp.dll，
+      却没有 ZenlessZoneZeroBeta.exe / version_info / *_Data。
+      名字命中 CLIENT_PATCH_DIR_NAMES 直接算（好友包就是 storyteller）。
+    """
+    try:
+        if not p.is_dir():
+            return False
+    except OSError:
+        return False
+    if p.name.lower() in CLIENT_PATCH_DIR_NAMES:
+        return True
+    loaders = ("cecilia-bootstrap.exe", "remielle.exe", "harp.dll", "thaumiel.dll")
+    try:
+        has_loader = any((p / m).is_file() for m in loaders)
+    except OSError:
+        return False
+    if not has_loader:
+        return False
+    try:
+        if (p / "ZenlessZoneZeroBeta.exe").is_file() or (p / "version_info").is_file():
+            return False
+        if any(d.is_dir() and d.name.lower().endswith("_data") for d in p.iterdir()):
+            return False
+    except OSError:
+        pass
+    return True
+
+
+def find_client_patch_near(*bases: Path) -> Path | None:
+    """游戏根附近有没有客户端补丁目录（供「把 loader 复制过来」的提示用）。"""
+    seen: set[str] = set()
+    for base in bases:
+        if base is None:
+            continue
+        try:
+            base = Path(base)
+        except (TypeError, ValueError):
+            continue
+        dirs: list[Path] = []
+        if base.is_dir():
+            dirs.append(base)
+            try:
+                dirs.extend(sorted(d for d in base.iterdir() if d.is_dir()))
+            except OSError:
+                pass
+        for d in dirs:
+            k = str(d).lower()
+            if k in seen:
+                continue
+            seen.add(k)
+            try:
+                if is_client_patch_dir(d) and client_in(d) is not None:
+                    return d
+            except OSError:
+                continue
+    return None
 
 # remielle 可能要往下找的子目录名（游戏根下常见写法）
 # 2026-11-29 上游改名 cecilia；两代可能同时装着（旧端当备份），都要认
@@ -127,10 +219,25 @@ def _is_client_data_dir(p: Path) -> bool:
     return False
 
 
-def is_remielle_root(p: Path) -> bool:
-    """目录是否像 remielle 根。
+# 服务端根**自己**不该是这些名字（它们是服务端根**下面**的目录）。
+# ★★ 2026-12-06 真 bug：`<cecilia>/defaults/` 里就有 cecilia.zon，而 STRONG_MARKERS
+#   有一条 ("defaults", "cecilia.zon") —— 于是 `<cecilia>/defaults` 自己也被判成
+#   「服务端根」，扫盘时多出一条 saveDir 指向 `<root>/defaults/cecilia-storage/players`
+#   （**不存在的路径**），用户会在路径列表里看到假候选。
+_NOT_SERVER_ROOT = frozenset({
+    "defaults", "assets", "src", "zig-out", "bin", "gamesv", "dpsv", "sdksv",
+    "cecilia-storage", "remielle-storage", "persistent", "localstorage",
+    "node_modules", "__pycache__", ".git",
+})
 
-    强特征（rmctl / 资源表 / gamesv 源码）命中任意一条即可；
+
+def is_remielle_root(p: Path) -> bool:
+    """目录是否像服务端根（cecilia / 旧 remielle）。
+
+    ★ 名字从 is_remielle_root 保留下来（到处在用），但**新端叫 cecilia** ——
+      is_server_root() 是它的新名字，两个是同一个函数。
+
+    强特征（服务端 exe / 资源表 / gamesv 源码）命中任意一条即可；
     只有「Persistent/LocalStorage」这个弱特征时，还要求它**不是**客户端数据目录
     （客户端也有同样的目录，见 _is_client_data_dir）。
     """
@@ -138,6 +245,9 @@ def is_remielle_root(p: Path) -> bool:
         if not p.is_dir():
             return False
     except OSError:
+        return False
+    # ★ 服务端根下面的子目录不算服务端根（defaults/ 里有 cecilia.zon，会误命中）
+    if p.name.lower() in _NOT_SERVER_ROOT:
         return False
     for parts in STRONG_MARKERS:
         try:
@@ -149,19 +259,39 @@ def is_remielle_root(p: Path) -> bool:
         return False
     for parts in WEAK_MARKERS:
         try:
-            if p.joinpath(*parts).exists():
+            cand = p.joinpath(*parts)
+            # ★★ 2026-12-06：storage 类弱特征必须**真的有档** —— 空壳 players
+            #   会让整棵树被认成服务端（见 WEAK_MARKERS 注释）。
+            if parts[0] in ("cecilia-storage", "remielle-storage"):
+                if not _has_real_saves(cand):
+                    continue
+            if cand.exists():
                 return True
         except OSError:
             continue
     return False
 
 
+# ★★★ 2026-12-06：新端口径 —— 服务端现名 **cecilia**，不是 remielle。
+#   旧名字保留成别名（238 处引用先不动，但那只是兼容，不是「它还是 remielle」）。
+is_server_root = is_remielle_root
+
+
 def is_game_root(p: Path) -> bool:
-    """目录是否像游戏根（客户端 exe / version_info 所在层）。"""
+    """目录是否像游戏根（客户端 exe / version_info 所在层）。
+
+    ★★ 2026-12-06：**客户端补丁目录（storyteller\）不算游戏根**。
+      好友包里 storyteller\ 有 cecilia-bootstrap.exe + harp.dll，
+      但游戏本体（ZenlessZoneZeroBeta.exe）在**另一个目录**。
+      以前它会命中 GAME_MARKERS → 被判成游戏根 → 工具去启动那个 loader，
+      而那个 loader **必须复制到游戏根才生效** → 「启动不了」。
+    """
     try:
         if not p.is_dir():
             return False
     except OSError:
+        return False
+    if is_client_patch_dir(p):
         return False
     for name in GAME_MARKERS:
         try:
@@ -185,12 +315,88 @@ def rmctl_in(p: Path) -> Path:
     return p / "zig-out" / "bin" / "rmctl.exe"
 
 
+# ---------------------------------------------------------------- 服务端 exe 定位
+#
+# ★★★ 2026-12-06：**服务端 exe 在哪，只有这一份实现**（用户报「好友包启动不了」）。
+#
+# 新端（cecilia）的服务端 exe 有**三种**布局，别再各写一份候选列表：
+#   ① 源码树     <cecilia>\zig-out\bin\cecilia.exe      ← 本机自己编译的那种
+#   ② 整合包     <包>\cecilia\cecilia.exe                 ← 群友发的 standalone（exe 直接在服务端目录）
+#   ③ 包根散放   <包>\cecilia.exe                         ← 更扁的装法
+# 以前 server_console.build_server_cmd() / launch.py 都**只认 ①** → 好友包
+# 永远 is_file()=False → 退化成 `zig build`（只编译不启动）→ 客户端连不上。
+# 现在两边都调这个函数，别在调用点再写一遍候选。
+SERVER_EXE_NAMES = ("cecilia.exe", "remielle.exe")
+
+
+def server_exe_in(root: Path) -> Path | None:
+    """服务端 exe 的路径（找不到返回 None）。
+
+    顺序（都是「真实存在才采信」，不猜）：
+      ① <root>/zig-out/bin/<name>   源码树
+      ② <root>/<name>               整合包/散装（exe 和 cecilia.zon 同目录）
+      ③ <root>/cecilia/<name>       包根：<包>/cecilia/cecilia.exe
+      ④ <root>/remielle/<name>      旧名包根
+    """
+    try:
+        root = Path(root)
+    except (TypeError, ValueError):
+        return None
+    cands = []
+    bindir = root / "zig-out" / "bin"
+    for name in SERVER_EXE_NAMES:
+        cands.append(bindir / name)
+    for name in SERVER_EXE_NAMES:
+        cands.append(root / name)
+    for sub in NEW_SOURCE_DIR_NAMES:
+        for name in SERVER_EXE_NAMES:
+            cands.append(root / sub / name)
+    for c in cands:
+        try:
+            if c.is_file():
+                return c
+        except OSError:
+            continue
+    return None
+
+
+
 # ★ 2026-11-14：两代端并存，目录特征和存档路径都不同。
 #   legacy  = 旧端（remielle-legacy，dpsv/sdksv/gamesv/rmctl 多 exe，assets/filecfg/*.zon）
 #   remielle2 = 新端（xeon 重写版，单 remielle.exe，assets/TemplateTb/*.bin）
 #   判据用「新端独有的文件」，别用名字猜。
 EDITION_LEGACY = "legacy"
-EDITION_NEW = "remielle2"
+EDITION_NEW = "cecilia"
+
+# ★★★ 2026-12-06：**新端口径改成 cecilia**（用户问「为啥新端了还用 remielle 识别」）。
+#   上游 2026-11-29 就把 remielle 改名成 cecilia 了，这里却还在用 `remielle2`
+#   （= 「remielle 第 2 代」），等于把新端的身份绑在旧端的名字上。
+#
+#   ★ 但 `"remielle2"` **必须继续认**：它被写进**已持久化的东西** ——
+#      ① localStorage 草稿（index.html 的 serializeWork 存 format）
+#      ② 用户 config.json 里可能留着的 edition 值
+#      ③ API 响应里前端读到过的值
+#     只认新名会让老草稿被判成旧端 → 音擎/盘的 uid 偏移算错 → 穿戴关系全乱
+#     （2026-12-08 真踩过，见 AGENTS.md 里「草稿必须带端版本」那条）。
+EDITION_NEW_ALIASES = (EDITION_NEW, "remielle2")
+
+
+def normalize_edition(v: str) -> str:
+    """把端标识规范化成新口径（"cecilia" / "legacy"）。
+
+    ★ 认 `remielle2`（老值）和 `cecilia`（新值）；其他值原样返回（别瞎猜）。
+    """
+    s = str(v or "").strip().lower()
+    if s in EDITION_NEW_ALIASES:
+        return EDITION_NEW
+    if s == EDITION_LEGACY:
+        return EDITION_LEGACY
+    return str(v or "")
+
+
+def is_new_edition_value(v) -> bool:
+    """这个值是不是「新端」（不管它写的是 cecilia 还是老名 remielle2）。"""
+    return str(v or "").strip().lower() in EDITION_NEW_ALIASES
 
 # ★ 2026-11-29 上游把 remielle 改名成 cecilia：storage 根 / 源码目录两个名字都要认
 NEW_STORAGE_DIR_NAMES = ("cecilia-storage", "remielle-storage")
@@ -326,6 +532,13 @@ def client_in(game_root: Path) -> Path | None:
       `remielle.exe.legacy-350` 防误用之后，新版 loader 叫 `cecilia-bootstrap.exe` ——
       于是 client_in() 返回 None → `_scan_roots` 里「只有存档、没有源码」的候选会被
       整条丢弃（那条分支要求 client 非空）→ 用户看到的就是「扫描不到新端」。
+
+    ★★★ 2026-12-06：**返回值可能是补丁包里的 loader，启动会失败**。
+      好友包的 `storyteller\cecilia-bootstrap.exe` **必须复制到游戏根**才生效
+      （它按「自己在哪」去找加载目标）。所以本函数只负责「找到它」，
+      **是否在正确位置由调用方判**：用 `is_client_patch_dir(client.parent)`
+      就知道它是不是还躺在补丁包里 —— 那样要提示用户复制，
+      或者用 client_patch_hint() 给一句可照做的事。
     """
     for name in ("cecilia-bootstrap.exe", "remielle.exe"):
         loader = game_root / name
@@ -343,12 +556,46 @@ def client_in(game_root: Path) -> Path | None:
     return None
 
 
+def client_patch_hint(client: Path | None, game_root: Path | None) -> str:
+    """loader 还躺在补丁包里时，给一句**可照做**的说明（否则返回空串）。
+
+    好友包实测：`<包>\storyteller\cecilia-bootstrap.exe` 直接双击能起，
+    但**连不上私服** —— 它要按游戏根去找 `ZenlessZoneZeroBeta.exe` 并注入 harp.dll，
+    所以 `cecilia-bootstrap.exe` 和 `harp.dll` 必须**复制到游戏根**（和游戏 exe 同层）。
+    """
+    if client is None or game_root is None:
+        return ""
+    try:
+        client = Path(client)
+        game_root = Path(game_root)
+    except (TypeError, ValueError):
+        return ""
+    try:
+        if not is_client_patch_dir(client.parent):
+            return ""
+    except OSError:
+        return ""
+    names = "、".join(sorted(
+        n for n in ("cecilia-bootstrap.exe", "harp.dll")
+        if (client.parent / n).is_file()
+    )) or client.name
+    return (f"客户端补丁还在 {client.parent}，**必须复制到游戏根才生效**："
+            f"把 {names} 复制到 {game_root}（和 ZenlessZoneZeroBeta.exe 同层）。"
+            "留在补丁包里启动会注入失败、连不上服务端。")
+
+
 def _looks_like_game_dir(p: Path) -> bool:
-    """目录像不像游戏根（exe / version_info / *_Data 目录，任一命中）。"""
+    """目录像不像游戏根（exe / version_info / *_Data 目录，任一命中）。
+
+    ★★ 2026-12-06：**客户端补丁目录（storyteller\）不算** —— 详见 is_game_root()。
+      漏了这条的话 find_game_root_near() 会把 storyteller 当游戏根返回。
+    """
     try:
         if not p.is_dir():
             return False
     except OSError:
+        return False
+    if is_client_patch_dir(p):
         return False
     for name in GAME_MARKERS:
         try:
@@ -380,14 +627,17 @@ def find_game_root_near(anchor: Path, depth: int = 2, max_dirs: int = 4000) -> P
             continue
         if not _looks_like_game_dir(d):
             continue
+        # ★★ 2026-12-06：**游戏本体优先于 loader**。
+        #   以前「有 remielle.exe 最优先」（rank-2），于是好友包里
+        #   storyteller\（只放 loader，没有游戏）会被排在真游戏根前面 —— 但那个
+        #   loader 必须复制到游戏根才生效，把它当游戏根 = 起不来。
+        #   现在：有 ZenlessZoneZeroBeta.exe（游戏本体）才加分；loader 不加分
+        #   （它本来就该在游戏根里，不是「更像游戏根」的证据）。
         rank = 0
         try:
-            if (d / "remielle.exe").is_file():
-                rank -= 2          # 有 loader 最优先
-        except OSError:
-            pass
-        try:
             if (d / "ZenlessZoneZeroBeta.exe").is_file():
+                rank -= 2
+            elif (d / "version_info").is_file():
                 rank -= 1
         except OSError:
             pass
@@ -438,6 +688,48 @@ def game_root_of(remielle: Path, cfg_game_root: str = "") -> Path:
 
 # ---------------------------------------------------------------- 单个路径识别
 
+def same_install(remielle: Path | None, game: Path | None) -> bool:
+    """服务端目录和游戏根是不是**同一套安装**（有物理关系）。
+
+    ★★★ 2026-12-06 真 bug：以前 _make_candidate 只做加权求和，**从不校验这两者
+      是不是一回事**。于是 F:\\zzz_upgrade（某次 cwd 设错留下的空 storage）配上了
+      隔壁不相干的 F:\\3.2，score 凑到 9 排第一；而好友包真正的那套
+      （<包>\\cecilia + <包>\\storyteller）只有 6 分排第 4。
+
+    判据（任一成立才算同一套）：
+      ① 同一个目录                  —— 服务端 exe 和游戏 exe 同层
+      ② 父子关系                    —— <游戏>\\cecilia 这种
+      ③ 兄弟关系（同一个外层壳）    —— <包>\\cecilia + <包>\\storyteller
+    """
+    if remielle is None or game is None:
+        return False
+    try:
+        r = Path(remielle).resolve()
+        g = Path(game).resolve()
+    except (OSError, ValueError, RuntimeError):
+        return False
+    if r == g:
+        return True
+    # ② 父子
+    if r in g.parents or g in r.parents:
+        return True
+    # ③ 兄弟：同一个外层壳 —— 但**只认包目录那种**，不能什么都算兄弟。
+    #   ★★ F:\zzz_upgrade 和 F:\3.2 也是兄弟（同在 F:\ 下），但它们是两个
+    #     不相干的目录：一个是工具根、一个是游戏根。以前这里无条件
+    #     `r.parent == g.parent` → True → 假配对又能凑分了。
+    #   真正的「兄弟」是好友包那种：<包>\cecilia + <包>\storyteller，
+    #   特征是**父目录里同时看得见这两者**，而且父目录本身不是盘符根。
+    if r.parent == g.parent:
+        # 盘符根下当兄弟没意义（F:\a 和 F:\b 是两个独立的东西）
+        try:
+            if r.parent == r.parent.parent:      # r.parent 就是盘符根
+                return False
+        except (OSError, ValueError, RuntimeError):
+            pass
+        return True
+    return False
+
+
 def _describe(remielle: Path | None, game: Path | None) -> dict:
     """把 (remielle, game) 组装成一份可用的路径描述。"""
     out = {"ok": False, "kind": "", "remielle": "", "gameRoot": "", "rmctl": "",
@@ -460,8 +752,23 @@ def _describe(remielle: Path | None, game: Path | None) -> dict:
                 remielle = sub
         client = client_in(game)
         if client is None:
-            out["problems"].append(
-                f"{game} 里没有 remielle.exe / ZenlessZoneZeroBeta.exe（客户端不在这里？）")
+            # ★★★ 2026-12-06：好友包布局里客户端补丁在**子目录**（storyteller\），
+            #   不在 game_root 本身。以前这里直接报「客户端不在这里」，
+            #   而实际上 `<包>\storyteller\cecilia-bootstrap.exe` 就在旁边。
+            #   ★ 那个 loader **必须复制到游戏根才生效**（它按自己的位置找游戏本体），
+            #     所以这里只**认出来 + 提示**，不当成「能直接启动」。
+            patch = find_client_patch_near(game)
+            if patch is not None:
+                client = client_in(patch)
+                if client is not None:
+                    out["client"] = str(client)
+                    out["clientInPatch"] = str(patch)
+                    out.setdefault("notes", []).append(
+                        client_patch_hint(client, game))
+            else:
+                out["problems"].append(
+                    f"{game} 里没有 cecilia-bootstrap.exe / ZenlessZoneZeroBeta.exe"
+                    "（客户端不在这里？）")
         else:
             out["client"] = str(client)
     if remielle is None:
@@ -757,22 +1064,46 @@ def _child_dirs(d: Path) -> list[Path]:
 
 def _make_candidate(remielle: Path | None, game: Path | None, depth: int) -> dict:
     got = _describe(remielle, game)
-    got["kind"] = "remielle" if remielle else ("游戏根" if game else "")
+    got["kind"] = "服务端" if remielle else ("游戏根" if game else "")
     got["depth"] = depth
-    # 打分：装了 rmctl 的最优先，其次有存档/客户端/资源表
+    # ★★★ 2026-12-06 打分**按端分开**，别再一套加权所有端都套。
+    #   旧打分只有旧端那套口径（rmctl +5 / remielle +2），新端（cecilia）
+    #   天生少 5 分 → 错的（靠 client+saveDir+remielle+gameRoot 凑 9）排在
+    #   对的（好友包 6 分）前面。
+    #
+    #   ★ 更要紧的：**先判一致性** —— remielle 和 game_root 没有物理关系
+    #     （同目录/父子/兄弟）就说明这不是一套安装，直接重罚。
+    ed = got.get("edition") or ""
+    consistent = same_install(
+        Path(got["remielle"]) if got.get("remielle") else None,
+        Path(got["gameRoot"]) if got.get("gameRoot") else None,
+    )
     score = 0
-    if got.get("rmctl"):
-        score += 5
-    if got.get("saveDir"):
-        score += 3
+    if ed == EDITION_NEW:
+        # 新端（cecilia）：服务端 exe 是硬证据（取代旧端的 rmctl）
+        srv = server_exe_in(Path(got["remielle"])) if got.get("remielle") else None
+        if srv is not None:
+            score += 5
+        if got.get("saveDir") and _has_real_saves(Path(got["saveDir"])):
+            score += 3
+    else:
+        if got.get("rmctl"):
+            score += 5
+        if got.get("saveDir"):
+            score += 3
     if got.get("client"):
         score += 3
-    if got.get("remielle"):
-        score += 2
     if got.get("gameRoot"):
         score += 1
-    if "remielle.exe" in (got.get("client") or "").lower():
-        score += 2
+    # 一致性：配不上就重罚（-8 足以把 9 分压到 1 分）
+    if got.get("remielle") and got.get("gameRoot") and not consistent:
+        score -= 8
+        got.setdefault("problems", []).append(
+            f"{got['remielle']} 和 {got['gameRoot']} 不是同一套安装（无物理关系，已忽略配对）")
+        # 既然不是一套，就把 gameRoot 置空 —— 别让 UI 显示一个假配对
+        got["gameRoot"] = ""
+        got["client"] = ""
+    got["consistent"] = consistent
     got["score"] = score
     return got
 

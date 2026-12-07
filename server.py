@@ -134,7 +134,7 @@ def apply_paths(cfg: dict | None = None) -> dict:
             paths = _locate.resolve_paths(cfg)
         except Exception as e:  # noqa: BLE001
             paths = {"problems": [f"路径探测失败：{e}"]}
-    # 环境变量（REMEILLE / RMCTL / SAVE_DIR / GAME_ROOT）已经由 locate.resolve_paths
+    # 环境变量（REMEILLE / RMCTL / SAVE_DIR / GAME_ROOT）已经由 _locate.resolve_paths
     # 在内部按 env > config 的优先级处理过，这里不要再覆盖一次（那样会绕过它的「存在性校验」）。
 
     REMEILLE_RAW = str(paths.get("remielle") or "")
@@ -170,7 +170,13 @@ def apply_paths(cfg: dict | None = None) -> dict:
     PATH_EDITION = str(paths.get("edition") or "")
     # 新端（cecilia）源码根：和 remielle 分开记，UI 里要显示「当前跑的是哪一个」
     PATH_EXTRA["cecilia"] = str(paths.get("cecilia") or "")
-    SAVE_FORMAT = "remielle2" if PATH_EDITION == "remielle2" else "legacy"
+    SAVE_FORMAT = _locate.EDITION_NEW if _locate.is_new_edition_value(PATH_EDITION) else _locate.EDITION_LEGACY
+    # 安装版本和存档格式可以不同（例如装着 cecilia，但显式打开旧档沙箱/备份）。
+    # SAVE_FORMAT 必须看实际 SAVE_DIR，不能被 PATH_EDITION 覆盖，否则 USD_*.bin
+    # 会被当成 <uid>.bin 读取，首个 /api/gear 直接 404。
+    save_edition = _locate.edition_of_save_dir(SAVE_DIR) if SAVE_DIR_RAW else ""
+    if save_edition:
+        SAVE_FORMAT = save_edition
     try:
         import gear_io as _gear_io
 
@@ -323,7 +329,7 @@ def _looks_like_backup_dir(p: Path) -> bool:
 # ---------------------------------------------------------------- 路径设置（手动指定）
 
 def _detect_built_format(data: bytes) -> str:
-    """按**内容**认这份字节是哪一代格式（"remielle2" / "legacy" / ""）。
+    """按**内容**认这份字节是哪一代格式（_locate.EDITION_NEW / EDITION_LEGACY / ""）。
 
     ★ 2026-12-08：写盘前用它核对「档的格式」与「存档目录」配不配对。
       游戏服务端没装好时，存档目录可能还指着旧端的 Persistent/LocalStorage，
@@ -339,7 +345,7 @@ def _detect_built_format(data: bytes) -> str:
 
 def _save_name(uid: int) -> str:
     """当前格式下该玩家里存档的文件名。旧端 USD_<uid>.bin，新端 <uid>.bin。"""
-    return (f"{int(uid)}.bin" if SAVE_FORMAT == "remielle2" else f"USD_{int(uid)}.bin")
+    return (f"{int(uid)}.bin" if _locate.is_new_edition_value(SAVE_FORMAT) else f"USD_{int(uid)}.bin")
 
 
 def _save_files_brief(limit: int = 6) -> list[dict]:
@@ -350,7 +356,7 @@ def _save_files_brief(limit: int = 6) -> list[dict]:
     if not save_dir_ready():
         return []
     out: list[dict] = []
-    pattern = r"\d+\.bin" if SAVE_FORMAT == "remielle2" else r"USD_\d+\.bin"
+    pattern = r"\d+\.bin" if _locate.is_new_edition_value(SAVE_FORMAT) else r"USD_\d+\.bin"
     try:
         for p in sorted(SAVE_DIR.glob("*.bin")):
             # 只要 <数字>.bin / USD_<数字>.bin（排除 USD_666.before_good.bin 这类备份）
@@ -378,7 +384,7 @@ def _paths_payload() -> dict:
         "rmctl": RMCTL_RAW,
         "saveDir": SAVE_DIR_RAW,
         "client": CLIENT_RAW,
-        "edition": PATH_EDITION or ("remielle2" if SAVE_FORMAT == "remielle2" else "legacy"),
+        "edition": PATH_EDITION or (_locate.EDITION_NEW if _locate.is_new_edition_value(SAVE_FORMAT) else "legacy"),
         "saveFormat": SAVE_FORMAT,
         # ★ 2026-12-06：两代可以同时装着（旧端源码当备份），所以单独报一下新端根目录
         "cecilia": str(PATH_EXTRA.get("cecilia") or ""),
@@ -489,20 +495,29 @@ def _with_shorts(rows: list[dict]) -> list[dict]:
 
 
 def _entry_indexes(index: int, name: str) -> list[int]:
-    """这个入口的「同类入口」下标（普通危局 → 全部 trial_*；绝境 → 全部 adversity_*）。
+    """这个入口的「同类入口」下标（普通危局 → 全部 trial_*；绝境 → **只有客户端读的那一格**）。
 
-    ★ 为什么需要（2026-12-06 用户实测「普通的我改了没用」）：
-      游戏里普通危局/绝境**都只显示一处**，客户端认哪个 entrance_id 读不出来
-      （上游 3.4.x 只配了 trial_1 / adversity_1 各一个，
-      见 git show 5af610b:defaults/cecilia.zon）。
+    ★ 普通危局（2026-12-06 用户实测「普通的我改了没用」）：
+      游戏里普通危局**只显示一处**，客户端认哪个 entrance_id 读不出来
+      （上游 3.4.x 只配了 trial_1 一个，见 git show 5af610b:defaults/cecilia.zon）。
       只改一个入口 → 客户端若认的是另一个，就**改了等于没改**。
       → 改的时候把**全部同类入口**都写成同一个 zone。
+
+    ★★ 绝境（2026-12-06 用户实测「只渲染1个啊」+ 定论）：
+      客户端绝境**只渲染 1 个位置**，读的是 **ent16（adversity_1）** 那一格；
+      ent17/18/19 那三项**客户端压根不发请求**，配什么都看不见
+      （上游默认配了 4 个绝境入口也只显示 1 个，就是这个原因）。
+      → 绝境的「同类入口」**只有 ent16**，别再返回 16/17/18/19。
+      ★ 而 ent16 那一格**不校验 zone 自己的 entrance 归属**（用户实测：给 7 个入口配
+        不同名字，绝境那格显示的就是配给 ent16 的那个）→ 54/55/56「困难」期
+        配到 ent16 一样生效，**写 ent17/18/19 纯属白费**。
     """
     import hadal as _h
 
     try:
         if name.startswith(_h.ADVERSITY_PREFIX):
-            return _h.adversity_indexes()
+            adv = sorted(_h.adversity_indexes())
+            return adv[:1] if adv else [index]
         if name.startswith(_h.TRIAL_PREFIX):
             return _h.trial_indexes()
     except Exception:  # noqa: BLE001
@@ -1204,7 +1219,7 @@ def kick_player(uid: int) -> dict:
     # ★ 2026-12-06：新端（cecilia）**没有 ctl 协议**，也就没有 rmctl / kick-player。
     #   不能假装踢成功（前端会以为没人覆盖了）。新端是「每个改动请求处理完就整档重写」，
     #   所以正确的做法是让用户先退出角色，再部署。
-    if SAVE_FORMAT == "remielle2":
+    if _locate.is_new_edition_value(SAVE_FORMAT):
         return {
             "ok": True,
             "kicked": False,
@@ -1229,7 +1244,7 @@ def _client_run_target() -> dict:
     """**真启动游戏时**会用哪个客户端文件。
 
     ★ 2026-12-08（现象 B）：`/api/health` 里的 clientPath 走的是
-      `locate.client_in()`（纯探测），而真正启动时走的是
+      `_locate.client_in()`（纯探测），而真正启动时走的是
       `launch.find_client()` —— 两者**不同源**。
       本机实测：`clientPath` = F:\3.2\cecilia-bootstrap.exe（harp 链，连私服），
       而 config.json 里 client_exe = kaysan.exe（战斗日志链，**不连私服**），
@@ -1272,7 +1287,7 @@ def _game_status(fast: bool = False) -> dict:
         "clientExe": client,
         "clientFound": found,
         # ★ 2026-12-08：真启动时用的客户端（launch.find_client 的结果）。
-        #   clientExe 是 locate.client_in() 的探测值 —— 两者不同源，
+        #   clientExe 是 _locate.client_in() 的探测值 —— 两者不同源，
         #   config.json 的 client_exe 会让真启动走另一条链。
         "clientRunPath": run_target["clientRunPath"],
         "clientRunWhy": run_target["clientRunWhy"],
@@ -1337,9 +1352,9 @@ class Handler(SimpleHTTPRequestHandler):
                 "saveDir": str(SAVE_DIR),
                 "saveDirOk": save_dir_ready(),
                 # ★ 2026-11-14：告诉前端/排障「连的是哪一代端」（存档格式完全不同）
-                "edition": PATH_EDITION or ("remielle2" if SAVE_FORMAT == "remielle2" else "legacy"),
+                "edition": PATH_EDITION or (_locate.EDITION_NEW if _locate.is_new_edition_value(SAVE_FORMAT) else "legacy"),
                 "saveFormat": SAVE_FORMAT,
-                "saveFileName": ("<uid>.bin" if SAVE_FORMAT == "remielle2" else "USD_<uid>.bin"),
+                "saveFileName": ("<uid>.bin" if _locate.is_new_edition_value(SAVE_FORMAT) else "USD_<uid>.bin"),
                 # 把位置和来源直接吐给前端/排障：用户报 WinError 5 时一眼就能看出
                 # 是「没编译」还是「路径配错」，不用去翻 config.json。
                 "rmctlPath": str(RMCTL) if RMCTL_RAW else "",
@@ -1450,7 +1465,7 @@ class Handler(SimpleHTTPRequestHandler):
             #   这里**只列文件名和 mtime**，不解析 bin（轻、且坏档也不影响列表）。
             try:
                 names = _save_files_brief(limit=999)
-                if SAVE_FORMAT == "remielle2":
+                if _locate.is_new_edition_value(SAVE_FORMAT):
                     pat = re.compile(r"(\d+)\.bin$", re.I)
                 else:
                     pat = re.compile(r"USD_(\d+)\.bin$", re.I)
@@ -1465,7 +1480,7 @@ class Handler(SimpleHTTPRequestHandler):
                     "saveDir": str(SAVE_DIR),
                     "saveDirOk": save_dir_ready(),
                     "format": SAVE_FORMAT,
-                    "fileNamePattern": ("<uid>.bin" if SAVE_FORMAT == "remielle2"
+                    "fileNamePattern": ("<uid>.bin" if _locate.is_new_edition_value(SAVE_FORMAT)
                                         else "USD_<uid>.bin"),
                     "saves": saves,
                 })
@@ -1587,7 +1602,7 @@ class Handler(SimpleHTTPRequestHandler):
                 from gear_io import parse_buddies, unified_load_gear
                 # ★ 新端（remielle2）整个 Buddy 模块没搬过来 → 没有邦布数据，
                 #   直接回空 + 一个明确 reason，前端据此隐藏面板（别显示成「一只都没有」）。
-                if SAVE_FORMAT == "remielle2":
+                if _locate.is_new_edition_value(SAVE_FORMAT):
                     self._json(200, {
                         "ok": True,
                         "uid": uid,
@@ -1888,7 +1903,7 @@ class Handler(SimpleHTTPRequestHandler):
                     # ★ 新端能改 = 「有办法改」，不是「有 rmctl」。
                     #   前端用它决定「改期数」按钮给不给点。
                     "canSet": True,
-                    "edition": "remielle2" if new_edition else "legacy",
+                    "edition": _locate.EDITION_NEW if new_edition else "legacy",
                     # ★ 2026-12-05：绝境 4 个入口给前端**合并成一行**用（用户朋友要求
                     #   「绝境就一个入口，就留一行」「输 54 直接补齐」）。
                     #   每项都带自己的 index，提交时各回各的入口 —— 服务端不校验 zone 属于
@@ -1928,24 +1943,25 @@ class Handler(SimpleHTTPRequestHandler):
             import base64
             try:
                 from gear_io import unified_build_bin_from_gear, unified_write_bin, unified_verify_bin
+                write = bool(payload.get("write"))
+                force = bool(payload.get("force"))
+                # ★ 2026-12-06：备份目录只读。旧档备份（_pre_351_legacy_*）是唯一的回滚点，
+                #   往里写等于把后路写没了；force 也不放行。 guard 必须先于重建：
+                #   空/无效工作集不该先抛构建错误，盖住「备份目录禁止写入」这个确定结论。
+                if write and _looks_like_backup_dir(SAVE_DIR):
+                    self._json(400, {
+                        "ok": False, "written": False,
+                        "error": (f"拒绝写入备份目录：{SAVE_DIR}\n"
+                                  "这是旧档备份（唯一回滚点），工具只读不写。"
+                                  "要改档请把「路径 → 存档目录」指到 cecilia-storage/players。"),
+                    })
+                    return
                 # ★★ 2026-12-08：按**原档的格式**重建，不再看全局 SAVE_FORMAT。
                 #   游戏服务端没装好时全局可能是 legacy，但工作集带的是新端 v15 的
                 #   origRaw —— 必须走新端整档重建，否则导出的文件服务端根本不认。
                 #   （unified_build_bin_from_gear 内部会按 origRaw 识别格式。）
                 data = unified_build_bin_from_gear(payload)
                 check = unified_verify_bin(data)
-                write = bool(payload.get("write"))
-                force = bool(payload.get("force"))
-                # ★ 2026-12-06：备份目录只读。旧档备份（_pre_351_legacy_*）是唯一的回滚点，
-                #   往里写等于把后路写没了；force 也不放行。
-                if write and _looks_like_backup_dir(SAVE_DIR):
-                    self._json(400, {
-                        "ok": False, "bytes": len(data), "check": check, "written": False,
-                        "error": (f"拒绝写入备份目录：{SAVE_DIR}\n"
-                                  "这是旧档备份（唯一回滚点），工具只读不写。"
-                                  "要改档请把「路径 → 存档目录」指到 cecilia-storage/players。"),
-                    })
-                    return
                 # 自检没过就**不写盘**（硬闸必须在服务端生效：前端拿到 check 时，文件早就被写过了）
                 if write and not check.get("ok") and not force:
                     self._json(200, {
@@ -1964,7 +1980,7 @@ class Handler(SimpleHTTPRequestHandler):
                 #   所以：**格式和目录对不上就不写**，并说清楚该怎么弄。
                 if write:
                     _built_fmt = _detect_built_format(data)
-                    _dir_fmt = "remielle2" if SAVE_FORMAT == "remielle2" else "legacy"
+                    _dir_fmt = _locate.EDITION_NEW if _locate.is_new_edition_value(SAVE_FORMAT) else "legacy"
                     if _built_fmt and _built_fmt != _dir_fmt:
                         self._json(400, {
                             "ok": False, "bytes": len(data), "check": check, "written": False,
@@ -2309,7 +2325,7 @@ class Handler(SimpleHTTPRequestHandler):
                 from gear_io import unified_load_gear, unified_verify_bin
                 import player_storage as ps
                 # ★★ 2026-12-08：按**内容**认格式，不看全局 SAVE_FORMAT。
-                #   以前这里写死 `SAVE_FORMAT != "remielle2"` 就 400 拒绝新端档 ——
+                #   以前这里写死 `not _locate.is_new_edition_value(SAVE_FORMAT)` 就 400 拒绝新端档 ——
                 #   而 SAVE_FORMAT 是**路径探测**推出来的：游戏服务端还没下好/正在重下时
                 #   探测判成 legacy → 新端 v15 的种子档直接被拒 → **「不加载」**。
                 #   存档格式是**文件自己的属性**，服务端在不在不该决定它。
@@ -2324,7 +2340,7 @@ class Handler(SimpleHTTPRequestHandler):
                 # ★ 新端档 + 工具在旧端模式 → **不再拒绝**：照常按新端解析载入。
                 #   写盘时 unified_write_bin 会按档的格式决定文件名（<uid>.bin），
                 #   所以「改完导出」这条路在服务端没装好时照样能用。
-                if is_new and SAVE_FORMAT != "remielle2":
+                if is_new and not _locate.is_new_edition_value(SAVE_FORMAT):
                     _hint = ("这份是新端存档（v10..15），已按新端载入。"
                              "当前工具没探到新端服务端，所以「部署到本机存档」暂时找不到目录 —— "
                              "改盘后用「导出 bin（下载）」把文件存下来，"
@@ -2335,8 +2351,8 @@ class Handler(SimpleHTTPRequestHandler):
                         "fileName": fname,
                         "path": None,
                         "written": False,
-                        "format": "remielle2",
-                        "detectedFormat": "remielle2",
+                        "format": _locate.EDITION_NEW,
+                        "detectedFormat": _locate.EDITION_NEW,
                         "serverMissing": True,
                         "note": _hint,
                         "gear": unified_load_gear(uid, raw=data),
@@ -2344,7 +2360,7 @@ class Handler(SimpleHTTPRequestHandler):
                     })
                     return
                 if not is_new:
-                    if SAVE_FORMAT == "remielle2":
+                    if _locate.is_new_edition_value(SAVE_FORMAT):
                         # ★★★ 2026-12-06 用户要求：「你把旧格式改成新格式啊。转不了的就丢了，
                         #   难道新端玩不了装备命座武器自定义吗」。
                         #   以前这里直接 400 拒绝，是把「有些字段新端没有」说成了「整份档转不了」。
@@ -2363,7 +2379,7 @@ class Handler(SimpleHTTPRequestHandler):
                                 "fileName": fname,
                                 "path": None,
                                 "written": False,
-                                "format": "remielle2",
+                                "format": _locate.EDITION_NEW,
                                 "report": mreport,
                                 "gear": unified_load_gear(int(payload.get("playerUid") or 666), raw=mbytes),
                                 "check": mchk,
@@ -2396,7 +2412,7 @@ class Handler(SimpleHTTPRequestHandler):
                     "fileName": fname,
                     "path": None,      # 未写入任何路径
                     "written": False,
-                    "format": "remielle2" if is_new else "legacy",
+                    "format": _locate.EDITION_NEW if is_new else "legacy",
                 }
                 try:
                     result["gear"] = unified_load_gear(uid, raw=data)
@@ -2669,26 +2685,26 @@ class Handler(SimpleHTTPRequestHandler):
                             extra = (f"（{short_in} 是**普通**危局，同期的绝境是 "
                                      f"{hint['short']} = {hint['id']}）")
                         else:
-                            # ★ 2026-12-06：54/55/56 是「困难」期，挂在另外三个绝境入口上，
-                            #   而客户端**只认第一个绝境入口**（实测）→ 选了也不生效。
-                            #   要**明确说清**，别让用户以为是 bug。
-                            try:
-                                _sn = int(short_in)
-                            except ValueError:
-                                _sn = None
-                            if _sn is not None and 54 <= _sn <= 56:
-                                extra = (f"（{short_in} 期是「困难」期，客户端的绝境入口不读它 —— "
-                                         f"游戏里那个位置用的是 42~53 期）")
+                            # ★ 2026-12-06 订正：54/55/56「困难」期**不再需要特殊说明** ——
+                            #   它们现在和别的绝境候选一样，直接配到客户端唯一读的那一格
+                            #   （ent16）就能显示（见 hadal.adversity_options 的定论）。
+                            pass
                         self._json(400, {
                             "ok": False,
                             "error": f"绝境里没有 {short_in} 这一期{extra}。"
                                      f"可选短号：{' / '.join(o['short'] for o in opts if o['short'])}",
                         })
                         return
+                    # ★★★ 2026-12-06 **最终口径**：绝境一律写**客户端唯一读的那一格**
+                    #   （ent16 / boss_challenge_adversity_1）。
+                    #   实测依据：客户端绝境**只渲染 1 个**，读的就是 entrance_id=16 那一格；
+                    #   ent17/18/19 那三项客户端压根不发请求，配什么都看不见。
+                    #   ★ 而那一格**不校验 zone 自己的 entrance 归属**（用户实测：
+                    #     给 7 个入口配不同名字，绝境那格显示的就是配给 ent16 的那个 zone）。
+                    #   → 所以 54/55/56「困难」期（归属 ent17/18/19）**配到 ent16 也能显示**。
+                    #   hit["index"] 现在已经是 primary（= ent16），两处口径一致。
                     index = int(payload.get("index") or hit["index"])
                     zone_id = int(hit["id"])
-                    # ★ 绝境也只改这一个入口（4 个绝境入口虽然游戏里只显示一处，
-                    #   但它们是**不同的入口 id**，写全会互相盖）。
                     extra_indexes = []
                 else:
                     index = int(payload.get("index"))
@@ -2720,7 +2736,11 @@ class Handler(SimpleHTTPRequestHandler):
                     })
                     return
                 allowed = {z["id"] for z in hadal.zones_by_entrance().get(index, [])}
-                if allowed and zone_id not in allowed:
+                # ★★ 2026-12-06：绝境**跨入口**配（困难期 6905421/6905521/6905621 写进 ent16）
+                #   是**故意的、也是必须的** —— 客户端只读 ent16 那一格，且那格不校验归属。
+                #   所以绝境这种情况**不给 warning**（旧文案说「客户端不认这个 zone」是错的）。
+                _is_adv = str(entrance or "").startswith(getattr(hadal, "ADVERSITY_PREFIX", "boss_challenge_adversity"))
+                if allowed and zone_id not in allowed and not _is_adv:
                     # ★ 别用 entrance_ids() 反查：那个函数只返回特例（free_training→901），
                     #   其余恒等入口不在里面，会全报「未知入口」（2026-11-28 踩到）。
                     others = hadal.entrance_names_for_zone(zone_id)
@@ -2756,7 +2776,7 @@ class Handler(SimpleHTTPRequestHandler):
                         "zoneId": zone_id,
                         "warnings": warnings,
                         "zoneKnown": known,
-                        "edition": "remielle2",
+                        "edition": _locate.EDITION_NEW,
                         "persisted": written,
                         # ★ 前端据此提示「需要重启服务端」，而不是说「已生效」。
                         "needRestart": True,

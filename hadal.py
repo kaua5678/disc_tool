@@ -15,6 +15,42 @@ remielle 把「某个入口当前指向哪个副本 zone」存在 **`Persistent/
 **不会走优雅关闭**，于是内存里的改动**重启就没了**。所以这里除了调 rmctl 改内存，
 还会把同样的值写进 `CALENDAR.bin`，保证重启后仍然生效。
 
+## ★★ 2026-12-06：新端（cecilia）走的是**完全另一套**机制 —— 改 .zon，不用重编译
+
+旧端上面那套（rmctl 改内存 + CALENDAR.bin 持久化）在**新端不适用**：
+新端没有 rmctl、没有 CALENDAR.bin（源码里 0 处引用）。
+
+但新端**能改**，而且**不用重编译** —— 关键在这一行：
+
+    src/main.zig:184-190
+        var conf: Configuration = .defaults;          // 编译期内嵌的默认值
+        try conf.updateFromFileOrExit(io, .{            // ← 运行时再读一次文件
+            .path_cwd_relative = config_path_maybe orelse "cecilia.zon",
+            .exit_if_not_found = config_path_maybe != null,
+        });
+
+也就是说：**每次启动服务端都会重新读工作目录里的 `cecilia.zon`**，
+它覆盖编译期内嵌的 `defaults/cecilia.zon`（后者只是兜底默认值）。
+
+★ **实测确证（2026-12-06，别再改回「必须重编译」的说法）**：
+  ① 把 cwd 的 `cecilia.zon` 写成语法错误 → 服务端立刻
+     `error: cecilia.zon:1:8: error: expected 'EOF', found '='` 退出（证明每次启动都重读）；
+  ② 把 cwd 那份的 `.tag` 改成 `CNBetaWin9.9.9` → **运行中**的服务端
+     `/query_dispatch?version=BOGUS` 立刻回 `Supported version: CNBetaWin9.9.9`
+     （证明运行时配置真的驱动服务端行为，不只是「读了不报错」）；
+  ③ `updateFromSlice` 对 slice 字段是**整体替换**语义（std 文档原文：
+     "Slices and untagged unions are replaced in their entirey when specified"）
+     → 只写 `.hadal` 不行，但**就地改一行 `.id = N` 是安全的**（不碰别的字段）。
+
+★ 顺带纠正两个流传的错误说法：
+  · standalone 整合包 README 里写「cecilia.zon 是编译期内嵌，改了必须重编译」—— **错的**，
+    包里 `server\cecilia.zon` 就是运行时配置。
+  · AGENTS.md 原来写「新端危局只能改 defaults/cecilia.zon 再重启服务端」——
+    `defaults/cecilia.zon` 才是编译期内嵌的那份（改了**要**重编译）；
+    运行时该改的是**工作目录根下那份** `cecilia.zon`（改了**不用**重编译）。
+
+新端的做法：改 cwd 的 `cecilia.zon` → 重启服务端 → 生效。
+
 ## CALENDAR.bin 格式（对齐 gamesv/src/logic/Calendar.zig）
 
     u32  save_version           // 必须等于源码里的 save_version，否则服务端 reset 成默认值
@@ -188,7 +224,7 @@ def _zone_source(remielle: Path) -> tuple[str, Path]:
         return "legacy", zon
     tbin = remielle / "assets" / "TemplateTb" / "ZoneInfoTemplateTb.bin"
     if tbin.is_file():
-        return "remielle2", tbin
+        return "cecilia", tbin
     return "", zon
 
 
@@ -221,7 +257,7 @@ def _zone_rows(remielle: Path) -> list[dict]:
                 "baseZoneId": int(bz.group(1)) if bz else 0,
             })
         return out
-    if kind == "remielle2":
+    if kind == "cecilia":
         try:
             import template_tb as tb
         except Exception:  # noqa: BLE001
@@ -304,16 +340,17 @@ def _parse_calendar_zig(remielle: Path) -> tuple[int, dict[int, int]] | None:
 
 
 def is_server_running(log_dir: Path | None = None) -> bool:
-    """gamesv 的 ctl 端口（15810/udp）有没有 bind —— 有就是服务端在跑。"""
-    import subprocess
+    """服务端在不在跑。**委托给 launch.server_running（全工具唯一实现）**。
 
+    ★★ 2026-12-07：这里原来写死「看 gamesv 的 ctl 端口 15810/udp」。
+      新端（cecilia）没有 ctl，那条端口永远不通 → 危局面板/战绩诊断里的
+      serverRunning 恒为 False（前端据此禁用「改期数」按钮、提示「服务端没在跑」）。
+      判端 + 端口口径只有一份：launch.server_running() 会按端挑
+      （新端 TCP 12401+20501 / 旧端 UDP 20501+15810）。
+    """
     try:
-        out = subprocess.run(
-            ["powershell", "-NoProfile", "-Command",
-             "if (Get-NetUDPEndpoint -LocalPort 15810 -ErrorAction SilentlyContinue) { 'yes' } else { 'no' }"],
-            capture_output=True, text=True, timeout=10,
-        ).stdout.strip().lower()
-        return "yes" in out
+        from launch import server_running as _sr
+        return bool(_sr())
     except Exception:  # noqa: BLE001
         return False
 
@@ -600,9 +637,24 @@ def zones_by_entrance(remielle: Path | None = None) -> dict[int, list[dict]]:
 
 
 ADVERSITY_PREFIX = "boss_challenge_adversity_"
+TRIAL_PREFIX = "boss_challenge_trial_"
 
 
 
+
+
+
+def trial_indexes(remielle: Path | None = None) -> list[int]:
+    """普通危局的入口下标（trial_1/2/3/4 → 9/10/11/21），从小到大。
+
+    ★ 和绝境同理（2026-12-06 用户实测「普通的我改了没用」）：
+      游戏里普通危局也只显示一处，客户端认某个 entrance_id。
+      资源表里 42~54 期全挂 entrance 9（trial_1），55→10、56→11、57→21，
+      而上游 3.4.x 只配了 trial_1 一个（`git show 5af610b:defaults/cecilia.zon`）。
+      → 改普通危局时**全部 trial 入口都写**，不管客户端认哪个都生效。
+    """
+    names = entrance_names(remielle)
+    return sorted(i for i, n in names.items() if n.startswith(TRIAL_PREFIX))
 
 def adversity_indexes(remielle: Path | None = None) -> list[int]:
     """绝境的 4 个入口下标（16/17/18/19），从小到大。"""
@@ -622,10 +674,38 @@ def zone_short(zone_id: int) -> str:
     ★ 所以短号**只在绝境候选内唯一**，别拿它做全表查表（690521/690522 都是 "52"）。
       绝境候选（entrance 16~19 合并）实测 42..56 共 15 个、0 冲突。
     非 690 段返回空串。
+
+    ★★ 2026-12-06：**`zone_short_for_entry()` 已合并到这里**（用户指出
+      「这个搜索只从 4 号位开始搜索不就行了」—— 三种长度的分支产物其实完全一致，
+      200 个 zone 实测 0 差别）。保留 `zone_short_for_entry` 这个名字是给调用点用的别名，
+      实现只有这一份，别在别处再切一次字符串。
     """
     s = str(int(zone_id))
     return s[3:5] if len(s) >= 5 and s.startswith("690") else ""
 
+
+def zone_short_for_entry(zone_id: int) -> str:
+    """**别名** —— 就是 `zone_short()`。
+
+    ★★★ 2026-12-06：**一条规则就够了**（用户原话：「这个搜索只从 4 号位开始搜索
+      不就行了」）。以前按长度分三种分支，那不是三条规则 ——
+      5 位时 `s[3:]` 和 `s[3:5]` 是**同一个结果**（后面没字符了），
+      所以三个分支的产物**完全一致**。实测本机全部 200 个 zone：**0 处差别**。
+
+    ★ 我原先把 docstring 写成「5 位老格式一律取第 4、5 位会让 69001~69009 全撞成 00」
+      —— **那是错的**。`69001` 的第 4、5 位是 `01`、`69009` 是 `09`，根本不撞。
+      （错因：把「去掉 690 取后两位」和「取第 4、5 位」数错了位。）
+      实测：`69001 69002 69003 69009` → `01 02 03 09`。
+
+    ★ 唯一的真冲突是 **6 位 vs 5 位**：`69003`(5位) 和 `690031`(6位) 都是 `03`
+      —— 但那是 6 位格式 `690 + 短号2 + 种类位1` **本来就设计成同短号**
+      （和绝境的 `690521`/`690522` 同理），不是取位取错。
+      所以 `resolve_zone_short()` 用 `ambiguous` 表达「同一短号有多个候选」，
+      **不算错误、不禁用按钮**。
+
+    ★ 短号**只在本入口内唯一**，解析必须限定在本入口候选里找，别做全局查表。
+    """
+    return zone_short(zone_id)
 
 ZONE_KIND_TRIAL = "trial"
 ZONE_KIND_ADVERSITY = "adversity"
@@ -666,48 +746,66 @@ def zone_kind(zone_id: int) -> str:
 
 
 def adversity_options(remielle: Path | None = None) -> list[dict]:
-    """**全部绝境候选**，把 4 个 adversity 入口合并成一串（前端只显示一行）。
+    """**全部绝境候选**（15 个：42~56 期），**一律归到客户端唯一读的那一格**。
 
-    ★ 为什么要合并（2026-12-05 用户朋友原话）：「绝境就一个入口，就留一行，
-      你弄三个绝境入口没啥用」。游戏里「绝境」就是一处，底下 4 个入口是服务端
-      的历史槽位；分开列只会让人对不上。
+    ★ 为什么要合并成一行（2026-12-05 用户朋友原话）：「绝境就一个入口，就留一行，
+      你弄三个绝境入口没啥用」。游戏里「绝境」就是一处。
 
-    ★ 但**提交时仍然写到它自己那个入口**（每项带 `index`）—— 服务端虽然不校验
-      「zone 属于哪个 entrance」，客户端渲染是按入口取的，乱写会让副本显示空白。
+    ★★★ 2026-12-06 **最终定论**（用户实测「只渲染 1 个啊」+ 资源表 + 服务端源码，别再推翻）：
 
-    返回项：{id, short, index, layers, stages, style, names}
+      · 客户端危局入口清单是**它自己资源表写死的**（用户截图）：
+        「危局强袭战·试炼·第1/2/3期」+「木桩本」+「危局强袭战·绝境·第1期」+「关闭」
+        → **试炼 3 个位置、绝境 1 个位置**。用户实测确认：**绝境只渲染 1 个**。
+
+      · 客户端那唯一一格读的是 **entrance_id = 16（boss_challenge_adversity_1）**。
+        服务端 .zon 里配的另外 3 个绝境入口（ent17/18/19）**客户端压根不发请求**，
+        配什么都看不见（上游默认配了 4 个绝境入口也只显示 1 个，就是这个原因）。
+
+      · ★★ **那一格不校验 zone 自己的 entrance 归属** —— 决定性证据（用户实测）：
+        给 7 个入口配**名字互不相同**的 zone 后，客户端绝境那格显示的是
+        「异构·库萨里库」= 配给 **adversity_1（ent16）** 的 690512 ——
+        **客户端只按「这一格的 entrance_id」取 zone_id，不看 zone 归属哪个入口。**
+
+        ⇒ **54/55/56「困难」期（6905421/6905521/6905621，归属 ent17/18/19）
+        直接配到 ent16 那一格就能显示** —— 这是本函数存在的全部意义。
+
+      · ★ 撤回 2026-12-06 早先那条错结论：「客户端要求 zone 的 entrance 归属匹配，
+        归属对不上就丢掉」。**那是错的** —— 客户端只有一格，ent17/18/19 那三项
+        **根本没人去取**，「看不见」和「归属校验」在现象上完全一样，
+        当时的探针区分不了。服务端侧也没有这个校验：
+        `src/commands/quest.zig:127` 的 BeginHadalBattleCsReq 只用 zone_id 查表，
+        `src/templates.zig:399` 的 isFreeTraining 只看 entrance_id==901。
+
+    返回项：{id, short, index, layers, stages, style, names, indexes}
+      · `index` 一律 = **客户端唯一读的那一格**（ent16 / adversity_1），
+        `indexes` = **只有 [16]** —— 客户端只读这一格，ent17/18/19 没人去取。
+        （旧的「返回全部绝境入口」语义来自「归属校验」那个错结论，已作废。）
     """
     zones = zones_by_entrance(remielle)
-    adv_idx = set(adversity_indexes(remielle))
+    adv_idx = sorted(adversity_indexes(remielle))
+    if not adv_idx:
+        return []
+    # ★ 客户端只读这一格（ent16 / adversity_1）。取**最小下标**作为「那一格」——
+    #   资源表里绝境入口是 16/17/18/19，客户端认的是 16。
+    primary = adv_idx[0]
     out: list[dict] = []
     seen: set[int] = set()
 
-    # ① 主判据：编号种类位 == 2（见 zone_kind 的 docstring，15/15 实测）
-    for idx, rows in zones.items():
-        for z in rows:
-            if z["id"] in seen:
-                continue
-            if zone_kind(z["id"]) != ZONE_KIND_ADVERSITY:
-                continue
-            seen.add(z["id"])
-            # 写回哪个槽：优先它自己挂的入口；万一它挂在别的 entrance 下（资源表串了），
-            # 退回第一个绝境槽（服务端只校验「有层」，不校验属于哪个入口）。
-            home = idx if idx in adv_idx else (min(adv_idx) if adv_idx else idx)
-            out.append({**z, "index": home, "short": zone_short(z["id"]),
-                        "kind": ZONE_KIND_ADVERSITY})
-
-    # ② 兜底：万一哪天编号规则变了，把「挂在绝境入口下、但种类位不是 2」的也收进来，
-    #    免得悄悄消失。这类项 `kind` 标成空串，前端会显示出来供核对。
-    for idx in sorted(adv_idx):
+    # 绝境候选 = **所有绝境入口下的 zone**（ent16 有 42~53，ent17/18/19 各 1 个困难期）。
+    #   ★ 一律 `index = primary`（客户端唯一读的那格）——
+    #     54/55/56 困难期就是靠这个才能生效。
+    for idx in adv_idx:
         for z in zones.get(idx, []):
             if z["id"] in seen:
                 continue
             seen.add(z["id"])
-            out.append({**z, "index": idx, "short": zone_short(z["id"]), "kind": ""})
+            kind = ZONE_KIND_ADVERSITY if zone_kind(z["id"]) == ZONE_KIND_ADVERSITY else ""
+            out.append({**z, "index": primary, "indexes": [primary],
+                        "short": zone_short(z["id"]), "kind": kind})
+
     # 按短号排（42,43,…,56）；没有短号的排最后
     out.sort(key=lambda x: (x["short"] or "99", x["id"]))
     return out
-
 
 def suggest_adversity_for(zone_id: int, remielle: Path | None = None) -> dict | None:
     """输了一个**普通**的 zone_id 时，给出同短号的那个绝境。
@@ -717,7 +815,9 @@ def suggest_adversity_for(zone_id: int, remielle: Path | None = None) -> dict | 
     """
     if zone_kind(zone_id) != ZONE_KIND_TRIAL:
         return None
-    short = zone_short(zone_id)
+    # ★ 用**按入口口径**的短号（和普通危局候选表一致）：
+    #   绝境口径（zone_short）取第 4、5 位，对 5 位老格式的普通 id 不适用。
+    short = zone_short_for_entry(zone_id)
     if not short:
         return None
     for o in adversity_options(remielle):
@@ -775,6 +875,265 @@ def entrance_ids(remielle: Path | None = None) -> dict[str, int]:
         return {}
     return _parse_to_entrance_id(text)
 
+
+# ================================================================ 新端（cecilia）：改 .zon
+#
+# ★★ 2026-12-06：口径订正（实测确证，详见本文件顶部 docstring）
+#   新端**能改危局，而且不用重编译** —— 运行时读的是**工作目录根下**的 cecilia.zon。
+#   「defaults/cecilia.zon」才是编译期内嵌的那份（改了要重编译）。
+#
+# 下面这几个函数是**唯一**写新端配置的地方，调用点别自己再写一遍 .zon 的正则。
+
+# 新端运行时配置的文件名（cwd 根下）。旧名 remielle.zon 是 3.4.x 时代的，也认。
+_NEW_RUNTIME_ZON_NAMES = ("cecilia.zon", "remielle.zon")
+
+
+def new_edition_config_path(remielle: Path | None = None) -> Path | None:
+    """新端**运行时**配置（cwd 根下的 cecilia.zon）的路径。
+
+    ★ 找**第一个存在的**：
+      ① <remielle>/cecilia.zon            —— 源码树 / standalone 整合包都长这样
+      ② <remielle>/remielle.zon          —— 3.4.x 时代的老名字
+      ③ <remielle>/defaults/cecilia.zon   —— **兜底**：编译期内嵌那份
+         ⚠ 写到这一份等于改了**编译期默认值**，要重编译才生效 —— 所以只读不写，
+           写入时直接报错（别让用户以为改了就生效）。
+
+    ★★ 为什么要「就地在原文件上改」而不是「重新生成一份」：
+      cecilia 的 .zon 里除了 .hadal 还有 .version.hotfix（base_url / md5_files 等，
+      客户端热更靠它），**重新生成会把这些冲掉**（客户端会开始重复下载几个 GB）。
+      所以只做**定点替换**：把目标入口那一行的 .id 换掉，其余字节一个不动。
+    """
+    root = remielle or _remielle_root()
+    if root is None:
+        return None
+    for name in _NEW_RUNTIME_ZON_NAMES:
+        fp = root / name
+        if fp.is_file():
+            return fp
+    # 只有 defaults/ 那份 → 编译期默认值，不写
+    return None
+
+
+def new_edition_zones(remielle: Path | None = None) -> dict[int, int]:
+    """新端**运行时**配置里 .hadal.zones 的当前值：{入口下标: zone_id}。
+
+    ★ 读的是 cwd 根下那份（= 实际生效的那份），不是 defaults/ 里的编译期默认值。
+    """
+    root = remielle or _remielle_root()
+    path = new_edition_config_path(root)
+    if path is None:
+        return {}
+    try:
+        text = path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return {}
+    _ver, names, _defaults = _new_edition_entrances(root or Path())
+    name_to_idx = {nm: i for i, nm in names.items()}
+    out: dict[int, int] = {}
+    _seen: set[int] = set()
+    for dm in re.finditer(
+        r"\{\s*\.entrance\s*=\s*\.([a-z_][a-z0-9_]*)\s*,\s*\.id\s*=\s*(\d+)\s*\}",
+        text,
+    ):
+        idx = name_to_idx.get(dm.group(1))
+        if idx is None:
+            continue
+        # ★★ 2026-12-06 **first-wins**：同一入口出现多行时，读**第一行**。
+        #   以前是 out[idx] = ...（last-wins）→ 和写入口（pat.search 改第一行）**口径相反**：
+        #   写的是第一行，读回来却是最后一行 → 界面显示「没变」→ 用户报「改了没用」。
+        #   写侧本来就改第一行，所以读侧必须同口径。
+        if idx in _seen:
+            continue
+        _seen.add(idx)
+        out[idx] = int(dm.group(2))
+    return out
+
+
+
+def _dedupe_zone_lines(text: str) -> tuple[str, dict[str, int]]:
+    """把 .hadal.zones 里**重复的 entrance** 收敛成一行（保留第一行）。
+
+    ★★ 2026-12-06：为什么必须去重 ——
+      ① 客户端每个 entrance 只渲染**一格**，重复行的第 2、3 行**永远不会显示**，
+         留着只会让人以为「改了这条应该生效」；实测用户就因此报「改了没用」。
+      ② `HadalEntranceList` 是**定长** `count=14` 的 Bounded 数组（pack.zig:264），
+         `hadal_zone.zig:13` 用 `addOneAssumeCapacity()` 逐条塞 —— **超过 14 条 = 越界**，
+         直接内存损坏、服务端一开危局就炸。
+      ③ 那个 count 来自 `Configuration.Hadal.EntranceId.count`，是**枚举数量**（14 个入口），
+         不是「能配几条」——所以重复写同一入口纯属白占额度。
+
+    返回 (新文本, {入口名: 删掉的行数})。没重复就原样返回、零字节改动。
+    """
+    names_hit: dict[str, int] = {}
+    kept: set[str] = set()
+    dropped = 0
+    # 只处理 `.hadal.zones` 里的 `.{ .entrance = .x, .id = N },` 行；
+    # 单行正则、逐行判定 —— 避免跨行匹配把别的表也卷进来。
+    line_pat = re.compile(
+        r"^(\s*)\.\{\s*\.entrance\s*=\s*\.([a-z_][a-z0-9_]*)\s*,\s*\.id\s*=\s*\d+\s*\},?\s*$"
+    )
+    out_lines: list[str] = []
+    for line in text.splitlines(keepends=True):
+        body = line.rstrip("\r\n")
+        m = line_pat.match(body)
+        if not m:
+            out_lines.append(line)
+            continue
+        name = m.group(2)
+        if name in kept:
+            names_hit[name] = names_hit.get(name, 0) + 1
+            dropped += 1
+            continue
+        kept.add(name)
+        out_lines.append(line)
+    if not dropped:
+        return text, {}
+    return "".join(out_lines), names_hit
+
+def save_new_edition_zones(updates: dict[int, int], remielle: Path | None = None) -> dict:
+    """把若干「入口下标 → zone_id」写进新端的**运行时** cecilia.zon（先备份）。
+
+    ★★★ 2026-12-06 新增（这是新端唯一能改危局的路径）：
+      新端没有 rmctl / CALENDAR.bin，入口 → 期数只存在于 cecilia.zon 的
+      .hadal.zones 里，而**运行时读的是工作目录根下那份**（见本文件顶部 docstring
+      的实测记录）。所以：改文件 → 重启服务端 → 生效。
+
+    ★ 为什么**就地定点替换**、不重新生成整个文件：
+      .zon 里还有 .version.hotfix（base_url / md5_files / revisions）——客户端热更全靠它，
+      重新生成会把这些冲掉，客户端就会开始重复下载几个 GB。
+      所以只把目标那一行的 .id 换掉，**其余字节一个不动**。
+
+    ★ 写完必须重启服务端才生效（配置是启动时读的，进程里没有热重载）。
+      调用方负责重启 —— 见 server.py 的 /api/hadal/set。
+
+    返回 {ok, path, backup, changes: {入口名: {from, to}}, bytes}
+    """
+    if not updates:
+        raise RuntimeError("没有要改的入口")
+
+    root = remielle or _remielle_root()
+    path = new_edition_config_path(root)
+    if path is None:
+        raise RuntimeError(
+            "新端（cecilia）没找到运行时的 cecilia.zon。\n"
+            "它必须放在**服务端的工作目录根下**（和 cecilia.exe 同一层），"
+            "服务端启动时才会读它。\n"
+            "⚠ 注意：改 defaults/cecilia.zon 没用 —— 那是编译期内嵌的默认值，要重编译。"
+        )
+
+    # ★★★ 2026-12-06 **保险丝**：测试模式下一律**拒绝写真机配置**。
+    #   起因：探针/脚本调 save_new_edition_zones() 时忘了传 remielle=沙箱根 →
+    #   直接改掉了**真机**的 cecilia.zon（把 trial_1 改成 690421、
+    #   adversity_1 写成三行重复 —— 服务端会收到两条同 entrance_id 的记录）。
+    #   → 设了 DISC_TOOL_SANDBOX=1 就只认沙箱目录，不碰真机。
+    #   （测试文件自己会建沙箱并传 remielle=root，不受影响。）
+    import os as _os
+    if _os.environ.get("DISC_TOOL_SANDBOX") == "1":
+        try:
+            _rp = str(Path(root).resolve())
+        except Exception:  # noqa: BLE001
+            _rp = str(root)
+        if "temp" not in _rp.lower() and "tmp" not in _rp.lower() and "test" not in _rp.lower():
+            raise RuntimeError(
+                f"拒绝写真机配置（DISC_TOOL_SANDBOX=1）：{_rp}\n"
+                "测试请显式传 remielle=<沙箱根>。"
+            )
+
+    try:
+        text = path.read_text(encoding="utf-8")
+    except OSError as e:
+        raise RuntimeError(f"读不到 {path}：{e}") from e
+
+    _ver, names, _defaults = _new_edition_entrances(root or Path())
+    idx_to_name = {i: nm for i, nm in names.items()}
+
+    changes: dict[str, dict] = {}
+    out_text = text
+    for idx, zone_id in updates.items():
+        idx = int(idx)
+        zone_id = int(zone_id)
+        name = idx_to_name.get(idx)
+        if not name:
+            raise RuntimeError(f"没有下标 {idx} 这个入口（不认识它是哪个入口）")
+
+        # 定位这一行：.{ .entrance = .<name>, .id = <旧> }
+        #   ★ 只换 .id，别的字段（.entrance）一个字符都不动。
+        pat = re.compile(
+            r"(\.\{\s*\.entrance\s*=\s*\." + re.escape(name) +
+            r"\s*,\s*\.id\s*=\s*)(\d+)(\s*\})"
+        )
+        m = pat.search(out_text)
+        if not m:
+            raise RuntimeError(
+                f"{path.name} 里找不到入口 {name} 那一行 —— "
+                f"这份配置可能不是新端格式（缺 .hadal.zones？），别乱改。"
+            )
+        old = int(m.group(2))
+        if old == zone_id:
+            continue
+        out_text = pat.sub(
+            lambda mm: mm.group(1) + str(zone_id) + mm.group(3), out_text, count=1
+        )
+        changes[name] = {"from": old, "to": zone_id, "index": idx}
+
+    # ★★ 2026-12-06 **去重**（真 bug，用户报「改了没用」的第三种成因）：
+    #   同一个 entrance 出现多行时（比如配置里塞了 4 条 adversity_1 做实验），
+    #   客户端只渲染**其中一格**，到底是第几行从协议层无法观测。
+    #   留着多行 = 我们改的那一行可能根本不是客户端显示的那条 → 用户看到「改了没用」。
+    #   而且 HadalEntranceList 是**定长 count=14** 的 Bounded 数组（pack.zig:264），
+    #   hadal_zone.zig:13 的 addOneAssumeCapacity 越界 = **内存损坏**
+    #   （同事第一版写了 16 行 → 服务端一开危局就炸）。
+    #   ⇒ 写入时把重复行收敛成一行：保留**第一行**（就是我们刚改过那行）。
+    out_text, deduped = _dedupe_zone_lines(out_text)
+
+    # 值没变、也没有重复行要清 → 真的什么都不用写
+    if not changes and not deduped:
+        return {
+            "ok": True, "path": str(path), "backup": None, "changes": {},
+            "bytes": len(text.encode("utf-8")), "noop": True,
+            "detail": "值没变，没写盘",
+        }
+
+    backup = None
+    try:
+        bak = path.with_suffix(path.suffix + ".bak")
+        bak.write_bytes(path.read_bytes())
+        backup = str(bak)
+    except OSError:
+        backup = None
+
+    # ★ 原子写：先写临时文件再替换，避免写到一半掉电/被杀留下半截配置
+    #   （半截配置会让服务端启动直接 fatal —— 实测过：语法错 = 立刻退出）。
+    tmp = path.with_suffix(path.suffix + ".tmp")
+    try:
+        tmp.write_text(out_text, encoding="utf-8")
+        tmp.replace(path)
+    except OSError as e:
+        try:
+            tmp.unlink()
+        except OSError:
+            pass
+        raise RuntimeError(f"写 {path} 失败：{e}") from e
+
+    _det = ""
+    if changes:
+        _det = "已写入 " + "、".join(
+            f"{k} {v['from']}→{v['to']}" for k, v in changes.items()
+        )
+    if deduped:
+        _d = "；去掉重复行 " + "、".join(f"{k}×{n}" for k, n in sorted(deduped.items()))
+        _det = (_det + "（重启服务端后生效）" + _d) if _det else ("已清掉重复行" + _d + "（重启服务端后生效）")
+    elif _det:
+        _det += "（重启服务端后生效）"
+    return {
+        "ok": True,
+        "path": str(path),
+        "backup": backup,
+        "changes": changes,
+        "deduped": deduped,
+        "bytes": len(out_text.encode("utf-8")),
+        "detail": _det,
+    }
 
 def save_calendar(updates: dict[int, int], remielle: Path | None = None) -> dict:
     """把若干「入口下标 → zone_id」写进 CALENDAR.bin（先备份）。

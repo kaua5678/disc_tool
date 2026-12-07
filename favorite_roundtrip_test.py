@@ -17,7 +17,7 @@ from pathlib import Path
 
 from gear_io import build_bin_from_gear, load_gear, parse_message, verify_bin
 
-SAVE = Path(__file__).with_name("default_save.bin")
+SAVE = Path(__file__).with_name("default_save_legacy.bin")
 UID = 666
 
 results = []

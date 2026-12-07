@@ -51,12 +51,21 @@ def build_server_cmd(zig: Path, remielle: Path) -> list:
     except Exception:  # noqa: BLE001
         is_new = False
     if is_new:
-        bindir = remielle / "zig-out" / "bin"
-        for name in ("cecilia.exe", "remielle.exe"):
-            exe = bindir / name
-            if exe.is_file():
-                return [str(exe), "serve"]
-        print(f"[!] {bindir} 里没有 cecilia.exe / remielle.exe —— 先 zig build 编译。")
+        # ★★★ 2026-12-06：**别在这写候选列表** —— 服务端 exe 的三种布局
+        #   （源码树 zig-out/bin / 整合包 exe 直接在服务端目录 / 包根散放）
+        #   统一由 locate.server_exe_in() 判。以前这里只认 zig-out\bin\
+        #   → 好友那种包（<包>\cecilia\cecilia.exe）永远找不到 →
+        #   退化成 zig build（只编译不启动）→ 客户端连不上。
+        exe = None
+        try:
+            import locate
+            exe = locate.server_exe_in(remielle)
+        except Exception:  # noqa: BLE001
+            exe = None
+        if exe is not None:
+            return [str(exe), "serve"]
+        print(f"[!] {remielle} 下没找到 cecilia.exe（找过 zig-out/bin、包根、包根/cecilia）"
+              " —— 先 zig build 编译。")
         print("    （编译完还要再启动一次；这条命令只编译，不会把服务端起起来）")
         return [str(zig), "build"]
     return [str(zig), "build", "serve-all"]

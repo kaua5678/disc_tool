@@ -31,6 +31,12 @@ import zipfile
 from pathlib import Path
 from urllib.request import urlopen
 
+# ★★★ 2026-12-06：**顶部统一 import**。以前每个函数里各自 `import locate`，
+#   机械替换 / 别名混用之后会漏（真踩到：server_running() 里 `locate` 未定义
+#   → 抛 NameError → 判不出服务端在不在跑 → 启动退到最慢的路径）。
+#   locate.py 只依赖标准库，没有循环导入风险。
+import locate
+
 ROOT = Path(__file__).resolve().parent
 
 # ★ 控制台默认是 936(GBK)：打印 ✓ / ⚠ 这类字符会 UnicodeEncodeError 直接把脚本打死
@@ -322,26 +328,122 @@ def port_open_udp(port: int) -> bool:
         return False
 
 
-def port_open_tcp(port: int) -> bool:
-    """TCP 端口有没有在 listen（直接 connect 一次，比 Get-NetTCPConnection 快）。"""
+def port_open_tcp(port: int, timeout: float = 0.35) -> bool:
+    """TCP 端口有没有在 listen（直接 connect 一次，比 Get-NetTCPConnection 快）。
+
+    ★★ 2026-12-08（真 bug，连锁反应）：timeout 以前是 **1.5 秒**。
+      本机实测：连一个**没在听**的端口（20501 / 12401）会**超时**而不是立刻 RST
+      （Windows 防火墙把 SYN 丢了），于是每次探测都要死等 1.5 秒。
+      `server_running()` 新端要探两个端口 → **3 秒**；
+      `/api/health` 把它算进去 → **每次 2.2 秒**，于是连锁出三个问题：
+        ① `server_new_test.py` 的 3 秒超时正好卡在边界上 → 整个测试起不来；
+        ② 前端每次轮询 /api/health 都要等 2.2 秒，页面明显发木；
+        ③ app.py 判「服务端起来了没」根本来不及（见 app.py 的 health_ok）。
+
+      0.35 秒足够：**在监听**的端口 connect 是**瞬间完成**的（内核直接三次握手，
+      不等应用层 accept；实测 8765 是 0.001 秒），所以短超时不会误判「没在跑」；
+      **没在听**的端口要么立刻 RST、要么被丢包超时 —— 两种都是「不通」，早断早好。
+    """
     import socket as _socket
     try:
-        with _socket.create_connection(("127.0.0.1", port), timeout=1.5):
+        with _socket.create_connection(("127.0.0.1", port), timeout=timeout):
             return True
     except OSError:
         return False
 
+def detect_edition(remielle: Path | None = None) -> str:
+    """这个目录是哪一代端（"legacy" / "remielle2"）。
 
-def server_running(remielle: Path | None = None) -> bool:
-    """服务端在不在跑。
+    ★★ 2026-12-07 用户报「zig build 这个为何每次进去都要编译 / 编完了又进不去游戏」：
+      根因不是编译本身，而是**没人知道服务端已经在跑** —— 见 server_running()。
+      要按端挑端口，就必须先有一个「不管传不传目录都能判端」的统一入口。
+      传了目录：按目录判（旧端源码 / 新端源码都装着时必须用这个）。
+      没传：用 locate 解析出来的当前 remielle（= 工具正在连的那一端）。
+    """
+    try:
+        import locate
+    except Exception:  # noqa: BLE001
+        return "legacy"
+    target = remielle
+    if target is None:
+        try:
+            cfg = load_cfg()
+            target = Path(locate.resolve_paths(cfg).get("remielle") or "")
+        except Exception:  # noqa: BLE001
+            target = None
+    if not target:
+        return "legacy"
+    try:
+        is_new = locate.edition_of(Path(target)) == locate.EDITION_NEW
+    except Exception:  # noqa: BLE001
+        return "legacy"
+    if is_new:
+        return locate.EDITION_NEW
+
+    # ★★★ 2026-12-07（下）：朋友发来截图「[*] 服务端 : 没在跑」，可他的服务端明明开着。
+    #   根因：两代同时装着时 `config.remielle` 常常还指着**旧端源码**（留着查旧档），
+    #   而真正在跑的是 cecilia（新端）。只按这个目录判端 → 判成 legacy → 去问
+    #   UDP 20501/15810（新端是 TCP，永远没人监听）→ 永远「没在跑」。
+    #   所以目录说是旧端时，再看两处**旁证**，任一命中就按新端处理：
+    #     ① config.cecilia 指的目录是新端；
+    #     ② config.save_dir（或 locate 解析出的存档目录）是 players（新端存档结构）。
+    #   ★ 只在「传进来的目录**真实存在**」时才查旁证：路径都不存在（测试/误传）时
+    #     按目录判即可，别拿全局 config 去顶替它 —— 那会让人以为这个目录是新端。
+    try:
+        if not Path(target).is_dir():
+            return "legacy"
+    except Exception:  # noqa: BLE001
+        return "legacy"
+    try:
+        cfg = load_cfg()
+    except Exception:  # noqa: BLE001
+        cfg = {}
+    cec_cfg = str(cfg.get("cecilia") or "")
+    if cec_cfg:
+        try:
+            if Path(cec_cfg).is_dir() and locate.edition_of(Path(cec_cfg)) == locate.EDITION_NEW:
+                return locate.EDITION_NEW
+        except Exception:  # noqa: BLE001
+            pass
+    try:
+        sd = locate.resolve_paths(cfg).get("save_dir") or ""
+        if sd and locate.edition_of_save_dir(Path(sd)) == locate.EDITION_NEW:
+            return locate.EDITION_NEW
+    except Exception:  # noqa: BLE001
+        pass
+    return "legacy"
+
+
+def server_running(remielle: Path | None = None, edition: str | None = None) -> bool:
+    """服务端在不在跑。**整个工具唯一的实现**（app / remielle_patch / hadal 都调它）。
 
     ★ 2026-11-14：旧端靠 ctl UDP 15810 判断；**新端没有 ctl**，只能看 gateway 的 TCP 20501。
       （别拿 15810 判新端 —— 它永远不通，脚本会误以为服务端没起，反复重开。）
+
+    ★★ 2026-12-07 修「每次都要 zig build、编完还进不去游戏」：
+      以前 app.server_running() / remielle_patch.server_running() / hadal.is_server_running()
+      **各写了一份**「只看 UDP 15810」的判据。新端（cecilia）压根没有 15810，于是：
+        ① app 认为服务端没跑 → 走 start_game_stack() → launch.py（**不带 --no-server**）
+        ② launch.py 无条件 zig build
+        ③ install 要覆盖**正在运行**的 zig-out/bin/cecilia.exe → Windows 拒绝
+           （实测：failed updating file ... AccessDenied，Build Summary 4/6，退出码 1）
+        ④ launch.py 直接 return 1 —— 服务端没起、客户端也没开 = 「编完了又进不去游戏」
+      所以判端 + 端口这件事只能有一份实现。
     """
+    if edition is None:
+        edition = detect_edition(remielle)
+    if edition == locate.EDITION_NEW:
+        # 新端没有 ctl/15810：看 gateway TCP 20501 与 http 12401。
+        # ★★ 2026-12-07（下）：以前要求**两个都**监听才叫「在跑」。可 http 那条
+        #   起得比 gateway 慢、或者被别的东西占了端口时，就会出现「服务端明明开着、
+        #   工具说没在跑」（朋友发来的截图正是这句）。gateway 20501 才是客户端真正连的
+        #   那个；它在一个就说明服务端活着，绝不能因此判死。
+        if port_open_tcp(NEW_TCP_PORTS[1] if len(NEW_TCP_PORTS) > 1 else 20501):
+            return True
+        return port_open_tcp(NEW_TCP_PORTS[0])
     tcp, udp = ports_for(remielle) if remielle else (TCP_PORTS, UDP_PORTS)
     if udp:
         return all(port_open_udp(p) for p in udp)
-    # 新端：http 12401 与 gateway 20501 都在才算齐
     return all(port_open_tcp(p) for p in tcp)
 
 
@@ -414,14 +516,72 @@ def run_zig_build(zig: str, remielle: Path) -> bool:
     except Exception:  # noqa: BLE001
         is_new = False
     if is_new:
-        exe = remielle / "zig-out" / "bin" / "cecilia.exe"
-        print(f"    cecilia: {exe}  {'OK' if exe.is_file() else '缺失!'}"
-              "（新端没有 rmctl，危局期数只能改 defaults/cecilia.zon 后重编）")
+        # ★ 服务端 exe 由 locate.server_exe_in() 统一判（源码树 / 整合包 / 包根散放三种布局）
+        exe = None
+        try:
+            import locate as _loc2
+            exe = _loc2.server_exe_in(remielle)
+        except Exception:  # noqa: BLE001
+            exe = None
+        print(f"    cecilia: {exe or (remielle / 'zig-out' / 'bin' / 'cecilia.exe')}"
+              f"  {'OK' if exe else '缺失!'}"
+              "（新端没有 rmctl，危局期数改 cecilia.zon 后重启服务端）")
     else:
         rmctl = remielle / "zig-out" / "bin" / "rmctl.exe"
         print(f"    rmctl: {rmctl}  {'OK' if rmctl.is_file() else '缺失!'}")
     return True
 
+
+def newest_source_mtime(remielle: Path) -> float:
+    """源码树里最新的那个 mtime（用来判断 exe 是不是已经过期）。
+
+    只扫**编译时会嵌进去**的东西：build.zig / build.zig.zon / src 下 .zig /
+    defaults 下 .zon / assets 下 .bin|.zon。
+    """
+    newest = 0.0
+    root = Path(remielle)
+    files = [root / "build.zig", root / "build.zig.zon"]
+    for sub, pats in (("src", ("*.zig",)),
+                      ("defaults", ("*.zon",)),
+                      ("assets", ("*.bin", "*.zon"))):
+        base = root / sub
+        if not base.is_dir():
+            continue
+        for pat in pats:
+            try:
+                files.extend(base.rglob(pat))
+            except OSError:
+                continue
+    for f in files:
+        try:
+            if f.is_file():
+                newest = max(newest, f.stat().st_mtime)
+        except OSError:
+            continue
+    return newest
+
+
+def needs_rebuild(remielle: Path, exe: Path) -> tuple[bool, str]:
+    """要不要重编：(需要?, 理由)。exe 不存在或比源码旧 → 需要。
+
+    ★ 2026-12-07 用户问「这个为何每次进去都要编译」：以前是**无条件** zig build。
+      现在先比 mtime —— 没改过源码就跳过编译直接起服务端。
+    """
+    if not exe.is_file():
+        return True, f"{exe.name} 不存在（还没编译过）"
+    try:
+        exe_mtime = exe.stat().st_mtime
+    except OSError as e:
+        return True, f"读不到 {exe.name} 的 mtime：{e}"
+    newest = newest_source_mtime(remielle)
+    if newest <= 0:
+        return True, "读不到源码 mtime（保守起见编一次）"
+    if newest > exe_mtime:
+        return True, ("源码比 %s 新（%s > %s）" % (
+            exe.name,
+            time.strftime("%m-%d %H:%M", time.localtime(newest)),
+            time.strftime("%m-%d %H:%M", time.localtime(exe_mtime))))
+    return False, f"源码不比 {exe.name} 新"
 
 def start_server(zig: str, remielle: Path, wait_s: int = 90) -> bool:
     """起服务端，**带可见窗口**，让战斗结算报告（伤害占比）能看见。
@@ -434,7 +594,7 @@ def start_server(zig: str, remielle: Path, wait_s: int = 90) -> bool:
       `server_console.py`（窗口 + 日志双写，等价 tee）。
     """
     if server_running(remielle):
-        print("[*] 服务端已经在跑（15810/udp 已 bind），直接复用。")
+        print("[*] 服务端已经在跑（新端 TCP 12401+20501 / 旧端 UDP 20501+15810 已 bind），直接复用。")
         print("    ⚠ 但战斗结算报告只打在**当时的那个窗口**里；看不见就关掉重开本脚本。")
         return True
 
@@ -615,6 +775,9 @@ def main() -> int:
     ap.add_argument("--client", action="store_true",
                     help="这次强制开客户端（覆盖 config.json 的 launch_game）")
     ap.add_argument("--yes", action="store_true", help="需要下载 zig 时不再询问")
+    ap.add_argument("--force-build", action="store_true",
+                    help="无条件 zig build（默认只在 exe 缺失/比源码旧时才编；"
+                         "服务端在跑时编译大概率 AccessDenied，因为 exe 被锁）")
     ap.add_argument("--wait", type=int, default=90, help="等服务端就绪的秒数（默认 90）")
     args = ap.parse_args()
 
@@ -657,16 +820,32 @@ def main() -> int:
         print(f"[*] 启动参数: {' '.join(_ca)}   （config.json 的 client_args）")
     else:
         print("[*] 启动参数: （无）—— 想在启动时传参就在 config.json 加 \"client_args\": [...]")
-    print(f"[*] 服务端  : {'在跑' if server_running(remielle) else '没在跑'}")
+    # ★ 2026-12-07（下）：这行以前只印「在跑 / 没在跑」，朋友看到「没在跑」时无从判断
+    #   是真没起、还是我们问错了端口。现在把**判据**一起印出来（哪个端口通/不通）。
+    _srv = server_running(remielle)
+    _ed = detect_edition(remielle)
+    try:
+        _probe = (f"TCP 20501={'y' if port_open_tcp(20501) else 'N'}"
+                  f" 12401={'y' if port_open_tcp(12401) else 'N'}"
+                  if _ed == locate.EDITION_NEW else
+                  f"UDP 20501={'y' if port_open_udp(20501) else 'N'}"
+                  f" 15810={'y' if port_open_udp(15810) else 'N'}")
+    except Exception:  # noqa: BLE001
+        _probe = "?"
+    print(f"[*] 服务端  : {'在跑' if _srv else '没在跑'}  （按{'新端' if _ed == 'remielle2' else '旧端'}判：{_probe}）")
     try:
         import locate as _loc
         _is_new = _loc.edition_of(remielle) == _loc.EDITION_NEW
     except Exception:  # noqa: BLE001
         _is_new = False
     if _is_new:
-        _cex = remielle / "zig-out" / "bin" / "cecilia.exe"
-        print(f"[*] 服务端  : cecilia.exe  {'OK' if _cex.is_file() else '(还没编译)'}"
-              "  · 新端无 rmctl，危局期数改 defaults/cecilia.zon 后重编")
+        # ★ 三种布局统一走 locate.server_exe_in()（好友包 exe 直接在 cecilia\ 下）
+        try:
+            _cex = _loc.server_exe_in(remielle)
+        except Exception:  # noqa: BLE001
+            _cex = None
+        print(f"[*] 服务端  : {_cex or '(没找到 cecilia.exe)'}  {'OK' if _cex else '(还没编译)'}"
+              "  · 新端无 rmctl，危局期数改 cecilia.zon 后重启服务端")
     else:
         rmctl = remielle / "zig-out" / "bin" / "rmctl.exe"
         print(f"[*] rmctl   : {rmctl}  {'OK' if rmctl.is_file() else '(还没编译)'}")
@@ -676,25 +855,57 @@ def main() -> int:
         return 0
 
     # 1) zig
-    if not (args.no_build and rmctl.is_file()):
+    # ★ 2026-12-07：这里以前写的是 `if not (args.no_build and rmctl.is_file())` ——
+    #   而 rmctl 只在**旧端**分支里赋过值，新端（cecilia 没有 rmctl）走到这儿直接
+    #   UnboundLocalError（用户带 --no-build 点「▶ 启动游戏」时 100% 复现）。
+    #   现在按端取「本端的产物 exe」，不再引用可能不存在的 rmctl。
+    edition = detect_edition(remielle)
+    # ★★★ 2026-12-06：新端的产物 exe 有**三种布局**（源码树 zig-out/bin / 整合包
+    #   exe 直接在服务端目录 / 包根散放）。以前这里写死 zig-out/bin/cecilia.exe
+    #   → 好友包永远判「还没编译」→ 每次进来都走 zig build → 只编译不启动。
+    #   统一由 locate.server_exe_in() 判。
+    if edition == locate.EDITION_NEW:
+        try:
+            import locate as _loc3
+            _found = _loc3.server_exe_in(remielle)
+        except Exception:  # noqa: BLE001
+            _found = None
+        built_exe = _found or (remielle / "zig-out" / "bin" / "cecilia.exe")
+    else:
+        built_exe = remielle / "zig-out" / "bin" / "rmctl.exe"
+    if not (args.no_build and built_exe.is_file()):
         zig = ensure_zig(remielle, args.yes)
         if not zig:
             print("[!] 没有 zig，编译不了。（--no-build 可以跳过这一步）")
             return 1
 
     # 2) build
-    if not args.no_build:
-        if not run_zig_build(zig, remielle):
-            return 1
-    else:
+    #   ★★ 2026-12-07 两个真 bug（用户报「这个为何每次进去都要编译 / 编完了又进不去游戏」）：
+    #     ① **服务端在跑时绝不能编译**：新端服务端就是 zig-out/bin/cecilia.exe 本身，
+    #        install 要覆盖它 → Windows 拒绝（实测 AccessDenied，退出码 1）→ 这里 return 1
+    #        → 服务端没起、客户端也没开。
+    #     ② 没改源码时也不该编：先比 exe 与源码的 mtime（needs_rebuild）。
+    serving = server_running(remielle)
+    if args.no_build:
         print("[*] --no-build：跳过编译")
         if zig is None:
             zig, _ = find_zig(remielle)
+    elif serving and not args.force_build:
+        print("[*] 服务端已经在跑：跳过 zig build（运行中的 cecilia.exe 被锁，编译必然失败）。")
+        print("    真要重编：先关掉服务端窗口再跑一次，或加 --force-build 强试。")
+    else:
+        want, why = needs_rebuild(remielle, built_exe)
+        if want or args.force_build:
+            print(f"[*] 需要编译：{why}" if want else "[*] --force-build：强制编译")
+            if not run_zig_build(zig, remielle):
+                return 1
+        else:
+            print(f"[*] 跳过 zig build：{why}（要强制重编加 --force-build）")
 
     # 3) 服务端
     if not args.no_server:
         if not zig:
-            print("[!] 起 serve-all 也需要 zig（它是个 run 步骤，不产出 exe）。")
+            print("[!] 起服务端也要 zig（旧端 serve-all 是 run 步骤；新端没编译时要先 build）。")
             return 2
         if not start_server(zig, remielle, args.wait):
             return 2

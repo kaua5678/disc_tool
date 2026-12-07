@@ -39,7 +39,7 @@ from gear_io import (  # noqa: E402
     verify_bin,
 )
 
-SAVE = Path(__file__).with_name("default_save.bin")
+SAVE = Path(__file__).with_name("default_save_legacy.bin")
 UID = 666
 
 results = []

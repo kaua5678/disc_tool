@@ -66,6 +66,11 @@ from __future__ import annotations
 import struct
 from pathlib import Path
 
+# ★★★ 2026-12-06：新端口径改成 cecilia（上游 2026-11-29 就改名了）。
+#   老值 "remielle2" 只在**读**时认（用户草稿/config 里可能还有），写出统一用新名。
+NEW_FORMAT_NAME = "cecilia"
+NEW_FORMAT_ALIASES = (NEW_FORMAT_NAME, "remielle2")
+
 # 当前写盘版本（cecilia / CNBetaWin3.5.1）。读的时候 10..15 都认。
 FILE_VERSION = 15
 MIN_VERSION = 10
@@ -131,14 +136,36 @@ LAYOUTS: dict[int, Layout] = {
 }
 
 
+# 旧端 protobuf 存档的开头几个字节（实测 USD_666.bin 前 4 字节 = 0x3C080C0A = 1007160330）。
+#   用来把「版本不符」这条报错变得可操作：分清「版本太老」和「这根本是旧端档」。
+LEGACY_PROTOBUF_MAGICS = (1007160330, 0x0A0C083C, 888345210, 1045348498)
+
+
+def _looks_like_legacy_protobuf(version: int) -> bool:
+    """这个「版本号」其实是旧端 protobuf 的开头字节吗？
+
+    ★ 2026-12-08（现象 C）：朋友把旧端 USD_666.bin 直接改名成
+      `cecilia-storage/players/1.bin`，服务端读它时报
+      「save file version mismatch, expected: 15, got: 1007160330」，
+      客户端反复重试登录 —— 用户看着像「死锁」。
+      工具这边要能一眼看出「这是旧端档，不是新端档」。
+    """
+    return int(version) in LEGACY_PROTOBUF_MAGICS
+
+
 def layout_of(version: int) -> "Layout":
     lay = LAYOUTS.get(int(version))
     if lay is None:
+        if _looks_like_legacy_protobuf(version):
+            raise StorageError(
+                f"这不是新端存档：文件开头是旧端 protobuf 的字节（{version}）。"
+                f"新端存档的 file_version 应该是 10..{FILE_VERSION} 之一。"
+                "旧端档（USD_*.bin）请用工具的「导入 bin」自动转换，"
+                "或者直接删掉这个文件、让服务端自己造一份新档。")
         raise StorageError(
             f"存档版本不符：期望 10..{FILE_VERSION} 之一，实际 {version}"
             "（这是旧端 USD_*.bin？那要用旧格式读）")
     return lay
-
 
 # ---------------------------------------------------------------- bits
 
@@ -552,7 +579,7 @@ def verify(data: bytes, known_item_ids: set[int] | None = None,
     try:
         st = parse_storage(data)
     except StorageError as e:
-        return {"ok": False, "problems": [str(e)], "warnings": [], "format": "remielle2"}
+        return {"ok": False, "problems": [str(e)], "warnings": [], "format": NEW_FORMAT_NAME}
 
     eq = {e["uid"]: e for e in st["equipment"]}
     wp = {w["uid"]: w for w in st["weapons"]}
@@ -594,7 +621,7 @@ def verify(data: bytes, known_item_ids: set[int] | None = None,
                             "若是手输猜的 id，服务端读档可能 panic）")
 
     return {"ok": not problems, "problems": problems, "warnings": warnings,
-            "format": "remielle2", "version": st["version"],
+            "format": NEW_FORMAT_NAME, "version": st["version"],
             "avatars": len(st["avatars"]), "weapons": len(st["weapons"]),
             "equipment": len(st["equipment"])}
 

@@ -206,7 +206,10 @@ def main() -> int:
 
         # ---- 写盘真的落到指定目录（沙箱）----
         target = rem32 / "Persistent" / "LocalStorage"
-        seed = ROOT / "default_save.bin"
+        # ★ 2026-12-07：`default_save.bin` 现在是**新端 v15**（用户要求「默认直接就是新端」）。
+        #   这两个测试的沙箱是**旧端**（Persistent/LocalStorage + USD_666.bin），
+        #   所以基准档必须用旧端样本 `default_save_legacy.bin`，否则读档直接报 wire 7。
+        seed = ROOT / "default_save_legacy.bin"
         if seed.exists():
             shutil.copy2(seed, target / "USD_666.bin")
             # ★★ 2026-12-06：种子档可能带 Windows **只读**属性（用户给的那份就是），

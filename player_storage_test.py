@@ -161,7 +161,7 @@ def main() -> int:  # noqa: C901
     # ---- 7. verify ----
     v = ps.verify(raw)
     ok("verify: 干净档 ok=True 且无 problems", v["ok"] and not v["problems"], str(v["problems"]))
-    ok("verify: format 标成 remielle2", v["format"] == "remielle2")
+    ok("verify: format 标成 cecilia", v["format"] == "cecilia")
     v2 = ps.verify(raw, known_item_ids={31041})   # 31442/34306 不在表里
     ok("verify: 表外 itemId 只进 warnings，不影响 ok",
        v2["ok"] and len(v2["warnings"]) == 1, str(v2["warnings"])[:80])
@@ -176,7 +176,7 @@ def main() -> int:  # noqa: C901
                                stat_names={11103: "生命值", 20103: "暴击率"})
         ok("gear2: 角色/音擎/背包数", (len(g["agents"]), len(g["weapons"]), g["bagCount"]) == (2, 2, 1),
            f"{len(g['agents'])}/{len(g['weapons'])}/{g['bagCount']}")
-        ok("gear2: format 标成 remielle2", g["format"] == "remielle2")
+        ok("gear2: format 标成 cecilia", g["format"] == "cecilia")
         a = next(x for x in g["agents"] if x["id"] == 1011)
         ok("gear2: 角色 60 级 / 命座 6 / 潜能 3", (a["level"], a["talents"], a["awaken"]) == (60, 6, 3))
         ok("gear2: 1 号位拿到套装名", a["discs"][0]["suitName"] == "啄木鸟电音")

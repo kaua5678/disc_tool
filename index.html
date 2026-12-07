@@ -483,7 +483,7 @@ button:active:not(:disabled){transform:translateY(1px)}
         <button class="ghost" id="btnLoadDefault" title="载入项目内置的默认档（USD_666 种子）">载入默认档</button>
         <button class="ghost" id="btnRegenData" title="客户端升级后从 remielle 资源重建角色/套装/武器表" data-page-node-id="ibI30emmMAxbPcFmG2MgNu">重生成资源表</button>
         <button class="ghost" id="btnClearLocal" title="清空浏览器里的本地存档缓存">清空本地缓存</button>
-        <button class="ghost" id="btnHadal" title="改危局/试炼/式舆各入口指向的副本期数（rmctl mod-hadal-entrance），需要服务端在跑">危局期数</button>
+        <button class="ghost" id="btnHadal" title="改危局/试炼/式舆各入口指向的副本期数（写服务端的 cecilia.zon，改完要重启服务端）">危局期数</button>
         <button class="ghost" id="btnBattle" title="看最近几场战斗各角色的伤害/失衡/异常/治疗/护盾占比（从服务端日志解析，不需要客户端在跑）">战斗战绩</button>
         <button class="ghost" id="btnBattleCard" title="本地解析战斗日志，出 C 图（角色伤害占比）/ D 图（伤害来源）/ E 图（失衡窗口）；不联网、不上传">战绩卡</button>
       </div>
@@ -549,7 +549,13 @@ const G = {
   // ★ 2026-11-14：当前连接的端版本（legacy = 旧端 USD_*.bin / remielle2 = 新端 <uid>.bin）。
   //   由 applyGear 从后端返回的 format 字段带进来，UI 据此隐藏「服务端根本不存」的项
   //   （新端的驱动盘等级/星级、音擎等级/星级、整个邦布面板都没有对应字段）。
-  saveFormat: "legacy",
+  // ★★★ 2026-12-06：新端口径改成 cecilia（上游 2026-11-29 就改名了）。
+  //   **老值 "remielle2" 必须继续认** —— 它被写进 localStorage 草稿，
+  //   只认新名会让老草稿被判成旧端 → 音擎/盘 uid 偏移算错 → 穿戴关系全乱
+  //   （2026-12-08 真踩过，见 AGENTS.md）。
+  saveFormat: "legacy",   // "cecilia" 或 "legacy"；老值 "remielle2" 载入时会被规范化
+  // 新端格式名（新口径）。老值 remielle2 视为同一端。
+  // 注：isNewFmt / normalizeFmt 定义在下方工具函数区
   // 撤销/重做
   history: [],
   histIdx: -1,
@@ -558,7 +564,7 @@ const G = {
 
 /** 新端（xeon 重写版）？统一入口，别在各处散着写字符串比较。 */
 function isNewSave() {
-  return G.saveFormat === "remielle2";
+  return isNewFmt(G.saveFormat);
 }
 
 /** 新端写死在服务端 pack.zig 里的常量（改存档没用，这里只用于显示）。 */
@@ -855,6 +861,27 @@ function clearWork() {
  * 用 origRaw 的头 4 字节判断：新端存档的 file_version 是 10..15 的小端 u32，
  * 旧端 protobuf 开头不是这个范围。猜不出来就返回 null（前端按 legacy 处理）。
  */
+// ★★★ 2026-12-06：端标识的新口径。上游 2026-11-29 把 remielle 改名成 cecilia，
+//   代码里却一直叫 "remielle2"（= remielle 第 2 代），等于把新端绑在旧端名字上。
+//   **老值 "remielle2" 必须继续认**：它被写进 localStorage 草稿（serializeWork），
+//   只认新名会让老草稿被判成旧端 → 音擎/盘 uid 偏移算错 → 穿戴关系全乱
+//   （2026-12-08 真踩过，见 AGENTS.md「草稿必须带端版本」）。
+const FMT_NEW = "cecilia";
+const FMT_LEGACY = "legacy";
+const FMT_NEW_ALIASES = [FMT_NEW, "remielle2"];
+
+function isNewFmt(v) {
+  return FMT_NEW_ALIASES.indexOf(String(v || "").toLowerCase()) >= 0;
+}
+
+function normalizeFmt(v) {
+  const s = String(v || "").toLowerCase();
+  if (isNewFmt(s)) return FMT_NEW;
+  if (s === FMT_LEGACY) return FMT_LEGACY;
+  return FMT_LEGACY;
+}
+
+
 function guessFormatFromOrigRaw(origRaw) {
   if (!origRaw) return null;
   try {
@@ -862,7 +889,7 @@ function guessFormatFromOrigRaw(origRaw) {
     if (bin.length < 4) return null;
     const v = (bin.charCodeAt(0) | (bin.charCodeAt(1) << 8)
       | (bin.charCodeAt(2) << 16) | (bin.charCodeAt(3) << 24)) >>> 0;
-    return (v >= 10 && v <= 15) ? "remielle2" : "legacy";
+    return (v >= 10 && v <= 15) ? FMT_NEW : "legacy";
   } catch (e) { return null; }
 }
 function restoreWork() {
@@ -971,7 +998,7 @@ async function loadDefaultSeed() {
       } else {
         toast("已载入默认档");
       }
-      log(`已载入默认档（${data.format === "remielle2" ? "新端 v15" : "旧端"}，目标 uid ${seedUid}）：`
+      log(`已载入默认档（${isNewFmt(data.format) ? "新端 v15" : "旧端"}，目标 uid ${seedUid}）：`
           + `${data.gear.agents.length} 角色 · ${data.gear.weapons.length} 武器 · ${data.gear.bagDiscs.length} 背包盘`);
     } else {
       log("默认档解析失败：" + (data.error || "?"), "err");
@@ -1070,7 +1097,7 @@ async function deployToLocalInner() {
     //   现在：**自动降级成「导出 bin（下载）」**（导出不需要存档目录），
     //   并说清文件该放到哪（按工作集的真实格式给路径）。
     //   用户原话：「他暂时重新下载服务器，这时候能让他改盘子导出吗」→ 能。
-    const isNew = G.saveFormat === "remielle2";
+    const isNew = isNewFmt(G.saveFormat);
     const where = isNew
       ? "新端服务端的 cecilia-storage\\players\\ 目录（文件名就是 <uid>.bin）"
       : "私服的 Persistent\\LocalStorage\\ 目录";
@@ -4008,7 +4035,7 @@ function applyRetrofit(ag, changed, stat) {
 function updateExportWhere() {
   const el = $("exportWhere");
   if (!el) return;
-  const isNew = G.saveFormat === "remielle2";
+  const isNew = isNewFmt(G.saveFormat);
   el.innerHTML = isNew
     ? '导入 = 选文件；导出 = 浏览器下载（不会写进任何游戏目录）。<br>'
       + '下载后把文件放到新端服务端目录的 <code>cecilia-storage/players/</code> '
@@ -4043,7 +4070,7 @@ function applyGear(g) {
   const roster = (S.roster || []).map(r => ({ id: r.id, name: r.name }));
   const nameById = Object.fromEntries(roster.map(r => [r.id, r.name]));
   // ★ 2026-11-14：先认端版本 —— 后面一堆渲染分支要看它（新端不存盘等级/星级、没有邦布）
-  G.saveFormat = g.format === "remielle2" ? "remielle2" : "legacy";
+  G.saveFormat = normalizeFmt(g.format);
   // 记下磁盘存档此刻的时间戳：以后写盘前拿来比对，防止「一个拿着旧工作集的页面覆盖别处的改动」
   G.diskMtime = (typeof g.mtime === "number") ? g.mtime : null;
   G.diskWarned = false;   // 新基线，上一轮的「被别处改过」警告作废
@@ -4271,10 +4298,10 @@ async function refreshHealth() {
   try {
     const d = await api("/api/health");
     let txt, cls = "badge ";
-    // ★ 徽章分三态，别把「rmctl 缺失」和「存档目录不存在」混成一个 err：
-    //   rmctl 只影响危局/在线功能，**不影响**部署存档；存档目录才是部署的前提。
+    // ★★ 2026-12-06：**旧端已彻底退役**（remielle → cecilia 是迭代，不是平行）。
+    //   新端没有 rmctl / ctl / CALENDAR.bin —— 所以**不再**因为 rmctl 缺失而报 warn。
+    //   徽章只看「存档目录在不在」（部署存档的前提）。
     if (d.saveDirOk === false) { txt = "存档目录不存在"; cls += "err"; }
-    else if (!d.rmctl) { txt = `rmctl 缺失（不影响部署存档）`; cls += "warn"; }
     else { txt = `本地服务 OK · ${d.version || "资源版本未知"}`; cls += "ok"; }
     const badge = $("health");
     badge.textContent = txt;
@@ -4284,8 +4311,7 @@ async function refreshHealth() {
     badge.title = [
       d.version ? `资源表：${d.version}` : "",
       d.gameRootPath ? `游戏根：${d.gameRootPath}` : "游戏根：未探测到",
-      d.remiellePath ? `remielle：${d.remiellePath}` : "remielle：未探测到",
-      d.rmctlPath ? `rmctl：${d.rmctlPath}` : "rmctl：未找到（remielle 没编译？）",
+      d.remiellePath ? `服务端：${d.remiellePath}` : "服务端：未探测到",
       d.saveDir ? `存档目录：${d.saveDir}${d.saveDirOk === false ? "（不存在！）" : ""}` : "存档目录：未找到",
       d.clientPath ? `客户端（探测）：${d.clientPath}` : "客户端（探测）：未找到",
       // ★ 2026-12-08：clientPath 是 locate.client_in() 的探测值，clientRunPath 才是
@@ -4619,7 +4645,7 @@ function agentCodeById(avatarId) {
 /** 当前端版本下的存档文件名（新端 `<uid>.bin` / 旧端 `USD_<uid>.bin`）。
  *  只是**显示**用：以前日志和弹窗一律写 `USD_<uid>.bin`，新端用户看着对不上号。 */
 function saveFileNameLabel(uid) {
-  return (G.saveFormat === "remielle2" ? `${uid}.bin` : `USD_${uid}.bin`);
+  return (isNewFmt(G.saveFormat) ? `${uid}.bin` : `USD_${uid}.bin`);
 }
 
 async function resolveBootUid() {
@@ -4888,7 +4914,7 @@ function renderPathsModal(info) {
     <div class="modal" style="width:760px;max-height:90vh;overflow:auto">
       <h3>路径设置</h3>
       <div class="hint" style="line-height:1.65">
-        工具需要知道 <b>remielle 在哪</b>（读资源表、存档、rmctl）和 <b>游戏根在哪</b>（开客户端）。
+        工具需要知道 <b>cecilia 在哪</b>（读资源表、存档）和 <b>游戏根在哪</b>（开客户端）。
         默认会自动扫盘，扫不到就<b>在这里手动指定一次</b>——写进 <code>config.json</code>，下次也记得。
         <b>不会改游戏里的任何文件。</b>
       </div>
@@ -4896,9 +4922,8 @@ function renderPathsModal(info) {
       <h4>当前生效</h4>
       ${pathRow("游戏根", info.gameRoot, !!info.gameRoot, "客户端 exe（remielle.exe）所在目录")}
       ${pathRow("remielle", info.remielle, !!info.remielleOk, "服务端源码目录，含 assets/filecfg 与 Persistent")}
-      ${pathRow("rmctl", info.rmctl, !!info.rmctlOk, "remielle/zig-out/bin/rmctl.exe；没有就先 zig build")}
       ${pathRow("存档目录", info.saveDir, !!info.saveDirOk,
-        info.saveFormat === "remielle2" ? "cecilia-storage/players，<uid>.bin 在这"
+        isNewFmt(info.saveFormat) ? "cecilia-storage/players，<uid>.bin 在这"
                                          : "remielle/Persistent/LocalStorage，USD_<uid>.bin 在这")}
       ${pathRow("客户端", info.client, !!info.clientOk, "优先 remielle.exe（thaumloader），不是 ZenlessZoneZeroBeta.exe")}
       <div class="hint" style="margin-top:4px">
@@ -4910,9 +4935,9 @@ function renderPathsModal(info) {
 
       <h4 style="margin-top:14px">① 手动指定（推荐：直接粘贴路径）</h4>
       <div class="hint" style="line-height:1.6">
-        这些都能直接粘：<b>游戏根</b>（<code>D:\\zzz\\3.2</code>）、<b>remielle 目录</b>
-        （<code>D:\\zzz\\3.2\\remielle</code>）、<code>rmctl.exe</code>、存档目录
-        <code>…\\Persistent\\LocalStorage</code>。给游戏根的<b>上一层</b>也行（会自动往下找）。
+        这些都能直接粘：<b>游戏根</b>（<code>D:\\zzz\\3.2</code>）、<b>cecilia 目录</b>
+        （<code>D:\\zzz\\3.2\\cecilia</code>）、存档目录
+        <code>…\\cecilia-storage\\players</code>。给游戏根的<b>上一层</b>也行（会自动往下找）。
       </div>
       <div class="row" style="margin-top:6px;display:flex;gap:8px">
         <input id="pathInput" placeholder="例如 D:\\zzz\\3.2  或  D:\\zzz\\3.2\\remielle" style="flex:1">
@@ -4950,49 +4975,6 @@ function renderPathsModal(info) {
       </div>
       <div class="gen-pv" id="rgOut" style="display:none"></div>
 
-      <h4 style="margin-top:16px">④ 服务端补丁（战绩卡需要）</h4>
-      <div class="hint" style="line-height:1.65">
-        战绩卡要读<b>结算 pb</b>，但 remielle 默认<b>不会把 pb 存下来</b>（<code>endBattle</code> 只打日志）。
-        打这个补丁后，每场战斗结束会自动落一份
-        <code>Persistent/LocalStorage/endbattle_&lt;时间戳&gt;.pb</code>，
-        「战绩卡 → 本次会话」就能直接出完整卡（C/D/E 图），<b>不需要第三方日志插件</b>。
-      </div>
-      <div class="hint" style="line-height:1.6;color:var(--muted)">
-        只加不改：不动结算逻辑，写盘失败也不影响游戏。打之前会自动备份源码到
-        <code>remielle_patch_backup_&lt;时间戳&gt;/</code>，可以一键还原。<br>
-        <b>顺带会跑一次 <code>zig build</code></b> —— 如果你的 <code>rmctl.exe</code> 还没编译过
-        （顶部徽章显示「rmctl 缺失」），这一步也会把它编出来。
-      </div>
-      <div class="hint" id="rpStat" style="margin-top:6px">检查中…</div>
-      <div class="acts" style="justify-content:flex-start;margin-top:6px">
-        <button class="ghost" id="rpApply">打补丁</button>
-        <button class="ghost" id="rpRestart" title="停掉 gamesv 再用 zig build serve-all 重新起（改完源码必须重启才生效）">重启服务端</button>
-        <button class="ghost" id="rpRevert" title="从最近一次备份还原源码">还原</button>
-      </div>
-      <div class="gen-pv" id="rpOut" style="display:none"></div>
-
-      <h4 style="margin-top:16px">⑤ 清理</h4>
-      <div class="hint" style="line-height:1.65">
-        跑久了会堆下两类中间产物，这里可以收拾掉：
-        <br>· <b>结算 pb</b>（<code>Persistent/LocalStorage/endbattle_*.pb</code>）——
-        每打一场落一个，每个才 1 KB 但会无限堆。
-        <b>删掉不会丢战绩</b>（战绩表读的是服务端日志），只是以后想「出战绩卡」时
-        那几场没有原始 pb 了。
-        <br>· <b>补丁源码备份</b>（<code>remielle_patch_backup_*</code>）——
-        每打一次补丁多一个，「还原」只认最新那份，旧的纯占地方。
-      </div>
-      <div class="hint" style="margin-top:6px;color:var(--muted)">
-        <b>绝不碰</b>：<code>USD_*.bin</code>（你的存档）、<code>CALENDAR.bin</code>（危局期数）、
-        <code>GENERAL_DATA.bin</code>、源码和图片。<br>
-        默认每类<b>保留最新 1 个</b>；先「看看能清什么」，确认了再点删除。
-      </div>
-      <div class="hint" id="clStat" style="margin-top:6px">检查中…</div>
-      <div class="acts" style="justify-content:flex-start;margin-top:6px">
-        <button class="ghost" id="clScan">看看能清什么</button>
-        <button class="ghost" id="clRun" disabled>清理（各留最新 1 个）</button>
-      </div>
-      <div class="gen-pv" id="clOut" style="display:none"></div>
-
       <div class="acts">
         <button class="ghost" id="pathClose">关闭</button>
       </div>
@@ -5001,8 +4983,6 @@ function renderPathsModal(info) {
 
   const out = $("pathTestOut");
   const scanOut = $("pathScanOut");
-  const rpOut = $("rpOut");
-  const rpStat = $("rpStat");
 
   // ---- 服务端源码版本（git）----
   const rgStat = $("rgStat"), rgOut = $("rgOut");
@@ -5101,199 +5081,10 @@ function renderPathsModal(info) {
     await loadGitInfo(false);
   };
 
-  // ---- 服务端补丁状态 ----
-  async function refreshPatch() {
-    try {
-      const r = await fetch(API + "/api/remielle/patch/status").then((x) => x.json());
-      if (!r.ok) {
-        // 常见：朋友拿的是群友编译好的成品（只有 exe，没源码）→ 说清楚，别让人乱点
-        const why = r.detail || r.error || "读不到状态";
-        rpStat.innerHTML = `<span style="color:var(--warn);white-space:pre-wrap;line-height:1.6">${esc(why)}</span>`;
-        const can = r.hasBuildScript && r.hasGamesvSource;
-        $("rpApply").disabled = !can;
-        $("rpRestart").disabled = false;   // 重启不需要源码
-        $("rpRevert").disabled = !can;
-        return;
-      }
-      $("rpApply").disabled = false;
-      $("rpRevert").disabled = false;
-      // ★ 老版本补丁（11.6~11.12）没改 build.zig → rmctl.exe 编不出来。
-      //   这种状态不能说「✓ 已打补丁」就完事，要让用户知道再点一次就好。
-      const staleRmctl = r.patched && r.rmctlInstalled === false;
-      // ★ 「补丁只打了一半」以前和「没打」长得一模一样（只看 quest.zig），
-      //   而 git 一直报「有本地改动」→ 用户反复点「还原」也没用（2026-11-02 现场）。
-      const partial = r.partial
-        ? `<br><span style="color:var(--warn);line-height:1.6">⚠ 补丁只打了<b>一半</b>：
-           ${esc((r.patchedFiles || []).join("、"))} 里有补丁，其余没有。
-           这会让 <code>git pull</code> 一直报「有本地改动」。点「还原」可一次撤干净。</span>`
-        : "";
-      rpStat.innerHTML = r.patched
-        ? `<span style="color:var(--ok)">✓ 已打补丁</span>（${esc(r.root)}）
-           ${staleRmctl
-             ? `<br><span style="color:var(--warn);line-height:1.6">⚠ 这是<b>老版本补丁</b>：
-                build.zig 里还缺 <code>installArtifact(rmctl)</code>，所以 <code>zig build</code>
-                不会产出 <code>rmctl.exe</code>（危局期数用不了）。<b>再点一次「打补丁」</b>就补上了。</span>`
-             : `<br><span style="color:var(--muted)">打过补丁后要<b>重启服务端</b>才生效。</span>`}${partial}`
-        : `<span style="color:var(--warn)">还没打补丁</span>（${esc(r.root)}）
-           <br><span style="color:var(--muted)">不打也能用：手动拖 pb / combat-log.json 出卡。</span>${partial}`;
-    } catch (e) {
-      rpStat.innerHTML = `<span style="color:var(--err)">${esc(e.message)}</span>`;
-    }
-  }
-  refreshPatch();
-
-  $("rpApply").onclick = async () => {
-    const btn = $("rpApply");
-    btn.disabled = true;
-    rpOut.style.display = "";
-    rpOut.textContent = "正在打补丁（会先备份源码）…";
-    const r = await fetch(API + "/api/remielle/patch/apply", {
-      method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ build: true }),
-    }).then((x) => x.json()).catch((e) => ({ ok: false, error: e.message }));
-    btn.disabled = false;
-    if (!r.ok) {
-      rpOut.textContent = "失败：" + (r.error || "未知") +
-        (r.build && r.build.output ? "\n\n编译输出：\n" + r.build.output : "");
-      log("remielle 补丁失败：" + (r.error || "?"), "err");
-      refreshPatch();
-      return;
-    }
-    const lines = [];
-    if (r.already) lines.push("之前已经打过补丁（跳过）");
-    else lines.push("已打补丁：" + (r.changed || []).join("、"));
-    if (r.backup) lines.push("源码备份：" + r.backup);
-    if (r.build) lines.push(r.build.ok ? "✓ zig build 成功" : "✗ zig build 失败（见下）");
-    if (r.build && !r.build.ok && r.build.output) lines.push(r.build.output);
-    lines.push("", "⚠ 需要重启服务端才生效。");
-    rpOut.textContent = lines.join("\n");
-    log("remielle 补丁：" + (r.already ? "已是最新" : "已应用") +
-        (r.build ? (r.build.ok ? " · 编译成功" : " · 编译失败") : ""),
-        r.build && !r.build.ok ? "err" : "ok");
-    refreshPatch();
-  };
-
-  $("rpRestart").onclick = async () => {
-    if (!confirm("重启游戏服务端？\n\n· 会**踢掉当前游戏连接**（角色会掉线）\n· 危局期数等只在内存里的状态会丢（工具已写 CALENDAR.bin，重启能恢复）\n\n建议先退出游戏再点。继续？")) return;
-    const btn = $("rpRestart");
-    btn.disabled = true;
-    rpOut.style.display = "";
-    rpOut.textContent = "正在重启服务端（停旧 → zig build serve-all → 等端口就绪，最多 90 秒）…";
-    const r = await fetch(API + "/api/remielle/server/restart", {
-      method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ wait: 90 }),
-    }).then((x) => x.json()).catch((e) => ({ ok: false, error: e.message }));
-    btn.disabled = false;
-    const lines = [];
-    if (r.stop) lines.push("停止：" + (r.stop.detail || ""));
-    if (r.start) lines.push("启动：" + (r.start.detail || ""));
-    if (!r.ok) lines.push("失败：" + (r.error || r.detail || "未知"));
-    else lines.push("", "✓ 服务端已重启。现在打一场，结算 pb 会自动落盘。");
-    rpOut.textContent = lines.join("\n");
-    log(r.ok ? "服务端已重启" : "服务端重启失败：" + (r.error || r.detail || "?"), r.ok ? "ok" : "err");
-  };
-
-  $("rpRevert").onclick = async () => {
-    if (!confirm("把 remielle 补丁撤干净？（7 个文件回到上游原文；你自己改的内容会保留）")) return;
-    rpOut.style.display = "";
-    rpOut.textContent = "还原中…";
-    const r = await fetch(API + "/api/remielle/patch/revert", { method: "POST" })
-      .then((x) => x.json()).catch((e) => ({ ok: false, error: e.message }));
-    const lines = [];
-    if (r.ok) {
-      lines.push(`已还原 ${r.restored} 个文件（备份：${r.backup || "无"}）`);
-      if ((r.files || []).length) lines.push("  " + r.files.join("、"));
-      lines.push("");
-      // ★ 还原成功 ≠「git 就干净了」。这台机器上常还有**不是补丁**的本地改动
-      //   （Calendar.zig 的 save_version / rmctl 的 ok: 输出）。以前这里只说
-      //   「还原后要重新 zig build」，用户接着点 pull 还是失败 → 以为"还原也没用"。
-      const other = r.nonPatchChanges || [];
-      if (other.length) {
-        lines.push(`⚠ 还有 ${other.length} 个不是补丁的本地改动，git pull 仍然会拒绝：`);
-        lines.push("  " + other.slice(0, 8).join("、"));
-        lines.push("  这些是你自己（或群友给的源码）的改动，工具不会动；不影响打补丁和编译。");
-        lines.push("  → 想继续用，直接点「打补丁」（会重新打上 + zig build），别指望 pull 能过。");
-        lines.push("  → 真想要最新源码，得先手工处理这些改动（git stash / git checkout -- <文件>）。");
-      } else {
-        lines.push("✓ 现在没有本地改动了，git pull 可以正常拉取。");
-      }
-      lines.push("", "还原后要重新「打补丁」+「编译」并重启服务端，否则服务端是没补丁的裸源码。");
-    } else {
-      lines.push("还原失败：" + (r.error || "未知"));
-      if ((r.stillPatched || []).length) lines.push("仍然是补丁态：" + r.stillPatched.join("、"));
-    }
-    rpOut.textContent = lines.join("\n");
-    log(r.ok ? "remielle 源码已还原" : "还原失败：" + (r.error || "?"), r.ok ? "ok" : "err");
-    refreshPatch();
-  };
-
-  // ---- 清理（结算 pb / 补丁源码备份）----
-  const clStat = $("clStat"), clOut = $("clOut");
-  const fmtKB = (n) => (n == null ? "-" : n < 1024 ? n + " B" : (n / 1024).toFixed(1) + " KB");
-
-  async function loadCleanup() {
-    clStat.textContent = "检查中…";
-    const r = await fetch(API + "/api/cleanup/summary")
-      .then((x) => x.json()).catch((e) => ({ ok: false, error: e.message }));
-    if (!r.ok) {
-      clStat.innerHTML = `<span style="color:var(--err)">${esc(r.error || "读不到")}</span>`;
-      $("clRun").disabled = true;
-      return r;
-    }
-    const pb = r.pb || {}, bk = r.backup || {};
-    clStat.innerHTML =
-      `结算 pb：<b>${pb.count || 0}</b> 个 · ${fmtKB(pb.bytes)}` +
-      (pb.newest ? `（最新 <code>${esc(pb.newest)}</code>）` : "") + `<br>` +
-      `补丁备份：<b>${bk.count || 0}</b> 个 · ${fmtKB(bk.bytes)}` +
-      (bk.newest ? `（最新 <code>${esc(bk.newest)}</code>）` : "");
-    // 都没得清 → 按钮禁用，别让人对着一个什么都没用的按钮
-    $("clRun").disabled = !((pb.count || 0) > 1 || (bk.count || 0) > 1);
-    return r;
-  }
-  loadCleanup();
-
-  $("clScan").onclick = async () => {
-    const b = $("clScan"); b.disabled = true;
-    const r = await loadCleanup();
-    b.disabled = false;
-    if (!r || !r.ok) return;
-    clOut.style.display = "";
-    clOut.textContent = [
-      `结算 pb 目录：${r.pb?.dir || "(无)"}`,
-      `  现有 ${r.pb?.count || 0} 个，清理后保留最新 1 个 → 将删除 ${Math.max(0, (r.pb?.count || 0) - 1)} 个`,
-      `补丁备份目录：${r.backup?.dir || "(无)"}`,
-      `  现有 ${r.backup?.count || 0} 个，保留最新 1 个 → 将删除 ${Math.max(0, (r.backup?.count || 0) - 1)} 个`,
-      ...(r.backup?.names?.length ? ["", "备份目录（新→旧）：", ...r.backup.names.map(n => "  " + n)] : []),
-      "",
-      "不会碰：" + (r.neverTouched || []).join("、"),
-    ].join("\n");
-    log("清理预览：" + JSON.stringify({ pb: r.pb?.count, backup: r.backup?.count }));
-  };
-
-  $("clRun").onclick = async () => {
-    if (!confirm("清理？\n\n· 结算 pb：保留最新 1 个，其余删除（不影响战绩表，只是那几场没有原始 pb）\n"
-      + "· 补丁备份：保留最新 1 个，其余删除（「还原」只认最新那份）\n\n"
-      + "USD_*.bin 存档 / CALENDAR.bin / 源码 都不会动。继续？")) return;
-    const b = $("clRun"); b.disabled = true;
-    clOut.style.display = "";
-    clOut.textContent = "清理中…";
-    const r = await fetch(API + "/api/cleanup/run", {
-      method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ pb: true, backup: true, keepPb: 1, keepBackup: 1 }),
-    }).then((x) => x.json()).catch((e) => ({ ok: false, error: e.message }));
-    b.disabled = false;
-    const res = r.results || {};
-    const lines = [];
-    [["结算 pb", res.pb], ["补丁备份", res.backup]].forEach(([label, x]) => {
-      if (!x) return;
-      if (!x.ok) lines.push(`✗ ${label}：${x.error || "失败"}`);
-      else lines.push(`✓ ${label}：删除 ${x.deleted} 个，释放 ${x.freedHuman}（保留 ${x.kept} 个）`);
-    });
-    clOut.textContent = lines.join("\n");
-    log(r.ok ? "清理完成" : "清理失败：" + (r.error || "?"), r.ok ? "ok" : "err");
-    await loadCleanup();
-  };
-
+  // ★★ 2026-12-06：**旧端（remielle）已彻底退役** → 服务端源码补丁、
+  //   结算 pb 清理这两块整个删掉（新端 cecilia 没有 gamesv/quest.zig，
+  //   补丁无从下手，也不会产生 endbattle pb）。
+  //   新端要改期数 → 危局弹窗里改 cecilia.zon + 重启（见 openHadalModal）。
   $("pathClose").onclick = () => mask.remove();
   mask.onclick = (e) => { if (e.target === mask) mask.remove(); };
 
@@ -5319,7 +5110,7 @@ function renderPathsModal(info) {
       `类型：${r.kind || "-"}`,
       `游戏根：${r.gameRoot || "(未找到)"}`,
       `remielle：${r.remielle || "(未找到)"}`,
-      `rmctl：${r.rmctl || "(未编译)"}`,
+
       `存档目录：${r.saveDir || "(未找到)"}`,
       `客户端：${r.client || "(未找到)"}`,
       ...(r.problems || []).map(p => "! " + p),
@@ -5385,7 +5176,7 @@ function renderPathsModal(info) {
           <div class="pc-txt">
             <div class="pc-main">${esc(c.remielle || "(无 remielle)")}</div>
             <div class="pc-sub">游戏根 ${esc(c.gameRoot || "-")} · 客户端 ${esc(c.client || "未找到")}
-              ${c.rmctl ? "· rmctl OK" : "· rmctl 未编译"}</div>
+              </div>
           </div>
           <button class="ghost" data-i="${i}" style="width:auto">用这个</button>
         </div>`).join("");
@@ -5506,16 +5297,27 @@ async function openHadalModal() {
       : `磁盘没记录（默认 ${e.default}）`;
     // ★ 只有 6206xx（6 位）是真期数；700001~700071 那 71 个是资源表里的无名占位（各 1 条），
     //   以前混在同一个下拉里，入口 1 变成 111 项、没法找。分两个 optgroup，保留但不挡路。
+    // ★★ 2026-12-06：**预选当前生效的那一期**（新端读的是运行时 cecilia.zon）。
+    //   以前下拉一律停在「— 不改 —」，用户改完一次再进来，**不知道现在是什么**，
+    //   也不知道要选哪个 —— 看着就像「按钮变灰不让改了」（其实只是没选东西）。
+    //   → 有当前值就默认选中它；用户不动它 = 保持不变（readChanged 会识别成「没改」）。
+    //   ★ 必须在 optHtml **之前**定义（optHtml 里要用它 → TDZ 会 ReferenceError）。
+    const curVal = (e.fromDisk && e.disk) ? String(e.disk) : "";
     const optHtml = (o) => {
       const nm = (o.names || []).join("/") || "";
-      return `<option value="${o.id}">${o.id}${nm ? " · " + nm : ""} · ${stageTxt(o)}${o.id === e.default ? "（默认）" : ""}</option>`;
+      // ★★ 2026-12-06：当前生效的那一期**预选**（新端读运行时 cecilia.zon 的值）。
+      //   以前下拉一律停在「— 不改 —」→ 用户改完一次再进来不知道现在是什么，
+      //   也没法判断该选哪个，看着就像「按钮变灰不让改了」。
+      const isCur = curVal && String(o.id) === curVal;
+      return `<option value="${o.id}"${isCur ? " selected" : ""}>${o.id}${nm ? " · " + nm : ""} · ${stageTxt(o)}${o.id === e.default ? "（默认）" : ""}${isCur ? " ← 当前" : ""}</option>`;
     };
     const realOpts = opts.filter(o => o.id < 700000);
     const fillerOpts = opts.filter(o => o.id >= 700000);
-    let sel = `<option value="">— 不改（现在是什么不知道）—</option>`;
+    let sel = `<option value="">— 不改（保持现在这一期）—</option>`;
     if (realOpts.length) sel += `<optgroup label="期数（${realOpts.length}）">${realOpts.map(optHtml).join("")}</optgroup>`;
     if (fillerOpts.length) sel += `<optgroup label="其它 · 无名占位（${fillerOpts.length}）">${fillerOpts.map(optHtml).join("")}</optgroup>`;
     if (!opts.length) sel = `<option value="">此入口无可选项</option>`;
+
     return `<div class="hd-row" data-index="${e.index}" data-default="${e.default}">
       <div>
         <div class="hd-name" title="${esc(e.name)}">${esc(entryLabel(e.name))}</div>
@@ -5523,6 +5325,7 @@ async function openHadalModal() {
       </div>
       <div class="hd-sel">
         <select class="hd-suit" aria-label="${esc(entryLabel(e.name))} · 目标期数">${sel}</select>
+
         <input class="hd-short" type="number" inputmode="numeric" placeholder="输短号"
                aria-label="${esc(entryLabel(e.name))} · 短号" title="输短号（如 54）自动补齐成完整 zone_id；回车生效。填了就优先用它。">
         <input class="hd-manual" type="number" inputmode="numeric" placeholder="手填 zone_id"
@@ -5538,29 +5341,39 @@ async function openHadalModal() {
   //   否则两边哪天不一致，界面显示 54 而后端解析成 55，谁也查不出来。
   const advOpts = (info.adversity || []).slice();
   const advByShort = new Map(advOpts.filter(o => o.short).map(o => [o.short, o]));
+  // ★★ 2026-12-06：绝境那一格**当前生效的 zone**（客户端唯一读 ent16）。
+  //   下拉要预选它、readChanged 要拿它判断「没改」——
+  //   否则改完一次再进来，看到的是「没选东西」+ 按钮灰着，像故障。
+  const primaryAdvEntry = advEntries.find(e => e.index === (advOpts[0] || {}).index)
+    || advEntries[0];
+  let primaryAdvId = (primaryAdvEntry && primaryAdvEntry.fromDisk && primaryAdvEntry.disk)
+    ? primaryAdvEntry.disk : 0;
   const advRow = () => {
     if (!advOpts.length) return "";
-    // ★★★ 2026-12-06 实测：客户端**只读第一个绝境入口**（adversity_1 / ent16），
-    //   另外三个（ent17/18/19 = 54/55/56「困难」期）客户端不显示、也不读。
-    //   → 只显示**客户端在用的那个**的当前值；列 4 个会让用户以为都能改。
-    //   （实测依据：把 adversity_1 配成 690512 → 游戏里立刻显示「异构·库萨里库」；
-    //     而 adversity_2/3/4 配什么都不显示。）
-    const primaryEntry = advEntries.find(e => e.index === (advOpts[0] || {}).index)
-      || advEntries[0];
-    const curId = primaryEntry && primaryEntry.disk ? primaryEntry.disk : 0;
+    // ★★★ 2026-12-06 实测（用户：「只渲染1个啊」）：客户端绝境**只渲染 1 个位置**，
+    //   读的是 **ent16（adversity_1）** 那一格；ent17/18/19 客户端压根不发请求。
+    //   → 只显示**客户端在用的那一格**的当前值；列 4 个会让用户以为都能改。
+    //   ★ 而那一格**不校验 zone 自己的 entrance 归属**（用户实测：给 7 个入口配不同名字，
+    //     绝境那格显示的就是配给 ent16 的那个）→ 54/55/56 困难期配到 ent16 也生效。
+    //   后端 adversity_options() 现在把所有候选的 index 都归到 ent16 了，
+    //   这里按 index 找就是那一格。
+    const curId = primaryAdvId;
     const curOpt = curId ? advOpts.find(x => x.id === curId) : null;
     const diskTxt = curId
       ? `当前 ${curOpt && curOpt.short ? curOpt.short : curId}` +
         (curOpt ? `（${curId}）` : `（${curId} · 不在可选期数里）`)
       : `当前：未设置`;
-    const optHtml = (o) =>
-      `<option value="${o.id}">${o.short ? o.short + " · " : ""}${o.id}${nmOf(o) ? " · " + nmOf(o) : ""}</option>`;
-    // ★ 绝境候选按**它自己那个入口**分组显示（服务端是 4 个独立槽位，
-    //   写回时各回各家 —— 见 AGENTS.md「绝境 4 个入口合并成一行」那条）。
+    const optHtml = (o) => {
+      // ★ 当前生效的那一期**预选**（理由同普通行）。
+      const isCur = curId && String(o.id) === String(curId);
+      return `<option value="${o.id}"${isCur ? " selected" : ""}>${o.short ? o.short + " · " : ""}${o.id}${nmOf(o) ? " · " + nmOf(o) : ""}${isCur ? " ← 当前" : ""}</option>`;
+    };
+    // ★ 绝境候选**统一写进客户端唯一读的那一格**（ent16 / adversity_1）——
+    //   54/55/56「困难」期也写这一格，客户端照样显示（见上面的定论）。
     const sel = `<option value="">— 不改（现在是什么不知道）—</option>` + advOpts.map(optHtml).join("");
     return `<div class="hd-row hd-adv" data-adv="1">
       <div>
-        <div class="hd-name" title="boss_challenge_adversity_1..4（4 个入口合并成一行）">危局 · 绝境</div>
+        <div class="hd-name" title="危局 · 绝境（客户端只有这 1 个位置；服务端 4 个绝境入口合并成一行）">危局 · 绝境</div>
         <div class="hd-cur">${diskTxt}</div>
       </div>
       <div class="hd-sel">
@@ -5578,6 +5391,11 @@ async function openHadalModal() {
     return `<h4 style="margin-top:10px">${g}</h4>` + groups[g].map(normalRow).join("");
   }).join("");
 
+  // ★★ 2026-12-06：新端提交成功后**不关弹窗**（要重启就在手边点）。
+  //   → 用户可能连点「危局期数」再开一个 → **先把旧的清掉**，别叠成两层。
+  const staleHadal = document.getElementById("hdMask");
+  if (staleHadal) staleHadal.remove();
+
   const mask = document.createElement("div");
   mask.className = "modal-mask";
   mask.id = "hdMask";
@@ -5591,12 +5409,14 @@ async function openHadalModal() {
         所以你只需要：<b>把要改的那一行选成目标期数</b>，没选的行走 "不改"。
       </div>
       <div class="hint" style="line-height:1.6;margin-top:4px">
-        <b>绝境只占一行</b>：游戏里「绝境」就是一处，客户端只认服务端底下的第一个绝境入口
-        （<code>adversity_1</code>），这里给你 <b>12 个候选（42~53 期）</b>。
+        <b>绝境只占一行</b>：游戏里「绝境」就是一处（客户端只渲染 1 个），
+        服务端底下那 4 个绝境入口的期数合起来给你 <b>全部候选</b>。
         左边下拉写「短号 · 完整 id」，右边可以直接<b>输短号</b>
         （<code>52</code> = <code>690522</code>，会自动补齐）—— 不用记 7 位数字。
         短号就是 <code>zone_id</code> 的第 4、5 位：<code>6905<b>2</b><b>2</b> → 52</code>、
         <code>6905<b>1</b><b>2</b> → 51</code>。同一期的普通/绝境共用短号，绝境用的是尾号 2 那个。
+        <span style="color:var(--muted)">（<b>54/55/56 期</b>是「困难」期，
+        照样写进这一格 —— 游戏里能正常显示。）</span>
       </div>
       <div class="hint" style="line-height:1.6;margin-top:4px">
         相当于 <code>zig build ctl -- mod-hadal-entrance &lt;入口&gt; &lt;zone_id&gt;</code>。
@@ -5624,34 +5444,16 @@ async function openHadalModal() {
         查不到就渲染空白。这一点改服务端源码也解决不了（2026-11-13 实测过两轮）。</span>
       </div>
       <div class="hint" style="margin-top:6px">
-        ${info.zonSupported ? `
         <div style="color:var(--warn);line-height:1.7;margin-bottom:6px">
-          ⚠ <b>当前连的是新端（cecilia）</b>：新端<b>没有 rmctl</b>、也<b>没有 CALENDAR.bin</b>，
-          但<b>照样能改危局期数</b> —— 走的是服务端启动时读的 <code>cecilia.zon</code>
-          （工作目录根下那份）。<br>
+          危局期数走的是服务端启动时读的 <code>cecilia.zon</code>（工作目录根下那份）。<br>
           工具会<b>直接改那份 <code>.zon</code></b>（只改对应入口那一行，其余一个字节不动），
           <b>改完需要重启服务端才生效</b>（配置是启动时读的，没有热重载）。<br>
           <span style="color:var(--muted)">⚠ 别去改 <code>defaults/cecilia.zon</code> —— 那是编译期内嵌的默认值，
           改了要重编译才生效。下面的期数都是**本机资源表里真实存在的**。</span>
-        </div>` : (info.rmctlOk === false ? `
-        <div style="color:var(--err);line-height:1.7;margin-bottom:6px">
-          ⚠ <b>没找到 rmctl.exe</b> —— 这个功能要靠它，改不了期数。<br>
-          <span style="color:var(--muted)">通常是 remielle 还没编译（或编译失败）。
-          点下面按钮会跑一次 <code>zig build</code>，成功后会产出 rmctl.exe。</span>
-          <div class="row" style="margin-top:6px">
-            <button class="ghost" id="hdBuild" style="width:auto">编译 remielle（zig build）</button>
-          </div>
-          <div class="gen-pv" id="hdBuildOut" style="display:none"></div>
-        </div>` : "")}
+        </div>
         <span class="${info.serverRunning ? "hd-ok" : "hd-err"}">
-          服务端：${info.zonSupported
-            ? (info.serverRunning ? "在跑（改完要重启才生效）" : "没在跑（改完启动服务端就生效）")
-            : (info.serverRunning ? "在跑（可以改）" : "没在跑 —— rmctl 会连不上 15810/udp，先启动服务端")}
+          服务端：${info.serverRunning ? "在跑（改完要重启才生效）" : "没在跑（改完启动服务端就生效）"}
         </span>
-        · 日历文件：${info.calendarSupported === false
-           ? "新端不用 CALENDAR.bin（改 defaults/cecilia.zon）"
-           : (info.calendarExists ? "已有 CALENDAR.bin" : "还没有（首次改会创建）")}
-        · save_version ${info.calendarSupported === false ? "—（新端不适用）" : info.version}
       </div>
       ${rowsHtml}
       <div class="gen-pv" id="hdPreview"></div>
@@ -5662,28 +5464,6 @@ async function openHadalModal() {
       </div>
     </div>`;
   document.body.appendChild(mask);
-
-  // rmctl 缺失时的「编译 remielle」按钮
-  if ($("hdBuild")) {
-    $("hdBuild").onclick = async () => {
-      const b = $("hdBuild"), outEl = $("hdBuildOut");
-      b.disabled = true;
-      outEl.style.display = "";
-      outEl.textContent = "正在 zig build（可能要几分钟）…";
-      const r = await fetch(API + "/api/remielle/patch/apply", {
-        method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ build: true }),
-      }).then((x) => x.json()).catch((e) => ({ ok: false, error: e.message }));
-      b.disabled = false;
-      const okBuild = r.build ? r.build.ok : r.ok;
-      outEl.textContent = okBuild
-        ? "✓ 编译完成，rmctl.exe 已生成。关掉这个弹窗重新打开就能改期数了。"
-        : "✗ 编译失败：\n" + ((r.build && r.build.output) || r.error || "未知");
-      log(okBuild ? "remielle 编译完成" : "remielle 编译失败", okBuild ? "ok" : "err");
-      // 编完立刻刷徽章：后端会现场重探 rmctl.exe，不用重启工具
-      if (okBuild) { try { await refreshHealth(); } catch { /* 忽略 */ } }
-    };
-  }
 
   // ★ 2026-12-05：三种输入源，优先级「短号 > 手填 zone_id > 下拉」。
   //   · 短号（只绝境行有）：输 54 = 6905421，自动补齐，人不用记 7 位数字
@@ -5714,6 +5494,9 @@ async function openHadalModal() {
               wrongKind = advByShort.get(s.slice(3, 5)) || null;
             }
           }
+          // ★★ 2026-12-06：和当前生效的一样 → 不算改动（同普通行，理由见下）。
+          const advCur = (primaryAdvId ? +primaryAdvId : null);
+          if (hit && advCur !== null && hit.id === advCur) continue;
           out.push({
             index: hit ? hit.index : null,
             name: "危局 · 绝境",
@@ -5729,6 +5512,8 @@ async function openHadalModal() {
         }
         if (selVal !== null) {
           const hit = advOpts.find(o => o.id === selVal);
+          // ★ 和当前生效的一样 → 不算改动（见普通行那段注释）。
+          if (primaryAdvId && selVal === +primaryAdvId) continue;
           out.push({ index: hit ? hit.index : null, name: "危局 · 绝境", to: selVal,
                      manual: false, adv: true, short: hit ? hit.short : "", sel: selEl, man: shortEl });
         }
@@ -5784,6 +5569,13 @@ async function openHadalModal() {
       const manual = manRaw === "" ? null : Number(manRaw);
       const to = manual !== null && !Number.isNaN(manual) ? manual : selVal;
       if (to === null) continue;
+      // ★★ 2026-12-06：**选的值和当前生效的一样 → 不算改动**。
+      //   现在下拉会**预选当前那一期**（用户改完一次再进来能看到现在是什么），
+      //   如果不判一下，readChanged 会把它算成「有改动」→ 按钮能点 → 提交是 noop
+      //   → 用户看着像「没生效」。反过来，用户**没动**下拉时按钮灰掉也是**对的**
+      //   （确实没东西要改），但要有提示，别像故障。
+      const curId = (e && e.fromDisk && e.disk) ? +e.disk : null;
+      if (curId !== null && to === curId) continue;
       out.push({ index: +r.dataset.index, name: e ? e.name : r.dataset.index,
                  to, manual: manual !== null, adv: false, sel: selEl, man: manEl });
     }
@@ -5835,14 +5627,21 @@ async function openHadalModal() {
           ? `\n\n手填的 zone_id 会先问后端「资源表里有没有这一期」，没有的话服务端一定会拒绝。`
           : "");
     } else {
-      txt = "还没选任何要改的入口 —— 在要改的那一行选一个目标期数、输个短号，或直接手填 zone_id；没填的不会动。";
+      // ★★ 2026-12-06：下拉现在**预选当前生效的那一期**（用户改完一次再进来
+      //   看到的是「当前 X」）。没动它 = 确实没东西要改 → 按钮灰是**正确**的。
+      //   但光说「还没选任何要改的入口」会让人以为是故障（用户报「改完就变灰」）。
+      //   → 明确说清楚：要改就**换一个**期数。
+      txt = "现在选的**就是当前生效的那一期**，没东西要改 —— 所以「改期数」是灰的。\n"
+        + "要改成别的期数：直接在下拉里挑另一个、或在短号框输别的号回车。\n"
+        + "（每行下面都标着「← 当前」。）";
     }
     $("hdPreview").textContent = txt;
     // ★★ 2026-12-06 口径订正（实测确证）：**新端现在也能改**。
     //   新端走的是「改运行时 cecilia.zon + 重启服务端」，没有 rmctl 也能改，
     //   所以这里**不再**按 ctlSupported 一刀切禁用按钮（那会让新端用户完全没法用）。
     //   但新端**不要求服务端在跑**（改的是文件，不是内存）—— 服务端在跑时改完要重启才生效。
-    const needServer = (info.ctlSupported !== false);   // 旧端要 rmctl 连服务端；新端改文件就行
+    // ★ 2026-12-06：旧端已退役 → 新端改的是**文件**，不需要连服务端。
+    const needServer = false;
     // ★ 「短号不唯一」**不**禁用按钮（用户可以改用下拉挑一个）；
     //   只有「这行根本没这个短号」才禁。
     $("hdGo").disabled = (needServer && !info.serverRunning)
@@ -5978,6 +5777,10 @@ async function openHadalModal() {
   mask.onclick = (e) => { if (e.target === mask) mask.remove(); };
   preview();
 
+  // ★ 弹窗底部**已经有**「重启服务端（让改动生效）」按钮（新端才有）。
+  //   提交成功后不关弹窗 → 用户直接点它就行（不用再弹一个独立浮层）。
+  const needRestartBox = !!$("hdRestart");
+
   $("hdGo").onclick = async () => {
     const changed = readChanged();
     if (!changed.length) return;
@@ -5992,6 +5795,9 @@ async function openHadalModal() {
     $("hdGo").disabled = true;
     let okN = 0;
     const fails = [];
+    // ★ 记下最后一次写成功的项（循环里的 c 出循环就没了）——
+    //   提交后要把「当前值」更新成它，用户才能接着改第二次。
+    let lastWritten = null;
     for (const c of changed) {
       try {
         const r = await (await fetch(API + "/api/hadal/set", {
@@ -6006,68 +5812,30 @@ async function openHadalModal() {
         })).json();
         if (r.ok) {
           okN++;
+          lastWritten = { index: c.index, to: c.to, adv: c.adv };
           // ★★ 2026-12-06：新端走 .zon 改写，和旧端的「写 CALENDAR.bin」不是一回事，
           //   提示语必须分开说 —— 新端要**重启服务端**才生效（旧端重启后保留即可）。
           if (r.needRestart) {
             const ch = (r.persisted && r.persisted.changes) || {};
             const detail = Object.entries(ch)
               .map(([k, v]) => `${k} ${v.from}→${v.to}`).join("、");
+            // ★★ 2026-12-06：配置里同一入口有多行时，写盘会顺手把它们收敛成一行
+            //   （多行会让「读到的」和「客户端显示的那条」不是同一条 → 用户报「改了没用」；
+            //    而且 HadalEntranceList 是定长 14 的 Bounded 数组，越界＝内存损坏）。
+            //   清掉了就要如实说，别让用户以为配置被莫名其妙改了。
+            const dd = (r.persisted && r.persisted.deduped) || {};
+            const ddText = Object.entries(dd).length
+              ? "\n已去掉重复配置行（同一入口原来写了多行，只保留生效的那一行）：" +
+                Object.entries(dd).map(([k, v]) => `${k} ×${v}`).join("、")
+              : "";
             log(`危局期数：${c.name} → ${c.to}` + (c.short ? `（短号 ${c.short}）` : "") +
                 `\n已写入 ${r.persisted ? r.persisted.path : "cecilia.zon"}` +
-                (detail ? `（${detail}）` : "") +
+                (detail ? `（${detail}）` : "") + ddText +
                 `\n⚠ **需要重启服务端才生效**（新端配置是启动时读的）。`);
             toast("已写入配置，请重启服务端");
             // ★ 直接把「重启」摆在眼前 —— 别让用户自己去找菜单（用户原话：
             //   「你没给我重启的办法呢」）。踢在线角色是必然结果，不是需要权衡的代价。
-            if (r.needRestart && !document.getElementById("hdRestartBox")) {
-              const box = document.createElement("div");
-              box.id = "hdRestartBox";
-              box.className = "hint";
-              box.style.cssText = "margin-top:8px;padding:8px 10px;border:1px solid var(--warn);border-radius:8px;line-height:1.7";
-              box.innerHTML = `<b style="color:var(--warn)">配置已改好，需要重启服务端才生效</b><br>` +
-                `<span style="color:var(--muted)">新端的服务端是启动时读一次配置，` +
-                `上游没有热重载命令 → 重启是**必须**的（在线角色会被踢下线，重连即可）。</span><br>` +
-                `<button class="ghost" id="hdRestartNow" style="width:auto;margin-top:6px">现在重启服务端</button>` +
-                `<div class="gen-pv" id="hdRestartOut" style="display:none"></div>`;
-              // ★★★ 插到 **body**（弹窗外面），不是 mask 里面 ——
-              //   提交成功后 mask.remove() 会把弹窗连同里面的框一起删掉，
-              //   用户就找不到「重启」按钮了（用户原话：
-              //   「点击改期数后，他退出来，我得再进去一次才能点重启服务器」）。
-              //   做成**独立浮层**，关掉危局弹窗也还在。
-              box.style.position = "fixed";
-              box.style.right = "16px";
-              box.style.bottom = "16px";
-              box.style.zIndex = "9999";
-              box.style.maxWidth = "420px";
-              box.style.boxShadow = "0 4px 18px rgba(0,0,0,.5)";
-              document.body.appendChild(box);
-              const btn = $("hdRestartNow");
-              btn.onclick = async () => {
-                btn.disabled = true;
-                btn.textContent = "正在重启…";
-                log("重启服务端中（在线角色会被踢下线，重连即可）…");
-                try {
-                  const rr = await (await fetch(API + "/api/hadal/restart", {
-                    method: "POST", headers: { "Content-Type": "application/json" },
-                    body: JSON.stringify({ wait: 90 }),
-                  })).json();
-                  if (rr.ok) {
-                    log("服务端已重启 → 新的期数已生效。", "ok");
-                    toast("服务端已重启");
-                    btn.textContent = "已重启";
-                  } else {
-                    log("重启失败：" + (rr.error || rr.detail || "未知原因"), "err");
-                    toast("重启失败");
-                    btn.disabled = false;
-                    btn.textContent = "现在重启服务端";
-                  }
-                } catch (e) {
-                  log("重启失败：" + e.message, "err");
-                  btn.disabled = false;
-                  btn.textContent = "现在重启服务端";
-                }
-              };
-            }
+
           } else {
             log(`危局期数：${c.name} → ${c.to}` + (c.short ? `（短号 ${c.short}）` : "") +
                 (r.persisted ? `（已写入 CALENDAR.bin，重启后保留）` : `（只改了内存：${r.persistError || "未写盘"}）`));
@@ -6080,82 +5848,60 @@ async function openHadalModal() {
           //   而「rmctl 成功但被判失败」那种情况三个都是空的 → 用户只看到两个字「失败」，
           //   完全没法判断（用户原话：「以前危局切换都能用，这次咋不行」）。
           //   现在把退出码、命令、服务器日志尾部一起带出来。
-          const rm = r.rmctl || {};
+          // ★ 2026-12-06：旧端已退役 → 没有 rmctl 了，直接用后端给的错误信息。
+          //   后端可能把原因放在 r.error，也可能平铺在 r.stderr / r.stdout ——
+          //   都看一遍，别让真实原因被吃掉（用户只见「失败」两个字）。
           const detail = r.error
-            || (rm.stderr || "").trim()
-            || (rm.stdout || "").trim()
-            || (rm.code != null ? `rmctl 退出码 ${rm.code}，没有任何输出` : "")
+            || (r.stderr || "").trim()
+            || (r.stdout || "").trim()
+            || (r.detail || "").trim()
+            || ((r.rmctl && r.rmctl.stderr) || "").trim()
+            || ((r.rmctl && r.rmctl.stdout) || "").trim()
             || "失败（后端没给原因）";
           fails.push(`${c.name}: ${detail}`);
-          if (rm.cmd) fails.push(`    命令：${rm.cmd}`);
         }
       } catch (e) {
         fails.push(`${c.name}: ${e.message}`);
       }
     }
     if (fails.length) {
-      // 判定顺序很重要：先看「是不是根本没找到 rmctl.exe」，
-      // 再看「跑了但没说清原因」。反过来的话，「rmctl 退出码 0，没有任何输出」
-      // 会因为含 "rmctl" 被误判成「缺 rmctl.exe」，给出完全错误的修复建议
-      // （让人去补 build.zig，其实 rmctl 好好的）。
-      const failsTxt = fails.join("\n");
-      const rmctlMissing = /没找到 rmctl|rmctlMissing|缺 rmctl/.test(failsTxt);
-      const unknownFail = !rmctlMissing
-        && /失败（后端没给原因）|没有任何输出|退出码 \d+/.test(failsTxt);
-      log("危局期数部分失败：\n" + fails.join("\n")
-        + (rmctlMissing
-            ? "\n\n>>> 缺 rmctl.exe。上游 build.zig 没装这个产物，"
-              + "点「📁 路径 → ④ 服务端补丁 → 打补丁」（或「一键更新并编译」），"
-              + "工具会自动补上并编译出来。"
-            : unknownFail
-              ? "\n\n>>> rmctl 跑了但没给出可读结果。按顺序试："
-                + "\n    ① 确认游戏服务端在跑（危局是改服务端内存，服务端没起就改不了）"
-                + "\n    ② 点「路径 → ④ 服务端补丁 → 重启服务端」再试一次"
-                + "\n    ③ 还是不行就点「一键更新并编译」，把 rmctl.exe 重编一遍"
-                + "（老源码编出来的 rmctl 行为可能和这版工具对不上）"
-              : ""), "err");
+      // ★ 2026-12-06：**旧端已退役** → 不再有 rmctl 那套失败处理/修复入口。
+      //   失败原因直接说清楚（后端给的 error / stderr / 退出码都在 fails 里）。
+      log("危局期数部分失败：\n" + fails.join("\n"), "err");
       toast(`${okN} 成功 / ${fails.length} 失败`);
       $("hdGo").disabled = false;
-      // 直接把「去修」的入口摆在眼前，别让人自己去菜单里翻
-      if (rmctlMissing) {
-        // 连点两次别叠出两个框（id 会重复，$("hdFixRmctl") 只认第一个）
-        const staleBox = mask.querySelector("#hdFixBox");
-        if (staleBox) staleBox.remove();
-        const box = document.createElement("div");
-        box.id = "hdFixBox";
-        box.className = "hint";
-        box.style.cssText = "margin-top:8px;padding:8px 10px;border:1px solid var(--warn);border-radius:8px;line-height:1.7";
-        box.innerHTML = `<b style="color:var(--warn)">缺 rmctl.exe</b>（上游 build.zig 没装它）<br>
-          <span style="color:var(--muted)">点下面按钮会自动给 build.zig 补上那一行并编译。</span>
-          <div class="row" style="margin-top:6px">
-            <button class="primary" id="hdFixRmctl" style="width:auto">一键修复（补 build.zig + 编译）</button>
-          </div>
-          <div class="gen-pv" id="hdFixOut" style="display:none"></div>`;
-        mask.querySelector(".acts").before(box);
-        $("hdFixRmctl").onclick = async () => {
-          const b = $("hdFixRmctl"), o = $("hdFixOut");
-          b.disabled = true;
-          o.style.display = "";
-          o.textContent = "正在打补丁并编译（没 zig 会自动下载，可能要几分钟）…";
-          const r = await fetch(API + "/api/remielle/patch/apply", {
-            method: "POST", headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ build: true }),
-          }).then((x) => x.json()).catch((e) => ({ ok: false, error: e.message }));
-          b.disabled = false;
-          const okB = r.build ? r.build.ok : r.ok;
-          o.textContent = okB
-            ? "✓ 完成，rmctl.exe 已生成。关掉弹窗重新打开就能改期数了"
-              + "（改完记得重启服务端让新 gamesv 生效）。"
-            : "✗ 失败：\n" + ((r.build && r.build.output) || r.error || "未知");
-          log(okB ? "rmctl 已编译完成" : "rmctl 修复失败", okB ? "ok" : "err");
-          // 后端 rmctl_ready() 会现场重探，所以这里刷一下徽章就能立刻变绿，
-          // 不用重启工具（旧版只能重启，提示是假的 —— 2026-11-14 修的 bug）。
-          if (okB) { try { await refreshHealth(); } catch { /* 徽章刷新失败不影响结论 */ } }
-        };
-      }
+
     } else {
-      toast(`已改 ${okN} 项 · 退出副本再进生效`);
-      mask.remove();
+      // ★★ 2026-12-06：新端**不关弹窗** —— 弹窗底部就有「重启服务端（让改动生效）」，
+      //   改完直接点它就行（用户原话：「你点了改.zon之后如果不弹出来，你就可以点旁边的重启了，
+      //   为什么要多此一举」）。
+      //   以前提交完就 mask.remove() → 那个独立的重启浮层才不得不存在（多此一举）。
+      //   现在：浮层删了，弹窗留着，按钮就在手边。
+      if (needRestartBox) {
+        // ★★ 把「当前值」更新成刚写的那个 → 用户可以**接着改第二次**
+        //   （用户报「改完就不能改第二次」：以前写完弹窗关了，重开时下拉是空的、
+        //   按钮灰着，看着像坏了。现在弹窗留着、当前值已更新，直接改就行。）
+        if (lastWritten) {
+          if (lastWritten.adv) {
+            primaryAdvId = lastWritten.to;
+          } else if (lastWritten.index != null) {
+            const ent = entries.find((x) => x.index === lastWritten.index);
+            if (ent) { ent.disk = lastWritten.to; ent.fromDisk = true; }
+          }
+        }
+        // 提示写清楚「还没生效，要重启」
+        $("hdPreview").textContent =
+          `已写入 ${okN} 项 —— 但**还没生效**（新端配置是启动时读的）。\n`
+          + "点下面的「重启服务端（让改动生效）」，重启完就进游戏看。\n"
+          + "（在线角色会被踢下线，重连即可 —— 上游没有热重载命令，重启是必须的。）";
+        const rb = $("hdRestart");
+        if (rb) { rb.disabled = false; rb.textContent = "重启服务端（让改动生效）"; }
+        $("hdGo").disabled = true;      // 已提交，别让人重复提交
+        toast("已写入配置，点「重启服务端」让它生效");
+      } else {
+        toast(`已改 ${okN} 项 · 退出副本再进生效`);
+        mask.remove();
+      }
     }
   };
 }

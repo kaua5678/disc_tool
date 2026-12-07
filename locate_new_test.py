@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""新端（remielle2）目录探测 + 存档格式路由的回归。
+"""新端（cecilia）目录探测 + 存档格式路由的回归。
 
 覆盖：
   - `locate.edition_of` 能按 `assets/TemplateTb/*.bin` / `defaults/remielle.zon`
@@ -77,7 +77,7 @@ def main() -> int:  # noqa: C901
 
         # ---- 1. edition_of ----
         ok("旧端目录 → edition=legacy", locate.edition_of(lg_rem) == locate.EDITION_LEGACY)
-        ok("新端目录 → edition=remielle2", locate.edition_of(nw_rem) == locate.EDITION_NEW)
+        ok("新端目录 → edition=cecilia", locate.edition_of(nw_rem) == locate.EDITION_NEW)
         empty = tmp / "empty"
         empty.mkdir()
         ok("认不出的目录 → 回落 legacy（保守）", locate.edition_of(empty) == locate.EDITION_LEGACY)
@@ -131,7 +131,7 @@ def main() -> int:  # noqa: C901
         # ---- 5. locate_from：新端源码根 ----
         r = locate.locate_from(str(nw_rem))
         ok("locate_from(新端源码根) → ok", r.get("ok"), str(r.get("problems"))[:120])
-        ok("locate_from(新端) → edition=remielle2", r.get("edition") == locate.EDITION_NEW,
+        ok("locate_from(新端) → edition=cecilia", r.get("edition") == locate.EDITION_NEW,
            str(r.get("edition")))
         ok("locate_from(新端) → saveDir 指到 players",
            Path(r.get("saveDir") or "").name.lower() == "players", r.get("saveDir"))
@@ -163,7 +163,7 @@ def main() -> int:  # noqa: C901
         # ---- 9. resolve_paths（config 指向新端） ----
         cfg = {"remielle": str(nw_rem)}
         rp = locate.resolve_paths(cfg)
-        ok("resolve_paths(新端) → edition=remielle2", rp.get("edition") == locate.EDITION_NEW,
+        ok("resolve_paths(新端) → edition=cecilia", rp.get("edition") == locate.EDITION_NEW,
            str(rp.get("edition")))
         ok("resolve_paths(新端) → save_dir 指向 players",
            Path(rp.get("save_dir") or "").name.lower() == "players", rp.get("save_dir"))
@@ -244,7 +244,7 @@ def main() -> int:  # noqa: C901
         # 反过来：remielle 就是新端 → 一切正常，没有多余告警
         cfg2 = {"remielle": str(nw), "game_root": str(root), "save_dir": str(players)}
         got2 = locate.resolve_paths(cfg2)
-        ok("纯新端配置：edition=remielle2 且无 rmctl 相关告警",
+        ok("纯新端配置：edition=cecilia 且无 rmctl 相关告警",
            got2.get("edition") == locate.EDITION_NEW
            and not any("rmctl" in p for p in (got2.get("problems") or [])),
            str(got2.get("problems"))[:120])
@@ -281,6 +281,8 @@ def main() -> int:  # noqa: C901
         a.mkdir(parents=True)
         (a / "cecilia-bootstrap.exe").write_bytes(b"MZ")
         (a / "cecilia-storage" / "players").mkdir(parents=True)
+        # ★ 2026-12-06 新判据：players 里必须有**真档**才算服务端（空壳目录不算）。
+        (a / "cecilia-storage" / "players" / "1.bin").write_bytes(b"\0" * 64)
         resA = locate.scan(roots=[str(tmp / "A")], depth=6, deadline_s=5.0, max_dirs=5000)
         hitA = [c for c in resA if c.get("saveDir")]
         ok("★ 布局A（无源码、只有 cecilia.exe+storage）扫得到存档目录",
@@ -296,6 +298,7 @@ def main() -> int:  # noqa: C901
         (src / "defaults" / "cecilia.zon").write_text(".{}", encoding="utf-8")
         (b / "cecilia-bootstrap.exe").write_bytes(b"MZ")
         (b / "cecilia-storage" / "players").mkdir(parents=True)
+        (b / "cecilia-storage" / "players" / "1.bin").write_bytes(b"\0" * 64)
         resB = locate.scan(roots=[str(tmp / "B")], depth=6, deadline_s=5.0, max_dirs=5000)
         hitB = [c for c in resB if c.get("remielle")]
         ok("★ 布局B（源码 + 游戏根 storage）saveDir 指向游戏根那个（不是源码里虚构的）",
@@ -336,11 +339,11 @@ def main() -> int:  # noqa: C901
            bool(hitC) and Path(hitC[0]["saveDir"]).is_dir()
            and hitC[0]["saveDir"].replace("\\", "/").endswith("cecilia-storage/players"),
            str([(x.get("edition"), x.get("saveDir")) for x in resC])[:160])
-        ok("★ 整合包：edition 报 remielle2（不是 legacy）",
-           bool(hitC) and hitC[0].get("edition") == "remielle2",
+        ok("★ 整合包：edition 报 cecilia（不是 legacy）",
+           bool(hitC) and hitC[0].get("edition") == "cecilia",
            str(hitC[0].get("edition") if hitC else None))
-        ok("★ 整合包：edition 报 remielle2（不是 legacy）",
-           bool(hitC) and hitC[0].get("edition") == "remielle2",
+        ok("★ 整合包：edition 报 cecilia（不是 legacy）",
+           bool(hitC) and hitC[0].get("edition") == "cecilia",
            str(hitC[0].get("edition") if hitC else None))
 
         # ★★ 2026-12-08（朋友包 zzz-prive-3.5.1-friend.zip）：
@@ -359,7 +362,7 @@ def main() -> int:  # noqa: C901
         (cli2 / "cecilia-bootstrap.exe").write_bytes(b"MZ")
         ok("★★ 整合包：服务端还没启动（没有 cecilia-storage）也认得出是 remielle 根",
            locate.is_remielle_root(srv2), str(srv2))
-        ok("★★ 整合包：没启动过也认得是新端（edition=remielle2）",
+        ok("★★ 整合包：没启动过也认得是新端（edition=cecilia）",
            locate.edition_of(srv2) == locate.EDITION_NEW, locate.edition_of(srv2))
         _r2 = locate.locate_from(str(srv2))
         ok("★★ 整合包：locate_from 能认出它，并指出 cecil ia 目录",
@@ -375,8 +378,8 @@ def main() -> int:  # noqa: C901
         ok("★★ resolve_paths 的存档目录在服务端目录下（不是客户端目录）",
            (_p2.get("save_dir") or "").replace("\\", "/").endswith("cecilia/cecilia-storage/players"),
            str(_p2.get("save_dir")))
-        ok("★★ resolve_paths 判出新端（remielle2）",
-           _p2.get("edition") == "remielle2", str(_p2.get("edition")))
+        ok("★★ resolve_paths 判出新端（cecilia）",
+           _p2.get("edition") == "cecilia", str(_p2.get("edition")))
 
     fails = [x for x in results if not x[0]]
     print()

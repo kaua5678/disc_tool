@@ -38,9 +38,11 @@ def main() -> int:
     tmp = Path(tempfile.mkdtemp(prefix="disc_sandbox_"))
     # server.py 启动会把端口写回 config.json；这里先记住原值，跑完还原。
     cfg_before = CONFIG.read_text(encoding="utf-8") if CONFIG.exists() else None
-    # 沙箱用的基准存档：优先项目里的 default_save.bin（种子档，不碰玩家存档）；
-    # 没有就用本机 USD_666.bin 的**副本**（只读复制，不改原文件）。
-    seed = ROOT / "default_save.bin"
+    # 沙箱用的基准存档（**旧端 protobuf**，本测试验的是旧端口径）：
+    #   default_save_legacy.bin 是旧端样本；没有才用本机 USD_666.bin 的**副本**。
+    #   ★ 2026-12-07：`default_save.bin` 已经换成**新端 v15**（用户要求「默认直接就是新端」），
+    #     所以这里不能再用它当旧端基准。
+    seed = ROOT / "default_save_legacy.bin"
     if not seed.exists():
         seed = Path(r"F:\3.2\remielle\Persistent\LocalStorage\USD_666.bin")
     shutil.copy2(seed, tmp / "USD_666.bin")
@@ -68,15 +70,24 @@ def main() -> int:
     )
     results = []
     try:
+        health = {}
         for _ in range(40):
             try:
-                if http("/api/health").get("ok"):
+                health = http("/api/health")
+                if health.get("ok"):
                     break
             except Exception:
                 time.sleep(0.25)
         else:
             print("服务没能起来")
             return 1
+
+        # 回归：显式 SAVE_DIR 里的 USD_*.bin 是旧端档；不能被自动探测到的
+        # cecilia 根覆盖成新端，否则首个 /api/gear 会去读不存在的 666.bin。
+        if health.get("saveFormat") != "legacy":
+            raise AssertionError(
+                f"沙箱 USD_666.bin 应按 legacy 读取，实际 saveFormat={health.get('saveFormat')!r}"
+            )
 
         gear = http(f"/api/gear?uid={UID}")
         agents = gear["agents"]

@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""新端（remielle2）全链路回归：真 HTTP → 服务器 → 写盘 → 读回。
+"""新端（cecilia）全链路回归：真 HTTP → 服务器 → 写盘 → 读回。
 
 为什么要有它：`player_storage_test.py` 只测二进制读写；这一层测的是
 「server.py 真的能按新端格式读写」——包括路径注入（`SAVE_FORMAT`）、
@@ -153,15 +153,30 @@ def main() -> int:  # noqa: C901
         # ---- 1. health：认出新端 ----
         st, h = http("/api/health")
         ok("GET /api/health 200", st == 200)
-        ok("health 报 edition=remielle2", (h.get("edition") or h.get("saveFormat")) in ("remielle2",),
+        ok("health 报 edition=cecilia", (h.get("edition") or h.get("saveFormat")) in ("cecilia",),
            str({k: h.get(k) for k in ("edition", "saveFormat", "saveDir")}))
         ok("health 的 saveDir 指向 players",
            Path(h.get("saveDir") or "").name.lower() == "players", h.get("saveDir"))
 
+        # ---- 1b. ★★★ /api/saves：前端启动要靠它知道「真实 uid 是几」 ----
+        #   2026-12-07 用户报「我已经转化过了，为什么不直接加载默认新端」：
+        #   前端启动时写死按 666 去读，而新端存档叫 1.bin → 404 → 一路回退到旧端种子档。
+        st, sv = http("/api/saves")
+        ok("GET /api/saves 200", st == 200, str(st))
+        ok("★ /api/saves 列出真实存档（1.bin，uid=1）",
+           [x.get("uid") for x in (sv.get("saves") or [])] == [1],
+           str(sv.get("saves"))[:160])
+        ok("★ /api/saves 报出文件名模式和格式（新端 <uid>.bin）",
+           sv.get("fileNamePattern") == "<uid>.bin" and sv.get("format") == "cecilia",
+           f"{sv.get('fileNamePattern')} / {sv.get('format')}")
+        ok("★ 存档列表里没有 666（前端必须按这个列表挑 uid，不能猜）",
+           all(x.get("uid") != 666 for x in (sv.get("saves") or [])),
+           str([x.get("name") for x in (sv.get("saves") or [])]))
+
         # ---- 2. 读档 ----
         st, g = http("/api/gear?uid=1")
         ok("GET /api/gear 200", st == 200, str(g.get("error"))[:100] if isinstance(g, dict) else "")
-        ok("读档 format=remielle2", g.get("format") == "remielle2", str(g.get("format")))
+        ok("读档 format=cecilia", g.get("format") == "cecilia", str(g.get("format")))
         ok("读档 2 角色 / 2 音擎", (len(g.get("agents") or []), len(g.get("weapons") or [])) == (2, 2),
            f"{len(g.get('agents') or [])}/{len(g.get('weapons') or [])}")
         ok("读档背包 1 件", g.get("bagCount") == 1, str(g.get("bagCount")))
@@ -255,7 +270,7 @@ def main() -> int:  # noqa: C901
 
         st, u = http("/api/bin/upload", {"playerUid": 1, "base64": g["origRaw"],
                                          "fileName": "1.bin"})
-        ok("上传新端存档 → 认得 format=remielle2", u.get("format") == "remielle2", str(u)[:150])
+        ok("上传新端存档 → 认得 format=cecilia", u.get("format") == "cecilia", str(u)[:150])
 
         # ---- 9. 旧端存档喂给新端模式 → **自动转换**（2026-12-06 用户改口径）----
         #   用户原话：「你把旧格式改成新格式啊。转不了的就丢了，难道新端玩不了装备命座武器自定义吗」。
@@ -266,7 +281,7 @@ def main() -> int:  # noqa: C901
                                           "fileName": "USD_1.bin"})
         ok("旧端 protobuf 喂新端模式 → 自动转换成功（不再拒绝）",
            u2.get("ok") is True and u2.get("migrated") is True, str(u2)[:160])
-        ok("转换后格式标成 remielle2", u2.get("format") == "remielle2", str(u2.get("format")))
+        ok("转换后格式标成 cecilia", u2.get("format") == "cecilia", str(u2.get("format")))
         _rep = u2.get("report") or {}
         ok("转换报告里有角色/音擎/盘数量",
            _rep.get("avatars", 0) > 0 and _rep.get("weapons", 0) > 0,
@@ -276,7 +291,7 @@ def main() -> int:  # noqa: C901
 
         # ---- 10. 清空/导出 JSON ----
         st, ex = http("/api/bin/export-json?uid=1")
-        ok("导出 JSON 带 saveFormat=remielle2", ex.get("saveFormat") == "remielle2", str(ex)[:100])
+        ok("导出 JSON 带 saveFormat=cecilia", ex.get("saveFormat") == "cecilia", str(ex)[:100])
 
         # ---- 8b. 新端 kick：必须 200 + noCtl（不能 500，前端才好提示）----
         #   ★ 2026-12-06 用户报「[02:21:01] 部署已中止：无法确认服务端会话状态（HTTP 500）难用」

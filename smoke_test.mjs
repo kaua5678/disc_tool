@@ -687,7 +687,10 @@ ok("Esc 关闭面板", !$("#helpPop").classList.contains("show"));
 
   const row16 = $("#hdMask .hd-row.hd-adv");
   const sel16 = row16.querySelector("select");
-  ok("下拉默认不预选（不把磁盘记录冒充成现状）", sel16.value === "",
+  // ★★ 2026-12-06 订正：下拉现在**预选当前生效的那一期**并标「← 当前」。
+  //   以前停在空选项 → 用户改完一次再进来不知道现在是什么、看着像「按钮变灰不让改」。
+  ok("★ 下拉预选当前生效的那一期（标「← 当前」）",
+     sel16.value !== "" && /← 当前/.test(sel16.textContent),
      `value=${sel16.value}`);
   ok("下拉第一项是「不改」空选项", /不改/.test(sel16.options[0].textContent),
      sel16.options[0].textContent.trim());
@@ -720,7 +723,10 @@ ok("Esc 关闭面板", !$("#helpPop").classList.contains("show"));
      /7 关/.test($("#hdMask .hd-row[data-index='1'] .hd-cur").textContent),
      $("#hdMask .hd-row[data-index='1'] .hd-cur").textContent);
   ok("没改任何项时「改期数」按钮禁用", $("#hdGo").disabled === true);
-  ok("未改时预览提示怎么用", /还没选任何要改的入口/.test($("#hdPreview").textContent));
+  ok("★ 未改时预览说清「选的就是当前那期，要改请换一个」",
+     /就是当前生效的那一期/.test($("#hdPreview").textContent)
+     && /挑另一个|换一个/.test($("#hdPreview").textContent),
+     $("#hdPreview").textContent.slice(0, 120));
 
   // ★ 2026-11-28：资源表还没有的期数 → 每行右侧手填 zone_id（用户朋友要求「自己填写」）
   //   服务端只校验「zone 有层」，不校验它挂在哪个入口，所以手填是有意义的。
@@ -786,8 +792,9 @@ ok("Esc 关闭面板", !$("#helpPop").classList.contains("show"));
   man16.value = "";
   man16.dispatchEvent(new w.Event("input", { bubbles: true }));
   await sleep(20);
-  ok("清空后回到「不改」",
-     /还没选任何要改的入口/.test($("#hdPreview").textContent) && $("#hdGo").disabled === true);
+  ok("★ 清空后回到「不改」（按钮禁用）",
+     /就是当前生效的那一期/.test($("#hdPreview").textContent) && $("#hdGo").disabled === true,
+     $("#hdPreview").textContent.slice(0, 120));
 
   // 用短号提交（54 = 6905421，走的是 index 17 那个入口）
   man16.value = "54";
@@ -976,7 +983,8 @@ ok("Esc 关闭面板", !$("#helpPop").classList.contains("show"));
   ok("★ 绝境行有短号框", !!advShort);
   const advRow = advShort ? advShort.closest(".hd-row") : null;
   const advSel = advRow ? advRow.querySelector(".hd-suit") : null;
-  ok("★ 绝境行的下拉初始是空的（没预选）", advSel && advSel.value === "", advSel && advSel.value);
+  // ★ 2026-12-06：绝境下拉现在预选当前生效的那一期（ent16 的值）。
+  ok("★ 绝境行的下拉预选当前生效值", advSel && advSel.value !== "", advSel && advSel.value);
   if (advShort) {
     advShort.value = "56";
     // ★ 模拟**回车**（用户原话：回车后没反应）
@@ -1083,6 +1091,61 @@ ok("Esc 关闭面板", !$("#helpPop").classList.contains("show"));
     && sent4[0].zoneId === 6905411 && sent4[0].short === undefined;
   ok("★ 普通行提交带 index（不会被当绝境解析）", sentOk, JSON.stringify(sent4));
 
+  // ---- ★ 2026-12-06 定论：绝境只渲染 1 个 → 全部候选写进 ent16 ----
+  {
+    const ADV_OPTS = [
+      { id: 690422, short: "42", layers: 1, stages: 1, names: ["A"], index: 16, indexes: [16] },
+      { id: 6905621, short: "56", layers: 1, stages: 1, names: ["B"], index: 16, indexes: [16] },
+    ];
+    const INFO5 = {
+      ok: true, version: 0, calendarPath: "", calendarExists: false, diskOk: false,
+      ctlSupported: false, calendarSupported: false, zonSupported: true, canSet: true,
+      edition: "remielle2", rmctlOk: false, rmctlPath: "", serverRunning: false,
+      adversity: ADV_OPTS,
+      entries: [
+        { index: 16, name: "boss_challenge_adversity_1", disk: 690502, default: 690502,
+          fromDisk: true, indexes: [16], options: ADV_OPTS },
+      ],
+    };
+    const sent5 = [];
+    const realFetch5 = w.fetch;
+    w.fetch = async (url, opts) => {
+      const u = String(url);
+      if (u.includes("/api/hadal/info")) {
+        return { ok: true, status: 200, json: async () => INFO5 };
+      }
+      if (u.includes("/api/hadal/set")) {
+        sent5.push(JSON.parse((opts && opts.body) || "{}"));
+        return { ok: true, status: 200, json: async () => ({ ok: true, needRestart: true, persisted: { ok: true, changes: {} } }) };
+      }
+      return realFetch5(url, opts);
+    };
+
+    $("#btnHadal").click();
+    await sleep(60);
+    const advRow = $("#hdMask .hd-row[data-adv='1']");
+    ok("★ 绝境行存在", !!advRow);
+    const advShort5 = advRow ? advRow.querySelector(".hd-adv-short") : null;
+    ok("★ 绝境行有短号框", !!advShort5);
+    if (advShort5) {
+      advShort5.value = "56";
+      advShort5.dispatchEvent(new w.KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+      await sleep(40);
+    }
+    const advSel5 = advRow ? advRow.querySelector(".hd-suit") : null;
+    ok("★ 输 56 能选中 6905621（困难期也在候选里）",
+       advSel5 && advSel5.value === "6905621", advSel5 && advSel5.value);
+    ok("★ 输 56 不报错（不再是「绝境里没有这些短号」）",
+       !/绝境里没有这些短号/.test($("#hdPreview").textContent),
+       $("#hdPreview").textContent.slice(0, 140));
+
+    $("#hdGo").click();
+    await sleep(140);
+    const sentAdv = sent5.length === 1 && sent5[0].short === "56";
+    ok("★ 绝境行提交送短号（后端解析成 6905621 写进 ent16）", sentAdv, JSON.stringify(sent5));
+    w.fetch = realFetch5;
+  }
+
   $("#btnHadal").click();
   await sleep(60);
   const row2 = $("#hdMask .hd-row[data-index='9']");
@@ -1104,61 +1167,102 @@ ok("Esc 关闭面板", !$("#helpPop").classList.contains("show"));
   w.fetch = realFetch4;
 }
 
-// --- 危局期数：缺 rmctl 时点「改期数」失败 → 弹窗里直接给「一键修复」入口 ---
-// 用户原话是「还是没找到 rmctl」（他找不到菜单入口），所以入口必须摆在失败现场。
+// --- 2026-12-06：写盘成功后**弹窗不关**（旁边就有「重启服务端」按钮） ---
+// ★ 用户原话：「你点了改.zon之后如果不弹出来，你就可以点旁边的重启了，
+//   为什么要多此一举」→ 独立浮层删了，弹窗留着，按钮就在手边。
 {
-  const INFO = {
-    ok: true, version: 3, calendarPath: "X:/CALENDAR.bin", calendarExists: false,
-    diskOk: false, serverRunning: true, canReadLive: false, rmctlOk: false, rmctlPath: "",
-    adversity: [{ id: 6905421, short: "54", index: 17, layers: 1, stages: 1, names: ["Larval_EX"] }],
+  const INFO6 = {
+    ok: true, version: 3, calendarPath: "", calendarExists: false, diskOk: true,
+    serverRunning: true, canReadLive: false, ctlSupported: false, calendarSupported: false,
+    zonSupported: true, canSet: true, edition: "remielle2", rmctlOk: false, rmctlPath: "",
+    adversity: [{ id: 6905621, short: "56", index: 16, layers: 1, stages: 1, names: ["HollowHeretics"] }],
     entries: [
-      { index: 17, name: "boss_challenge_adversity_2", disk: 6905421, default: 6905421,
-        fromDisk: false, options: [{ id: 6905421, layers: 1, names: ["Larval_EX"] }] },
+      { index: 16, name: "boss_challenge_adversity_1", disk: 690502, default: 690502,
+        fromDisk: true, indexes: [16], options: [{ id: 6905621, short: "56", layers: 1, names: ["HollowHeretics"] }] },
     ],
   };
-  const HINT = "没找到 rmctl.exe。★ 这是 remielle 上游 build.zig 的问题…";
-  const applied = [];
-  const realFetchH = w.fetch;
+  const realFetch6 = w.fetch;
   w.fetch = async (url, opts) => {
     const u = String(url);
-    if (u.includes("/api/hadal/info")) return { ok: true, status: 200, json: async () => INFO };
+    if (u.includes("/api/hadal/info")) return { ok: true, status: 200, json: async () => INFO6 };
     if (u.includes("/api/hadal/set")) {
-      return { ok: false, status: 502, json: async () => ({ ok: false, error: HINT, rmctl: { stderr: HINT }, persistError: null }) };
+      return { ok: true, status: 200, json: async () => ({
+        ok: true, needRestart: true, entrance: "boss_challenge_adversity_1", index: 16,
+        zoneId: 6905621, warnings: [],
+        persisted: { ok: true, path: "F:/x/cecilia.zon", changes: {
+          boss_challenge_adversity_1: { from: 690502, to: 6905621, index: 16 } } },
+      }) };
     }
-    if (u.includes("/api/remielle/patch/apply")) {
-      applied.push(JSON.parse((opts && opts.body) || "{}"));
-      return { ok: true, status: 200, json: async () => ({ ok: true, build: { ok: true, output: "" } }) };
-    }
-    return realFetchH(url, opts);
+    return realFetch6(url, opts);
   };
 
   $("#btnHadal").click();
   await sleep(80);
-  ok("缺 rmctl 时弹窗先说明「没找到 rmctl.exe」",
-     /没找到 rmctl\.exe/.test($("#hdMask").textContent));
-  ok("缺 rmctl 时弹窗里有「编译 remielle（zig build）」按钮", !!$("#hdBuild"));
-
-  const shortEl = $("#hdMask .hd-short");
-  shortEl.value = "54";
-  shortEl.dispatchEvent(new w.Event("input", { bubbles: true }));
-  await sleep(20);
+  const advShort6 = $("#hdMask .hd-adv .hd-short");
+  if (advShort6) {
+    advShort6.value = "56";
+    advShort6.dispatchEvent(new w.KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    await sleep(40);
+  }
   $("#hdGo").click();
-  await sleep(150);
-  ok("改期数失败后弹窗不关闭（让人看到失败）", !!$("#hdMask"));
-  ok("失败现场直接出现「一键修复（补 build.zig + 编译）」按钮", !!$("#hdFixRmctl"));
-  ok("失败日志里点明根因是上游 build.zig 没装 installArtifact(rmctl)",
-     /build\.zig/.test($("#log").textContent), ($("#log").textContent.split("\n").pop() || "").slice(0, 80));
+  await sleep(160);
+  ok("★ 写成功后弹窗**不关**（旁边的「重启服务端」按钮就在手边）", !!$("#hdMask"));
+  ok("★ 弹窗里有「重启服务端（让改动生效）」按钮", !!$("#hdRestart"));
+  ok("★ 没有多余的独立浮层（重启按钮不另弹一个框）", !w.document.getElementById("hdRestartBox"));
+  const pv6 = $("#hdPreview").textContent;
+  ok("★ 预览说清「还没生效，要重启」", /重启/.test(pv6), pv6.slice(0, 120));
+  if ($("#hdMask")) { $("#hdCancel").click(); await sleep(20); }
+  w.fetch = realFetch6;
+}
 
-  if ($("#hdFixRmctl")) {
-    $("#hdFixRmctl").click();
-    await sleep(150);
-    ok("点「一键修复」会真的去调补丁接口（带 build:true）",
-       applied.length === 1 && applied[0].build === true, JSON.stringify(applied[0] || {}));
-    ok("修复结果写在弹窗里（说 rmctl.exe 已生成）",
-       /rmctl\.exe 已生成/.test($("#hdFixOut").textContent), $("#hdFixOut").textContent.slice(0, 60));
+// --- ★ 2026-12-06：写盘顺手清掉重复配置行时必须如实报（用户报「改了没用」的第三种成因） ---
+// 根因：同一 entrance 写了多行时，写侧改第一行、读侧 last-wins 取最后一行 →
+//   写完一读就自我推翻 → 界面显示「没变」。而且 HadalEntranceList 定长 14，越界＝内存损坏。
+// 现在写盘会把重复行收敛成一行，并在 persisted.deduped 里报计数 —— 界面要说出来。
+{
+  const INFO7 = {
+    ok: true, version: 3, calendarPath: "X:/CALENDAR.bin", calendarExists: true,
+    diskOk: true, serverRunning: false, canReadLive: false,
+    zonSupported: true, canSet: true, edition: "remielle2",
+    adversity: [{ id: 6905621, short: "56", index: 16, layers: 1, stages: 1, names: ["HollowHeretics"] }],
+    entries: [
+      { index: 16, name: "boss_challenge_adversity_1", disk: 690512, default: 690512,
+        fromDisk: true, indexes: [16],
+        options: [{ id: 6905621, short: "56", layers: 1, names: ["HollowHeretics"] }] },
+    ],
+  };
+  const realFetch7 = w.fetch;
+  w.fetch = async (url, opts) => {
+    const u = String(url);
+    if (u.includes("/api/hadal/info")) return { ok: true, status: 200, json: async () => INFO7 };
+    if (u.includes("/api/hadal/set")) return { ok: true, status: 200, json: async () => ({
+      ok: true, needRestart: true, edition: "remielle2", entrance: "boss_challenge_adversity_1",
+      index: 16, zoneId: 6905621,
+      persisted: {
+        ok: true, path: "F:/x/cecilia.zon",
+        changes: { boss_challenge_adversity_1: { from: 690512, to: 6905621, index: 16 } },
+        deduped: { boss_challenge_adversity_1: 3 },
+      },
+    }) };
+    return { ok: true, status: 200, json: async () => ({ ok: true }) };
+  };
+  $("#btnHadal").click();
+  await sleep(80);
+  const sh7 = $("#hdMask .hd-adv .hd-short");
+  ok("★ 绝境行有短号输入框（新端实验配置才能测到）", !!sh7);
+  if (sh7) {
+    sh7.value = "56";
+    sh7.dispatchEvent(new w.KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    await sleep(40);
+    $("#hdGo").click();
+    await sleep(180);
+    const lg = $("#log").textContent;
+    ok("★ 清掉重复配置行时界面如实报（不是闷声改配置）",
+      /重复/.test(lg) && /boss_challenge_adversity_1/.test(lg) && /×3/.test(lg),
+      lg.slice(-300));
   }
   if ($("#hdMask")) { $("#hdCancel").click(); await sleep(20); }
-  w.fetch = realFetchH;
+  w.fetch = realFetch7;
 }
 
 // --- ★ 危局失败不能再只显示「失败」两个字（2026-11-02 用户朋友截图） ---
@@ -1171,7 +1275,9 @@ ok("Esc 关闭面板", !$("#helpPop").classList.contains("show"));
     diskOk: true, serverRunning: true, canReadLive: false,
     adversity: [{ id: 6905421, short: "54", index: 17, layers: 1, stages: 1, names: ["Larval_EX"] }],
     entries: [
-      { index: 17, name: "boss_challenge_adversity_2", disk: 6905421, default: 6905421,
+      // ★ 当前值**故意不等于**要提交的短号（54）—— 新逻辑「同值=不算改动」，
+      //   当前值撞上就根本不会提交，测不到失败路径了。
+      { index: 17, name: "boss_challenge_adversity_2", disk: 690502, default: 690502,
         fromDisk: true, options: [{ id: 6905421, layers: 1, names: ["Larval_EX"] }] },
     ],
   };
@@ -1205,16 +1311,14 @@ ok("Esc 关闭面板", !$("#helpPop").classList.contains("show"));
     $("#hdGo").click();
     await sleep(150);
     const tail = $("#log").textContent.slice(before);
+    // ★ 2026-12-06：旧端已退役 → 没有 rmctl 那套失败处理了。
+    //   失败原因直接用后端给的 error / stderr（都进 fails）。
     if (m === "silent") {
-      ok("★ 失败不再只有「失败」两字：带上退出码",
-         /退出码 0|没有任何输出/.test(tail), tail.slice(0, 160));
-      ok("★ 失败时把执行的命令也打出来（方便排查）",
-         /mod-hadal-entrance/.test(tail), tail.slice(0, 200));
-      ok("★ 说不清原因时给可执行步骤（服务端/重启/重编）",
-         /服务端在跑/.test(tail) && /重启服务端/.test(tail) && /重编/.test(tail),
-         tail.slice(0, 260));
+      // 后端没给任何原因 → 如实说「后端没给原因」，不能编
+      ok("★ 后端没给原因时如实说「后端没给原因」（不编）",
+         /后端没给原因/.test(tail), tail.slice(0, 160));
     } else {
-      ok("★ 有真实报错时原样带出（negative acknowledgement）",
+      ok("★ 失败日志里带出后端给的真实原因（negative acknowledgement）",
          /negative acknowledgement/.test(tail), tail.slice(0, 160));
     }
     if ($("#hdMask")) { $("#hdCancel").click(); await sleep(20); }
@@ -1634,8 +1738,10 @@ ok("Esc 关闭面板", !$("#helpPop").classList.contains("show"));
   const pm = $("#pathMask");
   ok("路径设置弹窗能打开", !!pm);
   const ptxt = pm ? pm.textContent : "";
-  ok("弹窗列出游戏根 / remielle / rmctl / 存档目录 / 客户端", 
-     /游戏根/.test(ptxt) && /remielle/i.test(ptxt) && /rmctl/i.test(ptxt) && /存档目录/.test(ptxt) && /客户端/.test(ptxt));
+  ok("★ 弹窗列出游戏根 / 服务端 / 存档目录 / 客户端（不再有 rmctl）",
+     /游戏根/.test(ptxt) && /remielle/i.test(ptxt)
+     && !/rmctl/i.test(ptxt) && /存档目录/.test(ptxt) && /客户端/.test(ptxt),
+     ptxt.slice(0, 80));
   ok("弹窗显示真实路径（不是空白占位）", /D:\\zzz\\3\.2/.test(ptxt), ptxt.slice(0, 60));
   ok("弹窗说明会写 config.json 且不改游戏文件",
      /config\.json/.test(ptxt) && /不会改游戏/.test(ptxt));
@@ -2228,225 +2334,10 @@ ok("Esc 关闭面板", !$("#helpPop").classList.contains("show"));
   ok("没有中文名的邦布回退成 #id（不编造）", opts.some((o) => o.startsWith("#50001")));
 }
 
-// --- remielle 补丁（战绩卡依赖它落盘 pb）---
-{
-  const realFetch6 = w.fetch;
-  w.fetch = async (url, opts) => {
-    const u = String(url);
-    if (u.includes("/api/paths") && !u.includes("inspect") && !u.includes("set") && !u.includes("scan")) {
-      return { ok: true, status: 200, json: async () => ({
-        ok: true, remielle: "D:\\zzz\\remielle", gameRoot: "D:\\zzz",
-        rmctl: "", saveDir: "", client: "",
-        rmctlOk: false, saveDirOk: false, remielleOk: true, clientOk: false,
-        saveFiles: [], saveFileCount: 0, source: "config", detected: false,
-        problems: [], config: {}, configPath: "D:\\tool\\config.json" }) };
-    }
-    if (u.includes("/api/remielle/patch/status")) {
-      return { ok: true, status: 200, json: async () => ({
-        ok: true, patched: true, root: "D:\\zzz\\remielle",
-        hasSource: true, canBuild: true, detail: "\u5df2\u6253\u8865\u4e01" }) };
-    }
-    if (u.includes("/api/remielle/patch/apply")) {
-      return { ok: true, status: 200, json: async () => ({
-        ok: true, already: false, changed: ["gamesv/src/Server.zig"],
-        backup: "D:\\zzz\\remielle\\remielle_patch_backup_1",
-        build: { ok: true, zig: "zig", output: "" },
-        status: { patched: true, root: "D:\\zzz\\remielle" } }) };
-    }
-    return realFetch6(url, opts);
-  };
-  $("#btnPaths").click();
-  await sleep(150);
-  const pm2 = $("#pathMask");
-  ok("\u8def\u5f84\u5f39\u7a97\u6709\u300c\u670d\u52a1\u7aef\u8865\u4e01\u300d\u533a", !!pm2 && /\u670d\u52a1\u7aef\u8865\u4e01/.test(pm2.textContent));
-  ok("\u6709\u300c\u6253\u8865\u4e01\u300d\u6309\u94ae", !!$("#rpApply"));
-  ok("\u6709\u300c\u8fd8\u539f\u300d\u6309\u94ae", !!$("#rpRevert"));
-  await sleep(150);
-  ok("\u8865\u4e01\u72b6\u6001\u663e\u793a\u5df2\u6253", /\u5df2\u6253\u8865\u4e01/.test($("#rpStat")?.textContent || ""),
-     ($("#rpStat")?.textContent || "").slice(0, 60));
-  if (pm2) { $("#pathClose").click(); await sleep(20); }
-  w.fetch = realFetch6;
-}
-
-// --- 老版本补丁（11.6~11.12）没改 build.zig → 界面必须说清楚「再点一次就好」---
-// 那批用户的 quest.zig 有 saveBattleLog 标记、build.zig 里却没有 installArtifact(rmctl)，
-// 于是 zig build 不产出 rmctl.exe。旧 UI 只显示「✓ 已打补丁」，用户以为没事。
-{
-  const realFetchPS = w.fetch;
-  w.fetch = async (url, opts) => {
-    const u = String(url);
-    if (u.includes("/api/paths") && !u.includes("inspect") && !u.includes("set") && !u.includes("scan")) {
-      return { ok: true, status: 200, json: async () => ({
-        ok: true, remielle: "D:\\zzz\\remielle", gameRoot: "D:\\zzz", rmctl: "", saveDir: "",
-        client: "", rmctlOk: false, saveDirOk: true, remielleOk: true, clientOk: false,
-        saveFiles: [], saveFileCount: 0, source: "config", detected: false,
-        problems: [], config: {}, configPath: "D:\\tool\\config.json" }) };
-    }
-    if (u.includes("/api/remielle/patch/status")) {
-      return { ok: true, status: 200, json: async () => ({
-        ok: true, patched: true, rmctlInstalled: false, root: "D:\\zzz\\remielle",
-        hasSource: true, canBuild: true,
-        detail: "补丁是老版本打的：build.zig 里还缺 installArtifact(rmctl)…" }) };
-    }
-    return realFetchPS(url, opts);
-  };
-  $("#btnPaths").click();
-  await sleep(150);
-  const rp = $("#rpStat")?.textContent || "";
-  ok("老版本补丁：界面点明 build.zig 缺 installArtifact(rmctl)", /installArtifact\(rmctl\)/.test(rp), rp.slice(0, 80));
-  ok("老版本补丁：明确提示「再点一次打补丁」", /再点一次/.test(rp), rp.slice(-40));
-  if ($("#pathMask")) { $("#pathClose").click(); await sleep(20); }
-  w.fetch = realFetchPS;
-}
-
-// --- ★ 2026-11-02 现场：「补丁只打了一半」必须看得出来 + 还原要如实报剩余改动 ---
-// 朋友那台机器：备份里只有 build.zig（旧 apply 的 bug），点还原只还原 1 个文件，
-// 其余 6 个还是补丁态 → git 永远报「有本地改动」→ 用户说「还原也没用」。
-{
-  const realFetchPH = w.fetch;
-  let revertResp = {
-    ok: true, restored: 7, backup: "D:\\zzz\\remielle\\remielle_patch_backup_20261102_190212",
-    files: ["build.zig", "gamesv/src/Server.zig", "gamesv/src/quest.zig"],
-    stillPatched: [],
-    nonPatchChanges: ["gamesv/src/logic/Calendar.zig", "rmctl/src/main.zig"],
-    gitDirty: ["gamesv/src/logic/Calendar.zig", "rmctl/src/main.zig"],
-  };
-  w.fetch = async (url, opts) => {
-    const u = String(url);
-    if (u.includes("/api/paths") && !u.includes("inspect") && !u.includes("set") && !u.includes("scan")) {
-      return { ok: true, status: 200, json: async () => ({
-        ok: true, remielle: "D:\\zzz\\remielle", gameRoot: "D:\\zzz", rmctl: "", saveDir: "",
-        client: "", rmctlOk: false, saveDirOk: true, remielleOk: true, clientOk: false,
-        saveFiles: [], saveFileCount: 0, source: "config", detected: false,
-        problems: [], config: {}, configPath: "D:\\tool\\config.json" }) };
-    }
-    if (u.includes("/api/remielle/patch/status")) {
-      return { ok: true, status: 200, json: async () => ({
-        ok: true, patched: true, partial: true, rmctlInstalled: true,
-        patchedFiles: ["gamesv/src/Server.zig", "gamesv/src/app.zig"],
-        files: { "build.zig": false },
-        root: "D:\\zzz\\remielle", hasSource: true, canBuild: true,
-        detail: "补丁只打了一半（gamesv/src/Server.zig、gamesv/src/app.zig 有补丁，其余没有）" }) };
-    }
-    if (u.includes("/api/remielle/patch/revert")) {
-      return { ok: true, status: 200, json: async () => revertResp };
-    }
-    return realFetchPH(url, opts);
-  };
-  $("#btnPaths").click();
-  await sleep(200);
-  const ps = $("#rpStat")?.textContent || "";
-  ok("半打补丁：界面点明「只打了一半」", /一半/.test(ps), ps.slice(0, 80));
-  ok("半打补丁：说明会导致 git pull 一直被拒", /git pull/.test(ps), ps.slice(0, 100));
-
-  $("#rpRevert").click();
-  await sleep(200);
-  const out = $("#rpOut")?.textContent || "";
-  ok("还原结果报告还原了几个文件", /已还原 7 个文件/.test(out), out.slice(0, 60));
-  ok("★ 还原后如实报出「不是补丁的本地改动」", /不是补丁的本地改动/.test(out), out.slice(0, 120));
-  ok("★ 还原后列出那些非补丁文件", /Calendar\.zig/.test(out), out.slice(0, 160));
-  ok("★ 还原后给出出路：直接点打补丁，别指望 pull",
-     /打补丁/.test(out) && /pull/.test(out), out.slice(0, 200));
-
-  // 反面：真的干净时要说「可以正常 pull」，不能一律吓人
-  revertResp = { ...revertResp, nonPatchChanges: [], gitDirty: [] };
-  $("#rpRevert").click();
-  await sleep(200);
-  const out2 = $("#rpOut")?.textContent || "";
-  ok("没有非补丁改动时明确说「可以正常拉取」", /可以正常拉取/.test(out2), out2.slice(0, 120));
-
-  if ($("#pathMask")) { $("#pathClose").click(); await sleep(20); }
-  w.fetch = realFetchPH;
-}
-
-// --- 清理（结算 pb / 补丁源码备份）：用户报「太多了，能不能清理」---
-// ★ 安全红线：绝不能碰 USD_*.bin / CALENDAR.bin / 源码。
-{
-  const realFetchCL = w.fetch;
-  let summaryResp = {
-    ok: true,
-    pb: { dir: "D:/zzz/remielle/Persistent/LocalStorage", count: 12, bytes: 819,
-          oldest: "endbattle_1793535457.pb", newest: "endbattle_1793548493.pb" },
-    backup: { dir: "D:/zzz/remielle", count: 3, bytes: 900,
-              names: ["remielle_patch_backup_20261102_010000",
-                      "remielle_patch_backup_20261101_200000"],
-              newest: "remielle_patch_backup_20261102_010000" },
-    neverTouched: ["USD_<uid>.bin（玩家存档）", "CALENDAR.bin（危局期数）"],
-  };
-  const runCalls = [];
-  w.fetch = async (url, opts) => {
-    const u = String(url);
-    // openPathsModal 先拉 /api/paths 和补丁/git 状态，缺一个它就直接 return（弹窗不出现），
-    // 所以这里必须把它们都桩上（之前漏了 → #pathMask 都没生成）
-    if (u.includes("/api/paths") && !/inspect|set|scan/.test(u)) {
-      return { ok: true, status: 200, json: async () => ({
-        ok: true, remielle: "D:\\zzz\\remielle", gameRoot: "D:\\zzz", rmctl: "", saveDir: "",
-        client: "", rmctlOk: true, saveDirOk: true, remielleOk: true, clientOk: true,
-        saveFiles: [], saveFileCount: 0, source: "config", detected: false,
-        problems: [], config: {}, configPath: "D:\\tool\\config.json" }) };
-    }
-    if (u.includes("/api/remielle/patch/status")) {
-      return { ok: true, status: 200, json: async () => ({
-        ok: true, patched: true, rmctlInstalled: true, root: "D:\\zzz\\remielle",
-        hasSource: true, canBuild: true, detail: "已打补丁" }) };
-    }
-    if (u.includes("/api/remielle/git")) {
-      return { ok: true, status: 200, json: async () => ({
-        ok: true, isRepo: true, branch: "main", commit: "abc1234", subject: "x",
-        dirty: false, dirtyFiles: [], behind: 0 }) };
-    }
-    if (u.includes("/api/cleanup/summary")) return { ok: true, status: 200, json: async () => summaryResp };
-    if (u.includes("/api/cleanup/run")) {
-      runCalls.push(JSON.parse((opts && opts.body) || "{}"));
-      return { ok: true, status: 200, json: async () => ({
-        ok: true, dry: false, results: {
-          pb: { ok: true, deleted: 11, kept: 1, freed: 750, freedHuman: "750 B",
-                keptNames: ["endbattle_1793548493.pb"] },
-          backup: { ok: true, deleted: 2, kept: 1, freed: 600, freedHuman: "600 B",
-                    keptNames: ["remielle_patch_backup_20261102_010000"] },
-        } }) };
-    }
-    return realFetchCL(url, opts);
-  };
-
-  $("#btnPaths").click();
-  await sleep(200);
-  ok("路径弹窗里有「清理」区", /⑤ 清理/.test($("#pathMask")?.textContent || ""));
-  ok("清理区说明「删 pb 不会丢战绩」（读的是日志）",
-     /删掉不会丢战绩/.test($("#pathMask")?.textContent || ""));
-  ok("清理区列出绝不碰的文件（USD/CALENDAR）",
-     /USD_/.test($("#pathMask")?.textContent || "")
-     && /CALENDAR\.bin/.test($("#pathMask")?.textContent || ""));
-  const clStat = $("#clStat")?.textContent || "";
-  ok("清理区显示 pb 个数和补丁备份个数",
-     /12/.test(clStat) && /3/.test(clStat), clStat.replace(/\s+/g, " ").slice(0, 70));
-  ok("有「看看能清什么」和「清理」按钮", !!$("#clScan") && !!$("#clRun"));
-  ok("有东西可清时「清理」按钮可用", $("#clRun").disabled === false);
-
-  $("#clScan").click();
-  await sleep(150);
-  ok("预览写明将删除多少个", /将删除 11 个/.test($("#clOut").textContent),
-     $("#clOut").textContent.split("\n")[1] || "");
-  ok("预览列出备份目录名", /remielle_patch_backup_20261102_010000/.test($("#clOut").textContent));
-
-  $("#clRun").click();
-  await sleep(200);
-  ok("清理会真的发请求（pb+backup，各留 1 个）",
-     runCalls.length === 1 && runCalls[0].keepPb === 1 && runCalls[0].keepBackup === 1,
-     JSON.stringify(runCalls[0] || {}));
-  ok("结果说明删了几个、释放多少空间",
-     /删除 11 个/.test($("#clOut").textContent) && /750 B|释放/.test($("#clOut").textContent),
-     $("#clOut").textContent.slice(0, 60));
-
-  // 已经没什么可清时，按钮要变灰（别让人对着无效按钮点）
-  summaryResp = { ...summaryResp, pb: { ...summaryResp.pb, count: 1 }, backup: { ...summaryResp.backup, count: 1 } };
-  $("#clScan").click();
-  await sleep(150);
-  ok("只剩 1 个时「清理」按钮禁用", $("#clRun").disabled === true);
-
-  if ($("#pathMask")) { $("#pathClose").click(); await sleep(20); }
-  w.fetch = realFetchCL;
-}
+// ★★ 2026-12-06：**旧端（remielle）已彻底退役** → 服务端源码补丁、结算 pb 清理
+//   这两块的 UI 和测试一起删掉了（新端 cecilia 没有 gamesv/quest.zig，补丁无从下手，
+//   也不会产生 endbattle pb）。
+//   新端改期数 → 危局弹窗里改 cecilia.zon + 重启（见 openHadalModal 的测试）。
 
 // --- 部署存档不能被「rmctl 缺失」挡住（v6 回归，朋友报「路径对但不让保存」）---
 // 根因：deployToLocal 曾用 `#health.classList.contains("ok")` 判断，
@@ -2463,21 +2354,21 @@ ok("Esc 关闭面板", !$("#helpPop").classList.contains("show"));
   };
   w.confirm = () => true;
 
-  // 场景：存档目录正常，但 rmctl 缺失（朋友那种）
+  // 场景：存档目录正常（rmctl 是旧端的事，新端没有 —— 这里只是顺带带上）
   healthResp = { ok: true, rmctl: false, saveDirOk: true, saveDir: "D:/x/LocalStorage",
                  version: "test", pathsOk: false };
   const G3 = GG();
   G3.data = G3.data || { agents: [], weapons: [], bagDiscs: [], buddies: [] };
   G3.data.changedIds = [];
   await w.refreshHealth();
-  ok("rmctl 缺失时徽章是 warn 而不是 err",
-     $("#health").className.includes("warn"), $("#health").className + " / " + $("#health").textContent);
-  ok("徽章文案点明「不影响部署存档」", /不影响部署/.test($("#health").textContent), $("#health").textContent);
+  // ★★ 2026-12-06：旧端已退役 → 新端没有 rmctl，徽章**不再**因为 rmctl 缺失而 warn。
+  ok("★ rmctl 缺失时徽章仍是 ok（旧端退役，不再看 rmctl）",
+     $("#health").className.includes("ok"), $("#health").className + " / " + $("#health").textContent);
 
   // 关键：saveDirOk=true 时，即使 rmctl 缺失也必须能部署（不被拦）
   const beforeLog = $("#log").textContent;
   await w.deployToLocal();
-  ok("rmctl 缺失但存档目录正常 → 部署不会被「存档目录不可用」拦下",
+  ok("存档目录正常 → 部署不会被「存档目录不可用」拦下",
      !/存档目录不可用/.test($("#log").textContent.slice(beforeLog.length)),
      $("#log").textContent.slice(beforeLog.length, beforeLog.length + 80));
 

@@ -52,11 +52,42 @@ PATCHED_FILES = [
 ]
 
 
+def legacy_root() -> Path | None:
+    """**旧端**源码根（remielle-legacy）。
+
+    ★ 别用 legacy_root()：它走 locate.resolve_paths，而那套逻辑会
+    「按 save_dir 定版」—— 本机 save_dir 指向 cecilia-storage/players 时，
+    它返回的是 **cecilia**（新端），新端没有 gamesv/ → 补丁测试整个没法跑。
+    本测试是**旧端专属**的（补丁机制只在旧端有），所以要显式找旧端。
+    """
+    import json
+
+    cfg_path = rp.Path(__file__).resolve().parent / "config.json"
+    try:
+        cfg = json.loads(cfg_path.read_text(encoding="utf-8-sig"))
+    except Exception:  # noqa: BLE001
+        cfg = {}
+    cands = []
+    for key in ("remielle", "cecilia"):
+        v = str(cfg.get(key) or "").strip()
+        if v:
+            cands.append(rp.Path(v))
+    for c in cands:
+        if (c / "gamesv" / "src" / "logic" / "Calendar.zig").is_file():
+            return c
+    # 兜底：在 config 指的目录旁边找兄弟目录
+    for c in cands:
+        for sib in (c.parent / "remielle", c.parent / "cecilia"):
+            if (sib / "gamesv" / "src" / "logic" / "Calendar.zig").is_file():
+                return sib
+    return None
+
+
 def make_clean_copy(dest: Path) -> Path:
     """从 git HEAD 导出干净源码（模拟「朋友那份没打过补丁的 remielle」）。"""
-    src = rp.remielle_root()
+    src = legacy_root()
     if not src:
-        raise RuntimeError("本机找不到 remielle")
+        raise RuntimeError("本机找不到**旧端** remielle 源码树")
     # 先整树复制（要 assets / build.zig 等），再把这 6 个文件覆盖回 HEAD 版本
     subprocess.run(
         ["robocopy", str(src), str(dest), "/E", "/XD", ".git", ".zig-cache",
@@ -73,9 +104,9 @@ def make_clean_copy(dest: Path) -> Path:
 
 
 def main() -> int:
-    src = rp.remielle_root()
+    src = legacy_root()
     if not src:
-        print("本机找不到 remielle，跳过")
+        print("本机找不到旧端 remielle，跳过")
         return 0
     tmp = Path(tempfile.mkdtemp(prefix="rp_test_"))
     work = tmp / "remielle"
@@ -245,7 +276,7 @@ def main() -> int:
            f"restored={rv_part.get('restored')} still={rv_part.get('stillPatched')}")
         ok("★ 还原后 7 个文件与上游 HEAD 逐字节一致（git 不会再报脏）",
            all((part / f).read_bytes() == subprocess.run(
-               ["git", "-C", str(rp.remielle_root()), "show", f"HEAD:{f}"],
+               ["git", "-C", str(legacy_root()), "show", f"HEAD:{f}"],
                capture_output=True).stdout for f in PATCHED_FILES))
 
         # 备份被「⑤ 清理」删掉 / 拿到别人打好的源码 → 也得能还原（反向剔除）
@@ -260,14 +291,14 @@ def main() -> int:
            f"restored={rv_nb.get('restored')} err={rv_nb.get('error')}")
         ok("反向剔除后和 HEAD 逐字节一致",
            all((nobak / f).read_bytes() == subprocess.run(
-               ["git", "-C", str(rp.remielle_root()), "show", f"HEAD:{f}"],
+               ["git", "-C", str(legacy_root()), "show", f"HEAD:{f}"],
                capture_output=True).stdout for f in PATCHED_FILES))
 
         # ★ 反向剔除最容易漏的是 Server.zig 的 Frame.io 那两行（注释文字在不同
         #   版本里不一样），漏了就编译报 missing struct field。
         #   注意：上游自己就有好几处 `io: Io,`（函数参数），所以只能比**总数**与 HEAD。
         head_server = subprocess.run(
-            ["git", "-C", str(rp.remielle_root()), "show", "HEAD:gamesv/src/Server.zig"],
+            ["git", "-C", str(legacy_root()), "show", "HEAD:gamesv/src/Server.zig"],
             capture_output=True).stdout.decode("utf-8")
         server_now = (nobak / "gamesv/src/Server.zig").read_text(encoding="utf-8")
         ok("反向剔除后 Server.zig 的 io 字段数量和上游一致",
@@ -320,7 +351,7 @@ def main() -> int:
             p.parent.mkdir(parents=True, exist_ok=True)
             # 用**真实干净源码**（含每个文件自己的补丁锚点），否则 patcher 找不到锚点，
             # 「补丁还在」的分支永远走不到（第一版测试就是假的：写 "// orig"）。
-            real = subprocess.run(["git", "-C", str(rp.remielle_root()), "show", f"HEAD:{name}"],
+            real = subprocess.run(["git", "-C", str(legacy_root()), "show", f"HEAD:{name}"],
                                   capture_output=True).stdout
             p.write_bytes(real)
         nonpatch = gitdir / "gamesv/src/logic/Calendar.zig"
@@ -335,8 +366,10 @@ def main() -> int:
         gi = rp.git_info(gitdir)
         ok("git_info 认出本地改动", gi["dirty"] is True, str(gi["dirtyFiles"]))
         # ★ 这条是回归中的回归：strip 会把首行状态位空格吃掉 → 路径首字母丢失
+        # ★ 这条仓库里只改了 gamesv/src/logic/Calendar.zig（非补丁文件），
+        #   所以断言它**原样**出现、且路径首字母没被 strip 吃掉。
         ok("git_info 的 dirtyFiles 路径完整（不丢首字母）",
-           "gamesv/src/Server.zig" in gi["dirtyFiles"]
+           "gamesv/src/logic/Calendar.zig" in gi["dirtyFiles"]
            and not any(f.startswith("amesv/") for f in gi["dirtyFiles"]),
            str(gi["dirtyFiles"]))
 

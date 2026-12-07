@@ -63,6 +63,31 @@ def main() -> int:
     ok("核心文件包含 assets 里的小资源（data 表 / 效果文案等）",
        any(r.startswith("assets/") for r in core))
 
+    # ---- 1b) ★★ 静态扫描：server/app 等**运行期 import 的本地模块**必须全部在白名单里 ----
+    #   2026-12-07 真踩到：`migrate_legacy.py` 没进 INCLUDE_FILES，而 server.py 的
+    #   `/api/bin/upload` 会 `import migrate_legacy`（旧端档自动转新端）→ 用户装完增量包
+    #   点「导入 bin」就 ModuleNotFoundError。同类的坑 2026-11-19 也踩过一次
+    #   （player_storage / gear2_io / template_tb 那一批）。
+    import re as _re
+    root = Path(__file__).resolve().parent
+    entry_mods = ["server.py", "app.py", "launch.py", "updater.py", "pack_update.py",
+                  "pack_portable.py", "server_console.py"]
+    local_needed: set[str] = set()
+    for f in entry_mods:
+        try:
+            src = (root / f).read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        for m in _re.finditer(r"^\s*(?:import|from)\s+([a-zA-Z_][a-zA-Z0-9_]*)", src, _re.M):
+            if (root / (m.group(1) + ".py")).is_file():
+                local_needed.add(m.group(1) + ".py")
+    shipped = set(pu.INCLUDE_FILES)
+    missing = sorted(m for m in local_needed if m not in shipped)
+    ok("★ 运行期 import 的本地模块全部在打包白名单里（漏了就是 ModuleNotFoundError）",
+       not missing, "漏：" + "、".join(missing) if missing else "无")
+    ok("★ migrate_legacy.py（旧档转新端）打进包里了",
+       "migrate_legacy.py" in shipped and "migrate_legacy.py" in files)
+
     # ---- 2) ★ 核心：没有任何文件改动时，增量包仍然必须带全部核心 ----
     #   这正是「跨版本直跳」的形态：用户停在旧版，中间的改动作不在最新包里。
     same = dict(cur)

@@ -74,6 +74,12 @@ def main() -> int:
     os.environ["SAVE_DIR"] = str(tmp / "saves")
     (tmp / "saves").mkdir()
     os.environ["RMCTL"] = str(tmp / "no_rmctl_here.bat")
+    # 固定走旧端 rmctl 分流：否则本机当前是 cecilia 时会提前返回 noCtl，
+    # 下面的 no_entry / rc=0 断言根本碰不到假 rmctl；HTTP 子进程也继承这个夹具。
+    legacy_root = tmp / "legacy_root"
+    (legacy_root / "gamesv").mkdir(parents=True)
+    (legacy_root / "gamesv" / "config.zon").write_text("", encoding="ascii")
+    os.environ["REMEILLE"] = str(legacy_root)
 
     import server
 

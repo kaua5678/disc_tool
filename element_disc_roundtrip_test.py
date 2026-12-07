@@ -50,7 +50,7 @@ def main() -> int:
 
     import gear_io
 
-    SAVE = ROOT / "default_save.bin"
+    SAVE = ROOT / "default_save_legacy.bin"
     base_gear = gear_io.load_gear(666, raw=SAVE.read_bytes())
     print(f"基准存档：{SAVE.name}（{len(base_gear.get('agents') or [])} 个角色）\n")
 
