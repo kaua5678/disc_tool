@@ -144,6 +144,11 @@ def main() -> int:
         ok("★★ kaysan 也不再作为自动兜底（显式 client_exe 才允许）",
            got2b is not None and got2b.name == "cecilia-bootstrap.exe", f"{got2b} / {why2b}")
 
+        # 显式写原版 exe 也不是合法私服链：忽略它并回退 bootstrap。
+        got2x, why2x = launch.find_client(g, {"client_exe": "ZenlessZoneZeroBeta.exe"})
+        ok("★★ client_exe 写原版 exe 也忽略，仍选 bootstrap（裸 ZZZ 绕过口）",
+           got2x is not None and got2x.name == "cecilia-bootstrap.exe", f"{got2x} / {why2x}")
+
         # 没有 bootstrap 时必须停下，不能拉原版游戏假装启动成功。
         (g / "cecilia-bootstrap.exe").unlink()
         got2c, why2c = launch.find_client(g, {})

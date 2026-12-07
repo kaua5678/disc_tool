@@ -2,6 +2,14 @@
 
 给后续接手的 agent / harness 看的约定。**改代码前先读这个。**
 
+## ★★ 2026-12-07：式舆不做编辑 + 显式客户端路径白名单（v2026.11.52）
+
+- 式舆/周期由用户拍板不做：客户端资源只保留当前期，历史不累积。`openHadalModal()` 过滤
+  `hadal_zone_*` 编辑行，接口数据仅用于诊断；不再提供式舆短号/手填入口（朋友报「输入 63 没用」）。
+- `client_exe` 显式值也只允许 `cecilia-bootstrap.exe` / `go2k.bat` / `kaysan.exe`（战斗日志）。
+  写 `ZenlessZoneZeroBeta.exe` 会忽略并回退 bootstrap，不能再绕过新端专用启动链。
+- 回归：`game_launch_test.py` 48/48，`smoke_test.mjs` 479/479。
+
 ## ★★ 2026-12-07：客户端启动选择必须同时认 `remielle` / `cecilia`（v2026.11.51）
 
 - 朋友配置只有 `remielle=D:\zzz\zinni` 时，路径界面能找到 `cecilia-bootstrap.exe`，

@@ -483,7 +483,7 @@ button:active:not(:disabled){transform:translateY(1px)}
         <button class="ghost" id="btnLoadDefault" title="载入项目内置的默认档（USD_666 种子）">载入默认档</button>
         <button class="ghost" id="btnRegenData" title="客户端升级后从 remielle 资源重建角色/套装/武器表" data-page-node-id="ibI30emmMAxbPcFmG2MgNu">重生成资源表</button>
         <button class="ghost" id="btnClearLocal" title="清空浏览器里的本地存档缓存">清空本地缓存</button>
-        <button class="ghost" id="btnHadal" title="改危局/试炼/式舆各入口指向的副本期数（写服务端的 cecilia.zon，改完要重启服务端）">危局期数</button>
+        <button class="ghost" id="btnHadal" title="改危局/木桩入口指向的副本期数（写服务端的 cecilia.zon，改完要重启服务端）；式舆不提供改期">危局期数</button>
         <button class="ghost" id="btnBattle" title="看最近几场战斗各角色的伤害/失衡/异常/治疗/护盾占比（从服务端日志解析，不需要客户端在跑）">战斗战绩</button>
         <button class="ghost" id="btnBattleCard" title="本地解析战斗日志，出 C 图（角色伤害占比）/ D 图（伤害来源）/ E 图（失衡窗口）；不联网、不上传">战绩卡</button>
       </div>
@@ -5222,7 +5222,11 @@ async function openHadalModal() {
   }
   if (!info.ok) { toast("读取危局信息失败"); return; }
 
-  const entries = info.entries || [];
+  // 式舆已明确不做：客户端只开放资源表当前期，历史不累积。
+  // 接口数据仍可用于诊断，但这里不生成编辑行，避免「输入 63」落入无候选的短号校验。
+  const allEntries = info.entries || [];
+  const entries = allEntries.filter(e => !/^hadal_zone_/.test(e.name || ""));
+  const shiyuSkipped = entries.length !== allEntries.length;
   if (!entries.length) { toast("没有可改的入口（资源表没读到 ZoneInfoTemplateTb）"); return; }
 
   // ★ 按**游戏里的实际顺序**排（2026-11-02 用户指出：木桩夹在「危局普通」和「危局绝境」中间）。
@@ -5236,7 +5240,7 @@ async function openHadalModal() {
   //     然后第一个要输入完整数字还容易不检验出错」
   //   → 绝境**合并成一行**，输入**短号**（52/54…）自动补齐成完整 zone_id。
   //   短号 = zone_id 第 4、5 位（跳过 690 前缀），后端 hadal.zone_short 是唯一实现。
-  const GROUP_ORDER = ["危局 · 普通", "木桩（死路屠夫）", "危局 · 绝境", "式舆 / 周期", "其它"];
+  const GROUP_ORDER = ["危局 · 普通", "木桩（死路屠夫）", "危局 · 绝境", "其它"];
   const isAdversity = (name) => /^boss_challenge_adversity_\d+$/.test(name);
   const groupOf = (name) => {
     if (name === "free_training") return "木桩（死路屠夫）";
@@ -5402,6 +5406,10 @@ async function openHadalModal() {
   mask.innerHTML = `
     <div class="modal" style="width:820px">
       <h3>危局期数 · 入口 → 副本</h3>
+      ${shiyuSkipped ? `<div class="hint" style="line-height:1.6;margin:6px 0">
+        <b>式舆 / 周期不提供改期</b>：客户端资源每次更新只保留当前期，历史不累积；
+        这里不再显示式舆编辑行，也不提供短号或手填 zone_id 输入（接口数据仅用于诊断）。
+      </div>` : ""}
       <div class="hint" style="line-height:1.6;color:var(--warn)">
         ⚠ <b>看不到「现在生效的是哪一期」</b>：remielle 的 ctl 协议只有写命令（mod-*），没有查询命令，
         服务端内存里的当前值从外部读不到。下表左边的「磁盘记录」只是 <code>CALENDAR.bin</code> 里存的值——
@@ -5426,22 +5434,12 @@ async function openHadalModal() {
         <code>CALENDAR.bin</code>，重启后依然有效。
       </div>
       <div class="hint" style="line-height:1.6;margin-top:4px">
-        <b>期数从哪来</b>：下拉里的都是<b>本机 remielle 的 <code>ZoneInfoTemplateTb.zon</code> 里真实存在的 zone</b>。
-        服务端（<code>modHadalZoneSchedule</code>）只认这种 zone，表里没有的 id 会被拒（Nak）。
-        官服每两周一换（… 62060 / 62061 / 62062），而私服这张表里新式舆<b>只有 3 个槽</b>
-        （周期 1/2/3），每次资源更新<b>整块换成下一期</b>，历史不累积：
-        <code>3.3.x = 620601/620611/620621</code>（其中 620611 就是官服 62061 那期）→
-        <code>3.4.1 起 = 620631/620641/620651</code>。所以点开看不到 62061 是正常的。
-        <b>危局（boss_challenge）不一样</b>：它是累积的，历史期全在表里，所以能挑老版本。
-      </div>
-      <div class="hint" style="line-height:1.6;margin-top:4px">
-        <b>下拉里没有？直接在右边手填 zone_id</b>（绝境那一行填短号就行）——资源表更新总比官服慢一步，这一栏就是给那段时间用的。
-        你自己查到的期数（比如官服 62061 对应 CNBeta 的 <code>620611</code>）填进去就行，不用等我们发版。<br>
-        后端会先确认「这个 zone 在本机 <b>服务端</b>表里有没有层」：<br>
-        · <b>有层</b> → 照常下发（服务端只校验这一条，不校验它挂在哪个入口；不属于本入口的会给你一条黄色提醒）<br>
-        · <b>没层</b> → 直接拒（服务端一定会 Nak），提示你改表重编或换 id<br>
+        <b>危局期数从哪来</b>：下拉里的都是本机资源表里真实存在的 zone；危局历史期会累积，
+        所以能挑老版本。<b>下拉里没有？可在危局 / 木桩行右边手填 zone_id</b>（绝境填短号）。<br>
+        后端会先确认「这个 zone 在本机 <b>服务端</b>表里有没有层」：
+        <b>有层</b> → 照常下发；<b>没层</b> → 直接拒（服务端一定会 Nak）。<br>
         <span style="color:var(--muted)">⚠ 但「服务端收下了」不等于「进副本能看到东西」——客户端有自己的一份 zone 表，
-        查不到就渲染空白。这一点改服务端源码也解决不了（2026-11-13 实测过两轮）。</span>
+        查不到就渲染空白。这一点改服务端源码也解决不了。</span>
       </div>
       <div class="hint" style="margin-top:6px">
         <div style="color:var(--warn);line-height:1.7;margin-bottom:6px">

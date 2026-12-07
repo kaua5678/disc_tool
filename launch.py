@@ -270,8 +270,13 @@ def find_client(game_root: Path, cfg: dict | None = None) -> tuple[Path | None, 
         if not cand.is_absolute():
             cand = game_root / forced
         if cand.is_file():
-            return cand, f"{cand.name}（config.json 的 client_exe）"
-        print(f"[!] config.json 的 client_exe 指向 {cand}，但文件不存在 —— 回退自动探测")
+            # 显式配置也不能把原版游戏 / 旧端当成私服启动链。
+            # kaysan 只保留给明确要录战斗日志的人；go2k.bat 与 bootstrap 都是 harp 链。
+            if cand.name.lower() in {"cecilia-bootstrap.exe", "go2k.bat", "kaysan.exe"}:
+                return cand, f"{cand.name}（config.json 的 client_exe）"
+            print(f"[!] client_exe={cand.name} 不是 cecilia 启动链 —— 已忽略，改找 cecilia-bootstrap.exe")
+        else:
+            print(f"[!] config.json 的 client_exe 指向 {cand}，但文件不存在 —— 回退自动探测")
 
     # 旧端已彻底退役，自动启动只认 cecilia bootstrap。
     # 找不到就停下：旧 remielle.exe、kaysan 和原版游戏都不能冒充可用启动链。

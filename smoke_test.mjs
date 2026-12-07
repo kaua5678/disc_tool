@@ -660,20 +660,21 @@ ok("Esc 关闭面板", !$("#helpPop").classList.contains("show"));
   await sleep(60);
   const rows = $$("#hdMask .hd-row");
   // ★ 2026-12-05：绝境 4 个入口**合并成 1 行**（用户朋友：「绝境就一个入口，就留一行」）
-  //   非绝境 4 行（普通/木桩/稳定/周期1）+ 绝境 1 行 = 5 行
-  ok("弹窗列出全部入口（绝境 4 个入口合并成 1 行）", rows.length === 5, `${rows.length} 行`);
+  //   式舆已明确不做：普通 1 行 + 木桩 1 行 + 绝境合并 1 行 = 3 行。
+  ok("弹窗只列危局/木桩（式舆不再提供编辑）", rows.length === 3, `${rows.length} 行`);
   ok("绝境只占一行（不再是 4 行）",
      $$("#hdMask .hd-row.hd-adv").length === 1 && $$("#hdMask .hd-row[data-index='17']").length === 0,
      `绝境行 ${$$("#hdMask .hd-row.hd-adv").length} 个`);
-  ok("分组标题存在（危局普通 / 木桩 / 危局绝境 + 式舆周期）",
+  ok("分组标题只剩危局普通 / 木桩 / 危局绝境（没有式舆编辑组）",
      /危局 · 普通/.test($("#hdMask").textContent) && /木桩/.test($("#hdMask").textContent)
-     && /危局 · 绝境/.test($("#hdMask").textContent) && /式舆 \/ 周期/.test($("#hdMask").textContent));
+     && /危局 · 绝境/.test($("#hdMask").textContent)
+     && !$$("#hdMask h4").some(h => /式舆/.test(h.textContent)));
   // ★ 用户报的 bug：木桩（内部名 free_training）被按前缀分到「其它」、排到最后。
   //   游戏里它夹在「危局普通」和「危局绝境」中间，这里锁死顺序。
   const groupTitles = $$("#hdMask h4").map(h => h.textContent.trim());
-  ok("分组顺序按游戏来：危局普通 → 木桩 → 危局绝境 → 式舆",
-     groupTitles[0].includes("危局 · 普通") && groupTitles[1].includes("木桩")
-     && groupTitles[2].includes("危局 · 绝境") && groupTitles[3].includes("式舆"),
+  ok("分组顺序按游戏来：危局普通 → 木桩 → 危局绝境",
+     groupTitles.length === 3 && groupTitles[0].includes("危局 · 普通")
+     && groupTitles[1].includes("木桩") && groupTitles[2].includes("危局 · 绝境"),
      groupTitles.join(" | "));
   ok("木桩那一行不再裸显示 free_training",
      /木桩（死路屠夫）/.test($("#hdMask .hd-row[data-index='0'] .hd-name").textContent),
@@ -706,22 +707,15 @@ ok("Esc 关闭面板", !$("#helpPop").classList.contains("show"));
      /当前/.test(row16.querySelector(".hd-cur").textContent) &&
      /52/.test(row16.querySelector(".hd-cur").textContent),
      row16.querySelector(".hd-cur").textContent);
-  ok("磁盘没记录的入口如实写「磁盘没记录」",
-     /磁盘没记录/.test($("#hdMask .hd-row[data-index='2'] .hd-cur").textContent),
-     $("#hdMask .hd-row[data-index='2'] .hd-cur").textContent);
-  // ★ 2026-11-13 用户指出「老式舆 7 间、新式舆 5 间」：新式舆表里 8 行（第 5 关挂 3 个冲击子场），
-  //   以前直接显示 `layers` 会写成「8 层」，看着像 8 关的期数。必须按关数说。
-  const sel1 = $("#hdMask .hd-row[data-index='1'] select");
-  const optOld = [...sel1.options].find(o => o.value === "620011");
-  const optNew = [...sel1.options].find(o => o.value === "620631");
-  ok("老式舆按 7 关显示（不写「7 层」）", /7 关/.test(optOld.textContent), optOld.textContent.trim());
-  ok("新式舆按 5 关显示、并备注表里 8 条子场",
-     /5 关/.test(optNew.textContent) && /8 条/.test(optNew.textContent),
-     optNew.textContent.trim());
-  ok("新式舆不会被说成「8 层 / 8 关」", !/8 关/.test(optNew.textContent), optNew.textContent.trim());
-  ok("磁盘记录也按关数说（620011 是 7 关）",
-     /7 关/.test($("#hdMask .hd-row[data-index='1'] .hd-cur").textContent),
-     $("#hdMask .hd-row[data-index='1'] .hd-cur").textContent);
+  // 用户拍板：式舆不做。接口仍返回 stable/scheduled，UI 必须过滤，
+  // 不能再给「输入 63」一个看似可校验、实际无候选的短号入口。
+  ok("式舆 stable / scheduled 编辑行都不渲染",
+     !$("#hdMask .hd-row[data-index='2']") && !$("#hdMask .hd-row[data-index='1']"));
+  ok("式舆不再有短号 / 手填 zone_id 输入入口",
+     $$("#hdMask input").every(el => !/式舆/.test(el.getAttribute("aria-label") || "")));
+  ok("弹窗说明式舆不提供改期（而不是假装能改）",
+     /式舆[^\n]*不提供[^\n]*改期/.test($("#hdMask").textContent),
+     $("#hdMask").textContent.split("\n").find(x => x.includes("式舆")) || "无说明");
   ok("没改任何项时「改期数」按钮禁用", $("#hdGo").disabled === true);
   ok("★ 未改时预览说清「选的就是当前那期，要改请换一个」",
      /就是当前生效的那一期/.test($("#hdPreview").textContent)
@@ -739,8 +733,8 @@ ok("Esc 关闭面板", !$("#helpPop").classList.contains("show"));
   ok("普通行的占位提示说清是 zone_id",
      /手填 zone_id/.test($("#hdMask .hd-row[data-index='9'] .hd-manual").placeholder),
      $("#hdMask .hd-row[data-index='9'] .hd-manual").placeholder);
-  ok("弹窗里说明了「下拉里没有可以手填」",
-     /直接在右边手填 zone_id/.test($("#hdMask").textContent));
+  ok("弹窗说明手填只用于危局 / 木桩（不再引导式舆手填）",
+     /危局 \/ 木桩行右边手填 zone_id/.test($("#hdMask").textContent));
   ok("弹窗里说明手填的两种后果（有层就下发 / 没层直接拒）",
      /有层/.test($("#hdMask").textContent) && /没层/.test($("#hdMask").textContent));
   ok("弹窗如实说「服务端收下 ≠ 客户端能渲染」",
