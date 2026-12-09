@@ -255,6 +255,67 @@ def main() -> int:
     else:
         ok("（跳过）当前 version.json 没有 core 清单", True, "先跑一次 pack_update.py")
 
+    # ---- 8.6) ★★★ 多源版本冲突：raw 抢先但版本更旧时，绝不能采用（2026-12-08 真事故） ----
+    #   用户报「朋友那边还是 2026.11.52」。根因：_fetch_meta 以前 `results[0]` = 谁先回来用谁，
+    #   raw.githubusercontent 只要 1.5 秒、release 直连要 18 秒 → raw 永远抢先；
+    #   而 raw 上的 version.json 停在旧版本 → 用户永远「已是最新」。
+    if True:
+        import threading as _th
+        _orig_get = updater._get
+
+        def _fake_get(url, timeout=12.0):
+            # raw 秒回旧版本；release 慢一点给新版本
+            if "raw.githubusercontent.com" in url:
+                return json.dumps({"version": "2026.11.52", "file": "old.zip"}).encode()
+            import time as _t
+            _t.sleep(0.25)
+            return json.dumps({"version": "2026.11.60", "file": "new.zip",
+                               "sha256": "x", "size": 1}).encode()
+
+        try:
+            updater._get = _fake_get
+            _urls = ["https://raw.githubusercontent.com/a/b/main/version.json",
+                     "https://github.com/a/b/releases/latest/download/version.json"]
+            _got = updater._fetch_meta(_urls, 5.0)
+        finally:
+            updater._get = _orig_get
+        ok("★ raw 抢先返回旧版本时不采用（取更新的 release 那一份）",
+           bool(_got) and _got[0].get("version") == "2026.11.60",
+           str(_got[0].get("version")) if _got else "None")
+
+        # 只有 raw 可用时仍然要能用（别把兜底路断了）
+        def _only_raw(url, timeout=12.0):
+            return json.dumps({"version": "2026.11.60", "file": "new.zip"}).encode()
+
+        try:
+            updater._get = _only_raw
+            _got2 = updater._fetch_meta(["https://raw.githubusercontent.com/a/b/main/version.json"], 5.0)
+        finally:
+            updater._get = _orig_get
+        ok("★ 只剩 raw 源时仍能解析（兜底路没断）",
+           bool(_got2) and _got2[0].get("version") == "2026.11.60",
+           str(_got2[0].get("version")) if _got2 else "None")
+        ok("★ _version_key 能比较版本", updater._version_key("2026.11.54") == (2026, 11, 54),
+           str(updater._version_key("2026.11.54")))
+
+    # ---- 8.7) ★★★ 从 raw 源拿到的 meta 也必须能推出 Release 下载地址（2026-12-09 演练 404） ----
+    #   以前 `_zip_url` 是「version.json 在哪，包就在同目录」，对 raw.githubusercontent 不成立
+    #   → 检查到新版本、点更新、下载 404。
+    if True:
+        _m = {"version": "2026.11.60", "file": "update_2026.11.60.zip",
+              "_json_url": "https://raw.githubusercontent.com/kaua5678/disc_tool/main/version.json"}
+        _u = updater._zip_url(_m)
+        ok("★ raw 源推出来的下载地址是 Release 附件（不是 raw 目录）",
+           _u == "https://github.com/kaua5678/disc_tool/releases/download/v2026.11.60/update_2026.11.60.zip",
+           _u)
+        _m2 = {"version": "2026.11.60", "file": "update_2026.11.60.zip",
+               "_json_url": "https://api.github.com/repos/a/b/releases/latest"}
+        ok("★ API 源同样推出 Release 附件地址",
+           updater._zip_url(_m2) == "https://github.com/a/b/releases/download/v2026.11.60/update_2026.11.60.zip",
+           updater._zip_url(_m2))
+        ok("★ 没有 file 时返回空（不瞎拼地址）",
+           updater._zip_url({"version": "1.0.0"}) == "", updater._zip_url({"version": "1.0.0"}))
+
     # ---- 9) ★ 校验值/自检清单必须能从「资产 API」补到，不能只走 github.com 直连 ----
     #   2026-11-04 真演练抓到的假绿：这台机器 github.com 的 SSL 握手稳定超时（34s），
     #   api.github.com 却 10s 内就能下完。旧代码 `_ensure_sha()` 只试 `_versionJsonUrl`
