@@ -195,17 +195,115 @@ def main():
             raised = str(e)
         ok("不认识的入口下标直接报错（不静默乱写）", "999" in raised, raised)
 
-        # ---------------------------------------------------- 7) 只有 defaults/ 那份 -> 拒绝写
+        # ---------------------------------------------------- 7) 只有 defaults/ 那份 -> 补一份根目录的再写
+        #  ★★★ 2026-12-08 口径订正（朋友那台的**真实**报告）：
+        #    根目录没有 cecilia.zon 时，服务端**不报错**，直接静默用编译期内嵌的
+        #    defaults/cecilia.zon（main.zig:189 的 exit_if_not_found=false）。
+        #    以前这里直接拒绝写 —— 用户看到的却是「改期数没反应」，两头对不上。
+        #    现在：把 defaults 那份复制到根目录（= 服务端本来就在用的那套），再实地改一行。
+        #    ★ 仍然**绝不写** defaults/cecilia.zon 本身。
         only_def = fake_new_edition(tmp / "b", with_runtime_zon=False)
-        raised2 = ""
+        _def_before = (only_def / "defaults" / "cecilia.zon").read_text(encoding="utf-8")
+        info7 = hadal.new_edition_config_info(only_def)
+        ok("★ 识别出「根目录没有运行时配置、只有 defaults」并说明要补一份",
+           info7.get("needsCreate") is True and info7.get("source") == "created",
+           str({k: info7.get(k) for k in ("path", "source", "needsCreate")}))
+        _w7 = hadal.save_new_edition_zones({16: 690532}, remielle=only_def)
+        ok("★ 自动在根目录补出一份运行时 cecilia.zon（不再直接报错堵死用户）",
+           (only_def / "cecilia.zon").is_file() and _w7.get("created") is True,
+           str(_w7.get("created")) + " exists=" + str((only_def / "cecilia.zon").is_file()))
+        ok("★ 补出来的那份确实带着新值（16 → 690532）",
+           hadal.new_edition_zones(only_def).get(16) == 690532,
+           str(hadal.new_edition_zones(only_def)))
+        ok("★ defaults/cecilia.zon 一个字节都没动（编译期默认值不能写）",
+           (only_def / "defaults" / "cecilia.zon").read_text(encoding="utf-8") == _def_before, "")
+        ok("★ 补出来的那份不写 .bak（本来就没有上一版可回滚）",
+           not (only_def / "cecilia.zon.bak").exists(), "")
+        _empty_root = tmp / "b2"
+        (_empty_root / "src").mkdir(parents=True, exist_ok=True)
+        (_empty_root / "src" / "Configuration.zig").write_text(CFG_ZIG, encoding="utf-8")
+        _raised_none = ""
         try:
-            hadal.save_new_edition_zones({16: 690532}, remielle=only_def)
+            hadal.save_new_edition_zones({16: 690532}, remielle=_empty_root)
         except RuntimeError as e:
-            raised2 = str(e)
-        ok("★ 只有 defaults/cecilia.zon 时拒绝写（那是编译期默认值）",
-           "cecilia.zon" in raised2 and ("编译" in raised2), raised2)
-        ok("拒绝时没有动 defaults/cecilia.zon",
-           ".id = 690502" in (only_def / "defaults" / "cecilia.zon").read_text(encoding="utf-8"), "")
+            _raised_none = str(e)
+        ok("★ 连 defaults 都没有（安装不完整）时才报错，且说清放哪",
+           "cecilia.zon" in _raised_none and "工作目录" in _raised_none, _raised_none)
+
+        # ------------------------------------------- 7.6) 运行时配置的「真相」探测
+        #  ★★★ 2026-12-08 朋友那台的真实报告（cecilia_zon_report.txt）：
+        #     D:\zzz\zinni 根目录**没有** cecilia.zon，只有 defaults\cecilia.zon 和
+        #     zig-out\bin\cecilia.zon。服务端从根启动 → 找不到 → **不报错**，
+        #     直接用编译期内嵌的 defaults 值（main.zig:189 exit_if_not_found=false）。
+        #     ⇒ 工具必须能说清「现在哪份在生效」，而不是只报「没找到文件」。
+        _rt = tmp / "rundir"
+        (_rt / "defaults").mkdir(parents=True, exist_ok=True)
+        (_rt / "src").mkdir(parents=True, exist_ok=True)
+        (_rt / "zig-out" / "bin").mkdir(parents=True, exist_ok=True)
+        (_rt / "src" / "Configuration.zig").write_text(CFG_ZIG, encoding="utf-8")
+        (_rt / "defaults" / "cecilia.zon").write_text(DEFAULTS_ZON, encoding="utf-8")
+        (_rt / "zig-out" / "bin" / "cecilia.zon").write_text(RUNTIME_ZON, encoding="utf-8")
+        _i = hadal.new_edition_config_info(_rt)
+        ok("★ 没有存档线索时退回服务端根，并指认要创建的是根目录那份",
+           _i.get("source") == "created" and _i.get("needsCreate") is True
+           and Path(_i.get("path")) == _rt / "cecilia.zon", str(_i.get("path")))
+        ok("★ 同时列出 zig-out/bin 里那份候选（标成不生效）",
+           any(Path(c["path"]) == _rt / "zig-out" / "bin" / "cecilia.zon" and not c["effective"]
+               for c in _i.get("candidates") or []), str(_i.get("candidates")))
+        ok("★ 还没写盘时不会凭空造出根目录的 cecilia.zon（探测是只读的）",
+           not (_rt / "cecilia.zon").exists(), "")
+        _root_cfg = fake_new_edition(tmp / "c")
+        _i2 = hadal.new_edition_config_info(_root_cfg)
+        ok("★ 根目录本来就有那份时，source=rundir 且不需要创建",
+           _i2.get("source") == "rundir" and _i2.get("needsCreate") is False
+           and Path(_i2.get("path")) == _root_cfg / "cecilia.zon", str(_i2))
+
+        # ★★★ 2026-12-08（第二版）：**服务端从 zig-out\bin 启动**（朋友那台的第二种情况）。
+        #   存档根建在 cwd 下 → <root>\zig-out\bin\cecilia-storage\players
+        #   ⇒ 工作目录是 zig-out\bin，生效的是**那份** zon，根目录那份改了没用。
+        (_rt / "zig-out" / "bin" / "cecilia-storage" / "players").mkdir(parents=True, exist_ok=True)
+        (_rt / "cecilia.zon").write_text(RUNTIME_ZON, encoding="utf-8")   # 根目录也有，但不生效
+        _i3 = hadal.new_edition_config_info(
+            _rt, save_dir=_rt / "zig-out" / "bin" / "cecilia-storage" / "players")
+        ok("★ 存档根在 zig-out/bin 下 → 认定工作目录就是 zig-out/bin",
+           Path(_i3.get("runDir") or "") == _rt / "zig-out" / "bin", str(_i3.get("runDir")))
+        ok("★ 生效配置 = zig-out/bin/cecilia.zon（不是根目录那份！）",
+           Path(_i3.get("path") or "") == _rt / "zig-out" / "bin" / "cecilia.zon",
+           str(_i3.get("path")))
+        ok("★ 根目录那份被标成「不生效」",
+           any(Path(c["path"]) == _rt / "cecilia.zon" and not c["effective"]
+               for c in _i3.get("candidates") or []), str(_i3.get("candidates")))
+        # ★★★ 2026-12-09 口径变更（用户朋友要求「把两个地方的 zon 一起改，我老是错位看不出来」）：
+        #   写盘照样以**工作目录那份**为准，但**其余候选副本一起同步**，并在 synced 里如实列出。
+        #   这样用户不再需要判断哪份生效（也就不会因为两份内容不同而以为"错位了"）。
+        #   ★ defaults/ 依然绝不写（编译期默认值）。
+        _w3 = hadal.save_new_edition_zones(
+            {16: 6905621}, remielle=_rt,
+            save_dir=_rt / "zig-out" / "bin" / "cecilia-storage" / "players")
+        ok("★ 写盘写进工作目录那份",
+           ".id = 6905621" in (_rt / "zig-out" / "bin" / "cecilia.zon").read_text(encoding="utf-8"),
+           str(_w3.get("path")))
+        ok("★ 其它候选副本也同步（用户不用再猜哪份生效）",
+           ".id = 6905621" in (_rt / "cecilia.zon").read_text(encoding="utf-8")
+           and any(str(x.get("path")) == str(_rt / "cecilia.zon") and x.get("ok")
+                   for x in _w3.get("synced") or []),
+           str([(x.get("path"), x.get("ok")) for x in _w3.get("synced") or []]))
+        ok("★ 同步时 defaults/cecilia.zon 依然不动（编译期默认值不能写）",
+           ".id = 690502" in (_rt / "defaults" / "cecilia.zon").read_text(encoding="utf-8"), "")
+        # ★ 沙箱根绝不能因为全局 server.SAVE_DIR 把目标带偏（2026-12-08 真踩到：
+        #   测试改写了真机 cecilia.zon）。这里塞一个假全局，验证它**没被采用**。
+        import server as _srv_mod
+        _saved = getattr(_srv_mod, "SAVE_DIR", None)
+        try:
+            _srv_mod.SAVE_DIR = Path("F:/3.2/cecilia/cecilia-storage/players")
+            _i4 = hadal.new_edition_config_info(_root_cfg)
+        finally:
+            if _saved is None:
+                delattr(_srv_mod, "SAVE_DIR")
+            else:
+                _srv_mod.SAVE_DIR = _saved
+        ok("★ 显式传沙箱根时**绝不**采用全局 SAVE_DIR（否则会写到真机）",
+           Path(_i4.get("path")) == _root_cfg / "cecilia.zon", str(_i4.get("path")))
 
         # ---------------------------------------------------- 7.5) 短号口径
         #   ★★★ 2026-12-06 **一条规则**（用户原话「这个搜索只从 4 号位开始搜索不就行了」）：
