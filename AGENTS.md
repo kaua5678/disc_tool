@@ -422,6 +422,146 @@
 - ★ 写 `.ps1` 时**必须存成 UTF-8 with BOM + CRLF**，否则 PowerShell 5.1 把中文读成 ANSI 直接语法报错。
   `tools.edit` 会掉 BOM，改完记得补（本仓库踩过）。
 - 细节与实测矩阵见 `docs/devlog/2026-12-07.md`。
+## ★★★ 2026-12-09（二）：「自动关不掉」—— 停止服务端的三个真 bug（逐个修掉）
+
+用户在 11.58 上仍然点不动重启，日志原话：
+「重启服务端中（在线角色会被踢下线，重连即可）… → 重启失败：停不掉旧服务端，已放弃」。
+
+- ★★★ **Bug A：`taskkill /PID a,b` 一次只能杀一个 PID**。以前
+  `["taskkill","/F","/PID",",".join(pids)]` —— 逗号列表 taskkill 不认，
+  **返回码仍可能是 0、进程一个都没死** → `stop_server` 判「没停掉」→ 重启放弃。
+  实测复现：两个 cecilia 进程，杀完 `list_server_processes` 还是两个。
+  ⇒ 现在**逐个 `taskkill /F /PID <pid>`**，失败再退 `Stop-Process -Force -Id <pid>`（纯数字，无引号）。
+- ★★★ **Bug B：`detect_edition()` 返回 `"cecilia"`，而 `restart_server_new_edition` 只比 `"remielle2"`**
+  → **新端永远走旧端分支**（`zig build serve-all`）→ 返回 `pid=None / runDir=None`，
+  等于什么都没做（和 ProcessName 那个 bug 是同一个根因的两个落点）。
+  ⇒ 现在 `ed in ("cecilia","remielle2")`；`server.py` 的 `/api/server/restart` 也同步改。
+- ★★ **Bug C：`Get-Process -Name a,b | Stop-Process -Force` 塞进 `-Command` 会被引号转义搞坏**
+  （stderr 报错、stdout 空）—— 和 `list_server_processes` 踩的是同一个坑。
+- ★★ 判「停掉了没」现在**轮询 6 次 × 0.8s**（杀进程有延迟，尤其正在写盘时），太急会误报。
+- ★★ 失败时把 `stillRunning` 里的 pid 和「可能权限不够，用管理员身份重开」一并返回，
+  别再让用户只看到「停不掉」四个字。
+- ★★ 验证方式（真进程）：`list_server_processes` → `stop_server` → 再列一次必须为空；
+  然后 `restart_server_new_edition` 要返回非 None 的 `pid` 和 `runDir`。
+  **注意：这会在本机真的杀掉正在跑的服务端**（我跑的时候把自己的干掉了，随后已重新拉起）。
+- 回归：`game_launch_test.py` 53/53（新增 2 条：按单个 PID 杀 / 新端判定两值都认）·
+  其余关键 9 个入口全绿。
+
+## ★★★ 2026-12-09：重启服务端「看不见进程」的真 bug + 两个 zon 一起改
+
+用户三连：「存档又在偷偷改路径」「你把 2 个地方的 zon 和 bin 一起改，我老是错位看不懂」
+「你编译的服务器用的是外面的，我点的 exe 用的是 exe 的，因为我要重启，他不让我重启」
+「你不让我改绝境」「把改危局修好或者加一个稳定的重启服务端」。
+
+- ★★★ **重启完全失效的真因**（`remielle_patch._server_process_names`）：
+  `detect_edition()` 现在返回**规范化值 `"cecilia"`**（`locate.EDITION_NEW`），而这里只比
+  `== "remielle2"` → 永远落进旧端分支 → 只找 `remielle-gamesv` →
+  **明明有 cecilia.exe 在跑却「没检测到」→ stop_server 空转 → 重启等于没重启**。
+  实测：本机两个 `cecilia` 进程，改前 `list_server_processes` 返回 0 个；改后 2 个都列出。
+  ⇒ 现在同时用 `locate.edition_of()` 和 `ed in ("cecilia","remielle2")` 双判。
+  `game_launch_test` 加了 3 条钉住（进程名 / 口径一致 / 只读列举）。
+- ★★ `list_server_processes()`（只读）：`Get-CimInstance` 列 pid/Name/ExecutablePath。
+  **必须写成临时 .ps1 再 `-File` 执行** —— 直接把带引号的语句塞 `-Command` 会转义出错、
+  stderr 报错而 stdout 为空（踩过，表现为「0 个进程」）。
+- ★★ **重启沿用用户原来那个 exe**：`stop_server()` 现在返回被杀进程的 `exe` 路径，
+  `restart_server_new_edition()` 优先原样起它，其次 `locate.server_exe_in()`，最后才 zig-out/bin。
+  ★ cwd 用 `hadal.new_edition_run_dir()`（见上一条）。
+- ★★ **新增独立入口**：工具栏「⟳ 重启服务端」→ `POST /api/server/restart`；
+  另有 `GET /api/server/processes` 只读列出在跑的服务端（重启前先显示）。
+  **别再只把重启藏在危局弹窗里**（用户找不到、也说过「他不让我重启」）。
+- ★★ **绝境不再禁用**：以前绝境框只认候选短号，填别的完整 zone_id → `badShort` →
+  按钮变灰 = 用户理解成「你不让我改绝境」。现在：完整 id（≥5 位）一律放行（后端
+  `hadal.zone_known()` 把关）；填成**普通**那个（种类位=1）时**自动纠正**成同期绝境并提示。
+  `smoke_test` 对应两条断言已按新口径改写（480/480）。
+- ★★ **两个 zon 一起改**：`save_new_edition_zones()` 以工作目录那份为准，同时把
+  `configInfo.candidates` 里**其它副本**也同步（各自写 `.bak`），结果放 `synced`，
+  前端日志逐条列出。**`defaults/cecilia.zon` 仍然绝不写**。
+- ★★ **存档目录不再「偷偷改路径」**：`locate.find_all_new_storage()` 列全部候选，
+  `pick_new_storage()` 按「**有真 `<数字>.bin` 且最新**」挑（空目录排最后）。
+  以前 `find_new_storage` 多候选取**固定顺序第一个** → 哪个目录空/新建了就可能换一个，
+  用户看到的就是「路径自己变了」。多候选时 `resolve_paths` 会把它们写进 `problems` 提示。
+- ★★ **`/api/hadal/set` 和 `info` 都传 `save_dir`** 给 `hadal`，否则工作目录反推会退回根目录。
+- ★★★ **又踩了一次「测试改真机」**（第一次见 2026-12-08（三））：本轮的
+  `new_edition_run_dir` 一开始在显式传 `remielle` 时也读了全局 `server.SAVE_DIR`，
+  测试把真机 `F:\\3.2\\cecilia\\cecilia.zon` 的 `adversity_1` 改了。
+  **已用 `.bak` 恢复、与 git HEAD 逐字节一致**。防线：显式 `remielle` 时绝不读全局 +
+  测试里塞假全局断言不被采用。
+- 回归：24 个 Python 入口全绿（`hadal_new_edition` 62、`game_launch` 51、`update_chain` 51、
+  `server_new` 39、`hadal_calendar` 45、`locate_new` 63、`paths` 41、`player_storage` 104）·
+  `smoke_test.mjs` 480/480。
+
+## ★★★ 2026-12-08/09 更新链路三个真 bug（用户报「朋友还是 11.52，说我没推送」）
+
+- ★★★ **raw 源抢占**：`_fetch_meta` 以前 `return results[0]`（谁先回用谁）。raw 只要 1.5s、
+  release 要 13~18s → **raw 永远抢先**；而 raw 上的 `version.json` 长期没提交（停在旧版）
+  → 工具永远「已是最新」。现在：多源版本冲突时 **取更新的那个**，且非 raw 源优先。
+- ★★★ **`version.json` 必须随发版提交进仓库**（raw 才不落后）。本机 `git push` 被
+  `Connection was reset` → 改用 **GitHub contents API** 提交（`gh_upload.py` 只传 Release 资产，
+  不碰仓库文件）。
+- ★★★ **`_zip_url` 404**：以前「version.json 在哪，包就在同目录」—— 对 raw 不成立，
+  raw 上没有 zip → **检查到新版、点更新、下载 404**（朋友的 11.52 就是卡在这）。
+  现在只要认出 repo 就一律拼 `<repo>/releases/download/v<版本>/<file>`；
+  repo 同时认 `github.com/<o>/<r>` 和 `api.github.com/repos/<o>/<r>` 两种形状。
+- 演练（`update_chain_test` 51 条 + 真下载）：11.52/11.53/11.56 → 11.58 全链路通过。
+
+## ★★★ 2026-12-08（三）：**服务端读哪份 zon 由「工作目录」决定 —— 用存档根反推**
+
+用户朋友那台第二轮：「他说有两个 zon，我们改了其中一个，似乎没生效」——**确实是识别错了**。
+第一版（下面那条）把工作目录一律当成 `<remielle>`（服务端根），但服务端完全可能是
+**从 `zig-out\bin` 启动**的（双击 exe → cwd = exe 目录），那时它读的是
+`zig-out\bin\cecilia.zon`，改根目录那份**毫无作用且不报错**。
+
+- ★★★ **唯一硬判据**：cecilia 把存档根 `cecilia-storage` 建在 **cwd** 下
+  ⇒ `save_dir = <cwd>/cecilia-storage/players` ⇒ **`cwd = save_dir.parent.parent`**。
+  实测（真 exe）：cwd=`zig-out\bin` → 服务端回 `Supported version: BIN-MARK`（读的是那份），
+  且 `zig-out\bin\cecilia-storage` 被创建。
+- 实现：`hadal.new_edition_run_dir(remielle=None, save_dir=None)`（无 save_dir 才看全局
+  `server.SAVE_DIR`；**显式传 remielle 时绝不读全局**）；`new_edition_config_info()` 返回
+  `runDir / path / source(rundir|created) / needsCreate / seed / candidates[{path,effective,mtime}]`。
+  `new_edition_config_path()` / `new_edition_zones()` / `save_new_edition_zones()` 全部走它。
+- ★★ `remielle_patch.restart_server_new_edition()` 的 **cwd 也改成 runDir**
+  （以前写死 `root` → 工坊重启出来的服务端读根目录那份，和用户平时启动的不一致 → 改了不生效）。
+- `/api/hadal/info` 的 `zonInfo` 现在报 `runDir` + `candidates`；前端弹窗显示
+  「服务端工作目录 / 生效的运行时配置 / 不生效的其它 cecilia.zon」。
+- ★★★ **踩过的坑（必须先看）**：第一版让 `new_edition_run_dir` 无条件读全局
+  `server.SAVE_DIR` → `hadal_new_edition_test.py` 传沙箱根时被带偏到**真机** `F:\3.2\cecilia`，
+  测试**真的写坏了真机的 `cecilia.zon`**（`adversity_1` 从 6905621 变成 690502）。
+  已用 `.bak` 恢复并与 git HEAD 逐字节核对一致。⇒ 现有两条防线：
+  ① 显式 `remielle` 时不读全局；② 测试里塞假全局断言它**没被采用**。
+  **改这块之前先跑 `hadal_new_edition_test.py`，并比对真机 `cecilia.zon` 与 `.bak`。**
+- 回归：`hadal_new_edition_test.py` 60/60（新增 4 条：工作目录判定 / 生效文件 / 根目录那份不生效 /
+  写盘只写工作目录那份 / 显式根不被全局污染）· 其余全绿（server_new 39、hadal_calendar 45、
+  locate_new 63、update_chain 45、game_launch 48、paths 41、player_storage 104、smoke 479）。
+
+## ★★★ 2026-12-08（二）：根目录没有 `cecilia.zon` 时**服务端不报错、静默用内嵌默认值**
+
+用户朋友那台的真实报告（`cecilia_zon_report.txt`）：`D:\zzz\zinni` 根目录**没有** `cecilia.zon`，
+只有 `defaults\cecilia.zon`（3432B）和 `zig-out\bin\cecilia.zon`（3430B），exe 在 `zig-out\bin`。
+用户报「危局改了没反应」，工具报「没找到运行时的 cecilia.zon」，两边说的都不是真因。
+
+- ★★★ **真因（`src/main.zig:184-190`）**：`path_cwd_relative = config_path_maybe orelse "cecilia.zon"`、
+  `exit_if_not_found = config_path_maybe != null` ⇒ **没显式 --config-path 时找不到文件就直接 return**，
+  不 fatal、不提示，`conf` 保持 `.defaults`（= 编译期内嵌的 `defaults/cecilia.zon`）。
+  ⇒ 根目录没那份时，**改 defaults 不会生效、改 zig-out\bin 那份通常也不生效**（除非服务端从那个目录启动）。
+- ★★ **实测（本机，真 cecilia.exe，临时目录逐条验，别再推翻）**：
+  ① 空文件 → `error: cecilia.zon:1:4: expected expression, found 'EOF'`（**会读文件**）；
+  ② 只写 `.hadal` 一个段的最小配置 → 正常起（`gateway is listening`）—— 缺的字段沿用 `.defaults`；
+  ③ cwd=根、根下无 zon → **正常起**，且 `cecilia-storage` 建在 **cwd**（存档根跟 cwd 走）；
+  ④ 同目录放 `zig-out\bin\cecilia.zon` 改 tag → cwd=根 时读的**不是**它；cwd=`zig-out\bin` 时才是。
+  ⇒ 「和 cecilia.exe 同一层」只对「从 exe 目录启动」成立；**判定依据永远是工作目录**。
+- ★★ **现在的口径（`hadal.new_edition_config_info()`）**：探测 `{path, source, needsCreate, seed, otherRunDirZon, note}`。
+  根目录没有、但 `defaults/` 有时 → **写盘前把 defaults 那份复制到根目录**（内容 = 服务端本来就在用的那套，
+  只多我们改的那一行），并且**绝不写 defaults 本身**、这种补出来的文件**不写 `.bak`**。
+  连 defaults 都没有（安装不完整）才报错，且报错要说清「放到服务端的工作目录根下」。
+- `/api/hadal/info` 新增 `zonInfo`；前端危局弹窗据此显示：正常 → 贴路径；缺 → 黄字说明「服务端不会报错、
+  静默用 defaults，点改期数会先补一份」；另外提醒 `zig-out\bin` 里那份只在该目录启动时才读。
+- ★ 旧断言「只有 defaults 时**拒绝**写」已按事实改掉（现在是复制一份再写）。**别再改回去**：
+  拒绝写 = 用户永远改不了；而服务端本来就在用 equals defaults 的那套值。
+- 回归：`hadal_new_edition_test.py` 55/55（第 7 组重写 + 新增 7.6 探测组 4 条）· `server_new_test` 39/39 ·
+  `hadal_calendar_test` 45/45 · `locate_new_test` 63/63 · `update_chain_test` 45/45 · `smoke_test.mjs` 479/479。
+- 诊断脚本：`diag_zon_path.ps1` / `.bat`（只读；列根目录、defaults、zig-out\bin、out\bin 的候选与哈希，
+  并从**运行中进程**提取 `--config-path=`；不 bind 端口、不动进程、不导出配置内容）。
+
 ## ★★★ 2026-12-08：朋友那台机器的四个现象（启动卡死 / uid 非法 / exe 认错 / 旧端档）—— 全部已修
 
 来源：`docs/HANDOFF-2026-12-08.md`（那一轮**只诊断、没改代码**）。这一轮把四条都修了。
