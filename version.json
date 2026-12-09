@@ -1,10 +1,10 @@
 {
-  "version": "2026.11.56",
-  "notes": "不再让人猜哪份生效：改危局时把机器上所有候选位置的 cecilia.zon 一起同步（defaults 除外，那是编译期默认值），并在日志里逐条列出改了哪些。存档目录也一样：多个 cecilia-storage/players 同时存在时不再静默按固定顺序挑一个，改成按「有真存档且最新」来选，并把所有候选摊开提示；顺手修好了更新检查会被旧 raw 源抢占导致永远显示已是最新的问题。",
-  "published": "2026-12-09T17:43:52",
-  "file": "update_2026.11.56.zip",
-  "sha256": "c439cb662665c3bcd9346fa3ae0f3b4bbcca56ebd7db48bdee52844ae181cf83",
-  "size": 746316,
+  "version": "2026.11.57",
+  "notes": "两个 zon 一起改 + 存档目录不再偷偷换 + 修好更新下载 404：①改危局时同步机器上所有候选 cecilia.zon（defaults 除外），日志逐条列出；②有多个 cecilia-storage/players 时按「有真存档且最新」挑，不再静默按固定顺序；③修 _zip_url：从 raw 源拿到版本信息时也能拼出正确的 Release 下载地址（以前会 404，表现为检查到新版但更新失败）。",
+  "published": "2026-12-09T17:48:13",
+  "file": "update_2026.11.57.zip",
+  "sha256": "735813a6a98eb7b05bf8e0ec6207775acf9f59d5f1eef6b9f283d650bd153878",
+  "size": 746920,
   "minVersion": "0",
   "full": false,
   "core": {
@@ -66,8 +66,8 @@
     "start.bat": "ccaa3c29a42b2e1108654fb050425e6a876529e56a13a7a3dfcbb864d1bcae32",
     "stat_labels_test.py": "c298754ab486f750890cc66f2623efc43d657c4567a12f2b794d3d16cb187565",
     "template_tb.py": "0ab4b715b88fd21cc665f35f50c1b17d20bf159519e94a6b602ccb06d77a0791",
-    "update_chain_test.py": "6027ef2e4a968039b6da720c1416a7e7f12b11275f58960d4e263d796444d99b",
-    "updater.py": "d7063e943d777b4298a82f5f5c662b72cee2ef8c0c5998feab7f7217970b6630",
+    "update_chain_test.py": "e61002a24f8161dbfc747abefa7f2ea90d6cc9499696cf9721f90ec7f6de26ab",
+    "updater.py": "44bdd53199e17b0004f31ef8fd771f51a113715ecc90df442ddb1ee8cf113294",
     "weapon_id_test.py": "50aff992ac335b2224354d0e9d5540f0a679709f045ec0d55bb9645f5548f2ce"
   }
 }
