@@ -74,6 +74,34 @@ python pack_update.py --notes "修了邦布界面 / 新增 xxx"
 
 ### 2. 传到新 Release
 
+⚠️ **2026-12-09 起多一步：把更新包也放进仓库根**（否则**旧版**更新器升不上来）
+
+旧版 `updater._zip_url` 的规则是「version.json 在哪，包就在同目录」。
+release 那条路没问题，但**从 raw 兜底**时它拼出的是
+`raw.githubusercontent.com/<repo>/main/update_x.y.z.zip` —— 仓库根没有这个文件就是 404，
+用户表现为「看到新版本、点了更新失败、永远停在旧版」（真事故：朋友卡在 2026.11.52）。
+
+新版已修，但**还没升级的机器只能靠旧逻辑**，所以发版时要把 zip 同时放进仓库根：
+
+```python
+# 用 GitHub contents API 提交（本机 git push 常被 Connection was reset）
+import base64, json, urllib.request, os
+name = "update_2026.11.59.zip"
+api = "https://api.github.com/repos/kaua5678/disc_tool/contents/" + name
+h = {"Authorization": "Bearer <TOKEN>", "Accept": "application/vnd.github+json", ...}
+# GET 拿 sha（已存在要带上）→ PUT 上传（base64 内容）
+```
+
+同时 **`version.json` 也要提交进仓库**（raw 源才不落后）。
+提交完等 1~2 分钟 CDN 同步，再验证：
+
+```
+https://raw.githubusercontent.com/kaua5678/disc_tool/main/version.json
+https://raw.githubusercontent.com/kaua5678/disc_tool/main/update_<ver>.zip   ← 必须 200
+```
+
+
+
 tag `v2026.11.1`，上传这两个：
 
 - `_release/update_2026.11.1.zip`
