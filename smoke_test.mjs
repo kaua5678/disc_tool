@@ -758,14 +758,17 @@ ok("Esc 关闭面板", !$("#helpPop").classList.contains("show"));
   ok("输短号后按钮可用（下拉是空的也能提交）", $("#hdGo").disabled === false);
 
   // ★ 输成**普通**那个（尾号 1）→ 必须直接指出该用哪个，别只说「没有」
-  man16.value = "690521";
+  man16.value = "690501";   // 普通·短号 50（对应绝境 690502）
   man16.dispatchEvent(new w.Event("input", { bubbles: true }));
   await sleep(20);
-  ok("★ 输普通 690521 → 提示「这 是普通危局，绝境要用 52（690522）」",
-     /普通/.test($("#hdPreview").textContent) && /690522/.test($("#hdPreview").textContent),
+  ok("★ 输普通 690501 → 说明是普通、并自动改成同期绝境 690502",
+     /普通/.test($("#hdPreview").textContent) && /690502/.test($("#hdPreview").textContent),
      $("#hdPreview").textContent.replace(/\n/g, " ").slice(0, 160));
-  ok("输普通 id 时按钮禁用（不让人误提交）", $("#hdGo").disabled === true);
-
+  ok("★ 输普通 id 时不再禁用按钮（自动纠正成同期绝境）", $("#hdGo").disabled === false, String($("#hdGo").disabled));
+  // ★★★ 2026-12-09 口径变更（用户报「你不让我改绝境」）：以前输普通那个 id 就禁用按钮，
+  //   现在**自动纠正**成同期绝境并说明，按钮保持可用。
+  ok("★ 输普通 id 时**不再禁用**按钮（会自动纠正成 690522）",
+     $("#hdGo").disabled === false, String($("#hdGo").disabled));
   man16.value = "99";
   man16.dispatchEvent(new w.Event("input", { bubbles: true }));
   await sleep(20);
@@ -3105,6 +3108,78 @@ ok("Esc 关闭面板", !$("#helpPop").classList.contains("show"));
      badgeTitle.includes("⚠") && badgeTitle.includes("client_exe"),
      badgeTitle.split("\n").filter(x => x.includes("⚠")).join(" | "));
   w.fetch = savedFetch2;
+}
+
+// ============================================================
+// ★★★ 2026-12-09（三）：工具栏「⟳ 重启服务端」—— 失败时**把原文摊开**
+//   用户原话：「咋还有旧端分支啊……你没有兜底也没有适配，为什么要走进死胡同美其名曰备选方案？」
+//   这条链现在不判端，所以界面要能把「停掉谁 / 起的是哪个 exe / 工作目录 / 日志」说清楚，
+//   否则用户又只能看到「重启失败」四个字。
+// ============================================================
+{
+  const savedFetchR = w.fetch;
+  // ---- ① 成功：列出进程 + 报出停掉的 pid、用的 exe、工作目录 ----
+  w.fetch = async (url, opts) => {
+    const u = String(url);
+    if (u.includes("/api/server/processes")) {
+      return { ok: true, status: 200, json: async () => ({
+        ok: true, root: "F:/3.2/cecilia",
+        processes: [{ pid: 16652, name: "cecilia.exe",
+                      exe: "F:/3.2/cecilia/zig-out/bin/cecilia.exe",
+                      dir: "F:/3.2/cecilia/zig-out/bin" }],
+      }) };
+    }
+    if (u.includes("/api/server/restart")) {
+      return { ok: true, status: 200, json: async () => ({
+        ok: true, pid: 17001, runDir: "F:/3.2/cecilia/zig-out/bin",
+        exe: "F:/3.2/cecilia/zig-out/bin/cecilia.exe",
+        exeWhy: "沿用你原来那个 exe",
+        stop: { ok: true, killed: ["16652"], detail: "已停止 1 个服务端进程（pid 16652）" },
+        detail: "服务端已重启（cecilia.exe，工作目录 F:/3.2/cecilia/zig-out/bin）",
+      }) };
+    }
+    return { ok: false, status: 404, json: async () => ({}) };
+  };
+  $("#log").textContent = "";
+  $("#btnRestartServer").click();
+  await sleep(200);
+  const txt = $("#log").textContent;
+  ok("★ 重启前先列出在跑的服务端（pid + exe 路径）",
+     txt.includes("16652") && txt.includes("zig-out"), txt.split("\n").slice(0, 3).join(" | "));
+  ok("★ 重启成功要报出「停掉了哪个 pid」",
+     /已停止 1 个服务端进程/.test(txt), txt.split("\n").slice(-4).join(" | "));
+  ok("★ 重启成功要报出用的 exe 和工作目录（改了不生效就是这里对不上）",
+     txt.includes("用的 exe") && txt.includes("工作目录"), txt.split("\n").slice(-4).join(" | "));
+
+  // ---- ② 失败：停不掉时必须把 stillRunning 的 pid 和权限提示给出来 ----
+  w.fetch = async (url, opts) => {
+    const u = String(url);
+    if (u.includes("/api/server/processes")) {
+      return { ok: true, status: 200, json: async () => ({ ok: true, processes: [] }) };
+    }
+    if (u.includes("/api/server/restart")) {
+      return { ok: false, status: 500, json: async () => ({
+        ok: false,
+        stop: { ok: false, killed: [], stillRunning: ["16652"],
+                detail: "已停止 0 个服务端进程；还有 1 个没停下来（pid 16652）"
+                        + "—— 可能是权限不够（用管理员身份重开工坊）或进程卡死" },
+        detail: "停不掉旧服务端，已放弃（别让两个服务端抢端口）：端口被占",
+        log: "F:/zzz_upgrade/disc_tool/logs/cecilia_20261209_120000.err",
+      }) };
+    }
+    return { ok: false, status: 404, json: async () => ({}) };
+  };
+  $("#log").textContent = "";
+  $("#btnRestartServer").click();
+  await sleep(200);
+  const txt2 = $("#log").textContent;
+  ok("★ 重启失败要把 stillRunning 的 pid 原文贴出来（别只说「重启失败」）",
+     txt2.includes("16652") && /没停下来/.test(txt2), txt2.split("\n").slice(-5).join(" | "));
+  ok("★ 重启失败要给权限提示（管理员身份重开工坊）",
+     /管理员/.test(txt2), txt2.split("\n").slice(-4).join(" | "));
+  ok("★ 重启失败要给服务端日志路径",
+     txt2.includes("服务端日志") && txt2.includes(".err"), txt2.split("\n").slice(-3).join(" | "));
+  w.fetch = savedFetchR;
 }
 
 console.log(results.join("\n"));
