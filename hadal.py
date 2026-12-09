@@ -888,8 +888,161 @@ def entrance_ids(remielle: Path | None = None) -> dict[str, int]:
 _NEW_RUNTIME_ZON_NAMES = ("cecilia.zon", "remielle.zon")
 
 
+# ★★★ 2026-12-08：根目录**没有** cecilia.zon 时，服务端**不报错**，而是静默用编译期内嵌的
+#   defaults/cecilia.zon 那份（main.zig:188-190，exit_if_not_found = config_path_maybe != null，
+#   没显式 --config-path 就是 false → FileNotFound 直接 return，conf 保持 .defaults）。
+#   ⇒ 这时「改哪份都不生效」，而且服务端日志一个字都不说。朋友的机器就是这种（真实报告：
+#     D:\zzz\zinni 根下没有 cecilia.zon，只有 defaults\cecilia.zon 和 zig-out\bin\cecilia.zon）。
+#   ⇒ 现在的口径：**从 defaults 复制一份到根目录**再改（内容 = 服务端本来就在用的那套默认值，
+#     多出来的只有我们改的那一行），这样「工坊重启服务端（cwd=根）」就真的读到它。
+#   ⚠ 仍然**绝不写** defaults/cecilia.zon 本身 —— 那是编译期默认值，写了要重编译。
+_NEW_RUN_DIR_HINTS = (("zig-out", "bin"), ("out", "bin"))
+# 新端存档根目录名（cecilia 把 <storage>/players 建在**工作目录**下）
+_NEW_STORAGE_DIR_NAMES = ("cecilia-storage", "remielle-storage")
+
+
+def new_edition_run_dir(remielle: Path | None = None, save_dir=None) -> Path:
+    """服务端**真实的工作目录**（cwd）—— cecilia 只读这个目录下的 cecilia.zon。
+
+    ★★★ 2026-12-08（第二版，真 bug）：以前一律当成 `<remielle>`（服务端根），
+      但服务端完全可能是**从 `zig-out\bin` 直接双击/启动**的 —— 那时 cwd=`zig-out\bin`，
+      它读的是那里那份 cecilia.zon；我们改根目录那份**一点用都没有，而且不报错**。
+      朋友的机器就是两个 zon（根目录一份、zig-out\bin 一份），改了根目录没生效。
+
+    ★ 判据（唯一的硬证据）：**存档根 cecilia-storage 永远建在 cwd 下**
+      （实测：cwd=某目录 → `<cwd>/cecilia-storage` 出现；exe 在 zig-out\bin 不影响）。
+      所以 `save_dir = <cwd>/cecilia-storage/players` → `cwd = save_dir.parent.parent`。
+      没有 save_dir 线索时，再去找哪一层下面真有 `cecilia-storage/players`（取最新的），
+      实在没有才退回 `<remielle>`。
+    """
+    root = remielle or _remielle_root()
+    root = Path(root) if root is not None else None
+
+    sd = save_dir
+    if sd is None and remielle is None:
+        # ★★★ 只有「按全局配置解析」时才看 server.SAVE_DIR。
+        #   **显式传了 remielle（尤其测试/沙箱）绝不能读全局** —— 2026-12-08 踩过：
+        #   测试传沙箱根、这里却读到真机的 SAVE_DIR → 工作目录被判成真机 →
+        #   测试真的改写了真机的 cecilia.zon（adversity_1 被写成别的期数）。
+        try:
+            import server as _srv  # noqa: PLC0415
+
+            sd = str(getattr(_srv, "SAVE_DIR", "") or "")
+        except Exception:  # noqa: BLE001
+            sd = ""
+    try:
+        p = Path(str(sd)) if sd else None
+    except (TypeError, ValueError):
+        p = None
+    if p is not None:
+        # <cwd>/cecilia-storage/players
+        if p.name.lower() == "players" and p.parent.name.lower() in _NEW_STORAGE_DIR_NAMES:
+            cwd = p.parent.parent
+            try:
+                if cwd.is_dir():
+                    return cwd
+            except OSError:
+                pass
+
+    # 没有存档线索：看哪一层下面真的有 cecilia-storage/players（多个取最新）
+    cands: list[Path] = []
+    if root is not None:
+        cands.append(root)
+        for parts in _NEW_RUN_DIR_HINTS:
+            cands.append(root.joinpath(*parts))
+    best: tuple[float, Path] | None = None
+    for c in cands:
+        for name in _NEW_STORAGE_DIR_NAMES:
+            players = c / name / "players"
+            try:
+                if players.is_dir():
+                    mt = players.stat().st_mtime
+                    if best is None or mt > best[0]:
+                        best = (mt, c)
+            except OSError:
+                continue
+    if best is not None:
+        return best[1]
+    return root if root is not None else Path()
+
+
+def new_edition_config_info(remielle: Path | None = None, save_dir=None) -> dict:
+    """新端运行时配置的**真相**：要写哪份、在哪、需不需要补一份。
+
+    返回 {root, runDir, path, source, exists, needsCreate, seed, candidates, note}
+      runDir   = 服务端真实工作目录（cwd）—— 它只读这里的 cecilia.zon
+      source   = "rundir"     那个目录本来就有（正常）
+               = "created"    根目录没有、但能从 defaults 补（写盘时补）
+               = ""           连 defaults 都没有（安装不完整）
+      candidates = [{path, exists, mtime}] —— 所有候选位置（含不生效的那些），界面/排障要用
+    """
+    out = {
+        "root": "", "runDir": "", "path": "", "source": "", "exists": False,
+        "needsCreate": False, "seed": "", "candidates": [], "note": "",
+    }
+    root = remielle or _remielle_root()
+    if root is None:
+        out["note"] = "没找到服务端目录（先用「路径」按钮指定）"
+        return out
+    root = Path(root)
+    out["root"] = str(root)
+
+    run_dir = new_edition_run_dir(root, save_dir)
+    out["runDir"] = str(run_dir)
+
+    # 所有候选位置都列出来（排障时一眼看清「两个 zon」分别是啥）
+    seen: set[str] = set()
+    for d in (run_dir, root, *(root.joinpath(*p) for p in _NEW_RUN_DIR_HINTS)):
+        try:
+            key = str(d.resolve()).lower()
+        except OSError:
+            key = str(d).lower()
+        if key in seen:
+            continue
+        seen.add(key)
+        for name in _NEW_RUNTIME_ZON_NAMES:
+            fp = d / name
+            try:
+                if fp.is_file():
+                    out["candidates"].append({
+                        "path": str(fp), "exists": True,
+                        "mtime": int(fp.stat().st_mtime),
+                        "effective": str(fp.parent) == str(run_dir),
+                    })
+            except OSError:
+                continue
+
+    for name in _NEW_RUNTIME_ZON_NAMES:
+        fp = run_dir / name
+        if fp.is_file():
+            out.update(path=str(fp), source="rundir", exists=True)
+            return out
+
+    # 目标目录没有 → 找种子（编译期内嵌那份），没有就退而用别的候选（内容通常等价）
+    seed = None
+    for name in _NEW_RUNTIME_ZON_NAMES:
+        cand = root / "defaults" / name
+        if cand.is_file():
+            seed = cand
+            break
+    if seed is None and out["candidates"]:
+        seed = Path(out["candidates"][0]["path"])
+
+    target = run_dir / "cecilia.zon"
+    out.update(path=str(target), exists=False)
+    if seed is not None:
+        out.update(source="created", needsCreate=True, seed=str(seed),
+                   note=("服务端的工作目录（" + str(run_dir) + "）下没有 cecilia.zon。"
+                         "服务端这时**不会报错**，而是静默使用编译期内嵌的 defaults 值，"
+                         "所以改别处的 .zon 都不生效。写盘前会先把 defaults 那份复制到这里，"
+                         "再改目标入口那一行。"))
+    else:
+        out["note"] = "工作目录和 defaults/ 里都没有 cecilia.zon —— 这份安装不完整。"
+    return out
+
+
 def new_edition_config_path(remielle: Path | None = None) -> Path | None:
-    """新端**运行时**配置（cwd 根下的 cecilia.zon）的路径。
+    """新端**运行时**配置（cwd 根下的 cecilia.zon）的路径 —— **只返回已存在的**。
 
     ★ 找**第一个存在的**：
       ① <remielle>/cecilia.zon            —— 源码树 / standalone 整合包都长这样
@@ -898,20 +1051,15 @@ def new_edition_config_path(remielle: Path | None = None) -> Path | None:
          ⚠ 写到这一份等于改了**编译期默认值**，要重编译才生效 —— 所以只读不写，
            写入时直接报错（别让用户以为改了就生效）。
 
+    ★ 根目录一份都没有时返回 None；**能不能补一份**看 new_edition_config_info() 的 needsCreate。
+
     ★★ 为什么要「就地在原文件上改」而不是「重新生成一份」：
       cecilia 的 .zon 里除了 .hadal 还有 .version.hotfix（base_url / md5_files 等，
       客户端热更靠它），**重新生成会把这些冲掉**（客户端会开始重复下载几个 GB）。
       所以只做**定点替换**：把目标入口那一行的 .id 换掉，其余字节一个不动。
     """
-    root = remielle or _remielle_root()
-    if root is None:
-        return None
-    for name in _NEW_RUNTIME_ZON_NAMES:
-        fp = root / name
-        if fp.is_file():
-            return fp
-    # 只有 defaults/ 那份 → 编译期默认值，不写
-    return None
+    info = new_edition_config_info(remielle)
+    return Path(info["path"]) if info.get("exists") and info.get("path") else None
 
 
 def new_edition_zones(remielle: Path | None = None) -> dict[int, int]:
@@ -920,6 +1068,7 @@ def new_edition_zones(remielle: Path | None = None) -> dict[int, int]:
     ★ 读的是 cwd 根下那份（= 实际生效的那份），不是 defaults/ 里的编译期默认值。
     """
     root = remielle or _remielle_root()
+    # ★ 读的必须是**服务端实际会读**的那份（runDir 里的），不是随便哪个候选
     path = new_edition_config_path(root)
     if path is None:
         return {}
@@ -990,8 +1139,12 @@ def _dedupe_zone_lines(text: str) -> tuple[str, dict[str, int]]:
         return text, {}
     return "".join(out_lines), names_hit
 
-def save_new_edition_zones(updates: dict[int, int], remielle: Path | None = None) -> dict:
+def save_new_edition_zones(updates: dict[int, int], remielle: Path | None = None,
+                           save_dir=None) -> dict:
     """把若干「入口下标 → zone_id」写进新端的**运行时** cecilia.zon（先备份）。
+
+    ★ save_dir：服务端实际用的存档目录（`<cwd>/cecilia-storage/players`）。给了就能
+      精确反推出服务端的**工作目录** —— 那才是它读 .zon 的地方（见 new_edition_run_dir）。
 
     ★★★ 2026-12-06 新增（这是新端唯一能改危局的路径）：
       新端没有 rmctl / CALENDAR.bin，入口 → 期数只存在于 cecilia.zon 的
@@ -1011,16 +1164,7 @@ def save_new_edition_zones(updates: dict[int, int], remielle: Path | None = None
     if not updates:
         raise RuntimeError("没有要改的入口")
 
-    root = remielle or _remielle_root()
-    path = new_edition_config_path(root)
-    if path is None:
-        raise RuntimeError(
-            "新端（cecilia）没找到运行时的 cecilia.zon。\n"
-            "它必须放在**服务端的工作目录根下**（和 cecilia.exe 同一层），"
-            "服务端启动时才会读它。\n"
-            "⚠ 注意：改 defaults/cecilia.zon 没用 —— 那是编译期内嵌的默认值，要重编译。"
-        )
-
+    root = Path(remielle) if remielle else _remielle_root()
     # ★★★ 2026-12-06 **保险丝**：测试模式下一律**拒绝写真机配置**。
     #   起因：探针/脚本调 save_new_edition_zones() 时忘了传 remielle=沙箱根 →
     #   直接改掉了**真机**的 cecilia.zon（把 trial_1 改成 690421、
@@ -1039,6 +1183,36 @@ def save_new_edition_zones(updates: dict[int, int], remielle: Path | None = None
                 "测试请显式传 remielle=<沙箱根>。"
             )
 
+    info = new_edition_config_info(root, save_dir=save_dir)
+    created = False
+    if info.get("needsCreate"):
+        # ★★★ 2026-12-08：根目录没有运行时配置 → **自动补一份**（从 defaults 复制）。
+        #   以前这里直接报错，把用户的活堵死；而真实成因是「服务端没报错、静默用了
+        #   编译期内嵌默认值」，用户看到的现象是「改了没反应」，不是「配置缺失」。
+        #   复制出来的这份内容 = 服务端本来就在用的那套默认值，只多我们改的那一行。
+        seed = Path(str(info["seed"]))
+        target = Path(str(info["path"]))
+        try:
+            raw = seed.read_bytes()
+        except OSError as e:
+            raise RuntimeError(f"读到编译期默认配置 {seed} 失败：{e}") from e
+        try:
+            target.write_bytes(raw)
+        except OSError as e:
+            raise RuntimeError(f"在服务端工作目录创建运行时 cecilia.zon 失败：{e}") from e
+        created = True
+        info["exists"] = True
+        info["source"] = "created"
+    path = Path(str(info["path"])) if info.get("path") else None
+    if path is None or not path.is_file():
+        raise RuntimeError(
+            "新端（cecilia）没找到运行时的 cecilia.zon。\n"
+            f"服务端根目录（它的**工作目录**）：{info.get('root') or root}\n"
+            "把 cecilia.zon 放到这个工作目录下（服务端从哪个目录启动就读那里的，"
+            "不一定是 exe 所在目录）；defaults/ 里那份是编译期默认值，不能直接写。\n"
+            f"{info.get('note') or ''}"
+        )
+
     try:
         text = path.read_text(encoding="utf-8")
     except OSError as e:
@@ -1047,34 +1221,44 @@ def save_new_edition_zones(updates: dict[int, int], remielle: Path | None = None
     _ver, names, _defaults = _new_edition_entrances(root or Path())
     idx_to_name = {i: nm for i, nm in names.items()}
 
-    changes: dict[str, dict] = {}
-    out_text = text
-    for idx, zone_id in updates.items():
-        idx = int(idx)
-        zone_id = int(zone_id)
-        name = idx_to_name.get(idx)
-        if not name:
-            raise RuntimeError(f"没有下标 {idx} 这个入口（不认识它是哪个入口）")
+    def _apply(text_in: str, fname: str, strict: bool = True):
+        """把 updates 里的入口改到 text_in 上，返回 (新文本, 改动字典)。
 
-        # 定位这一行：.{ .entrance = .<name>, .id = <旧> }
-        #   ★ 只换 .id，别的字段（.entrance）一个字符都不动。
-        pat = re.compile(
-            r"(\.\{\s*\.entrance\s*=\s*\." + re.escape(name) +
-            r"\s*,\s*\.id\s*=\s*)(\d+)(\s*\})"
-        )
-        m = pat.search(out_text)
-        if not m:
-            raise RuntimeError(
-                f"{path.name} 里找不到入口 {name} 那一行 —— "
-                f"这份配置可能不是新端格式（缺 .hadal.zones？），别乱改。"
+        ★ 只换 .id，别的字段（.entrance）和其余字节一个都不动。
+        strict=False 时「找不到某入口那一行」跳过而不是抛错（用于顺带同步的其它副本：
+        有的副本可能是简版配置，缺某个入口不算错误）。
+        """
+        _ch: dict[str, dict] = {}
+        out_s = text_in
+        for idx, zone_id in updates.items():
+            idx = int(idx)
+            zone_id = int(zone_id)
+            name = idx_to_name.get(idx)
+            if not name:
+                raise RuntimeError(f"没有下标 {idx} 这个入口（不认识它是哪个入口）")
+            pat = re.compile(
+                r"(\.\{\s*\.entrance\s*=\s*\." + re.escape(name) +
+                r"\s*,\s*\.id\s*=\s*)(\d+)(\s*\})"
             )
-        old = int(m.group(2))
-        if old == zone_id:
-            continue
-        out_text = pat.sub(
-            lambda mm: mm.group(1) + str(zone_id) + mm.group(3), out_text, count=1
-        )
-        changes[name] = {"from": old, "to": zone_id, "index": idx}
+            m = pat.search(out_s)
+            if not m:
+                if not strict:
+                    continue
+                raise RuntimeError(
+                    f"{fname} 里找不到入口 {name} 那一行 —— "
+                    f"这份配置可能不是新端格式（缺 .hadal.zones？），别乱改。"
+                )
+            old_v = int(m.group(2))
+            if old_v == zone_id:
+                continue
+            out_s = pat.sub(
+                lambda mm: mm.group(1) + str(zone_id) + mm.group(3), out_s, count=1
+            )
+            _ch[name] = {"from": old_v, "to": zone_id, "index": idx}
+        return out_s, _ch
+
+    changes: dict[str, dict] = {}
+    out_text, changes = _apply(text, path.name)
 
     # ★★ 2026-12-06 **去重**（真 bug，用户报「改了没用」的第三种成因）：
     #   同一个 entrance 出现多行时（比如配置里塞了 4 条 adversity_1 做实验），
@@ -1091,11 +1275,16 @@ def save_new_edition_zones(updates: dict[int, int], remielle: Path | None = None
         return {
             "ok": True, "path": str(path), "backup": None, "changes": {},
             "bytes": len(text.encode("utf-8")), "noop": True,
-            "detail": "值没变，没写盘",
+            "created": created, "configInfo": info,
+            "detail": ("根目录原本没有 cecilia.zon，已从 defaults 复制一份（值没变，没写盘）"
+                       if created else "值没变，没写盘"),
         }
 
     backup = None
     try:
+        # 刚补出来的那份没有「上一版」可回滚 —— 不写 .bak（否则用户以为原来就有）
+        if created:
+            raise OSError("created")
         bak = path.with_suffix(path.suffix + ".bak")
         bak.write_bytes(path.read_bytes())
         backup = str(bak)
@@ -1115,6 +1304,51 @@ def save_new_edition_zones(updates: dict[int, int], remielle: Path | None = None
             pass
         raise RuntimeError(f"写 {path} 失败：{e}") from e
 
+    # ★★★ 2026-12-09（用户朋友要求）：**别让人猜哪份生效 —— 其它副本一起改**。
+    #   机器上常有 2 份 cecilia.zon（服务端根 / zig-out\bin / 别的候选）。以前只改
+    #   「判定生效」那一份，用户看到两份内容不一样就以为「错位了」。
+    #   现在：剩下的候选副本也同步成同样的值（各自先备份 .bak），并在结果里如实列出。
+    synced: list[dict] = []
+    for cand in (info.get("candidates") or []):
+        try:
+            cp = Path(str(cand.get("path") or ""))
+        except (TypeError, ValueError):
+            continue
+        if not cp.is_file():
+            continue
+        try:
+            if cp.resolve() == path.resolve():
+                continue
+        except OSError:
+            if str(cp) == str(path):
+                continue
+        try:
+            _c_text = cp.read_text(encoding="utf-8")
+        except OSError as e:
+            synced.append({"path": str(cp), "ok": False, "error": str(e)})
+            continue
+        _c_out, _c_ch = _apply(_c_text, cp.name, strict=False)
+        if not _c_ch:
+            synced.append({"path": str(cp), "ok": True, "changes": {}})
+            continue
+        _c_out, _c_dedup = _dedupe_zone_lines(_c_out)
+        try:
+            _c_bak = cp.with_suffix(cp.suffix + ".bak")
+            _c_bak.write_bytes(cp.read_bytes())
+        except OSError:
+            pass
+        _c_tmp = cp.with_suffix(cp.suffix + ".tmp")
+        try:
+            _c_tmp.write_text(_c_out, encoding="utf-8")
+            _c_tmp.replace(cp)
+            synced.append({"path": str(cp), "ok": True, "changes": _c_ch, "deduped": _c_dedup})
+        except OSError as e:
+            try:
+                _c_tmp.unlink()
+            except OSError:
+                pass
+            synced.append({"path": str(cp), "ok": False, "error": str(e)})
+
     _det = ""
     if changes:
         _det = "已写入 " + "、".join(
@@ -1131,6 +1365,9 @@ def save_new_edition_zones(updates: dict[int, int], remielle: Path | None = None
         "backup": backup,
         "changes": changes,
         "deduped": deduped,
+        "created": created,
+        "configInfo": info,
+        "synced": synced,
         "bytes": len(out_text.encode("utf-8")),
         "detail": _det,
     }
