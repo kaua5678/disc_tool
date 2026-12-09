@@ -495,12 +495,80 @@ def save_dir_in(p: Path, edition: str | None = None) -> Path:
     return p / "Persistent" / "LocalStorage"
 
 
+def find_all_new_storage(*bases: Path) -> list[Path]:
+    """**所有**像是新端存档目录的 candidates（去重、保持顺序）。
+
+    ★★★ 2026-12-08（用户报「存档又在偷偷改路径」）：
+      机器上完全可能同时存在多个 `cecilia-storage\\players`
+      （服务端根一个、`zig-out\\bin` 一个、游戏根一个、整合包里一个）。
+      以前 `find_new_storage` 遇到多个时**静默取固定顺序的第一个** —— 哪天真机多出一个
+      空目录，工具选中的存档就换了，用户看到的就是「路径自己变了」。
+      ⇒ 现在把候选**全部**列出来，由上层明确选择，并在界面上摊开（不再偷偷挑一个）。
+    """
+    out: list[Path] = []
+    seen: set[str] = set()
+    for base in bases:
+        if not base:
+            continue
+        try:
+            base = Path(base)
+        except (TypeError, ValueError):
+            continue
+        for name in NEW_STORAGE_DIR_NAMES:
+            for src in ("", *NEW_SOURCE_DIR_NAMES):
+                root = (base / src / name) if src else (base / name)
+                players = root / "players"
+                try:
+                    if not players.is_dir():
+                        continue
+                    key = str(players.resolve()).lower()
+                except OSError:
+                    continue
+                if key in seen:
+                    continue
+                seen.add(key)
+                out.append(players)
+    return out
+
+
+def pick_new_storage(cands: list[Path]) -> Path | None:
+    """从候选里挑一个「最像在用」的存档目录：**有真的 <数字>.bin 档案最多**，其次最新。
+
+    ★ 判据必须可解释，别再用「固定顺序第一个」。空目录（服务端还没建过档）永远排在后面。
+    """
+    best: tuple[int, float, Path] | None = None
+    for c in cands:
+        saves = 0
+        newest = 0.0
+        try:
+            for f in c.iterdir():
+                if not f.is_file():
+                    continue
+                stem = f.stem
+                if f.suffix.lower() != ".bin" or not stem.isdigit():
+                    continue
+                saves += 1
+                try:
+                    newest = max(newest, f.stat().st_mtime)
+                except OSError:
+                    pass
+        except OSError:
+            continue
+        score = (saves, newest)
+        if best is None or score > (best[0], best[1]):
+            best = (saves, newest, c)
+    return best[2] if best else None
+
+
 def find_new_storage(*bases: Path) -> Path | None:
-    """在若干候选目录里找新端的 players 目录。
+    """在若干候选目录里找新端的 players 目录（**有档的优先**，见 pick_new_storage）。
 
     ★ 2026-11-29 上游改名 cecilia，storage 根从 `remielle-storage` 变成
       `cecilia-storage`；两种都认（老装还在用旧名）。
+    ★ 2026-12-08：多个候选时不再「固定顺序取第一个」，改成挑有真档且最新的那个；
+      要全部候选看 find_all_new_storage()。
     """
+    return pick_new_storage(find_all_new_storage(*bases))
     for base in bases:
         if not base:
             continue
@@ -1437,11 +1505,18 @@ def resolve_paths(cfg: dict) -> dict:
         #   于是「先找 game_root 下的 storage」会把存档目录推成
         #   storyteller\cecilia-storage\players —— **服务端永远读不到**。
         #   存档跟着**服务端 exe 所在的目录**走，这才是对的。
-        found = find_new_storage(out["remielle"])
-        if found is None:
-            found = find_new_storage(out["game_root"])
+        # ★ 2026-12-08：把「服务端根」和「游戏根」下的候选**合并**再挑（不是先到先得），
+        #   并且把全部候选报给上层 —— 否则多出来的空目录会让选中的存档悄悄换一个。
+        _cands = find_all_new_storage(out["remielle"], out["game_root"])
+        out["saveDirCandidates"] = [str(c) for c in _cands]
+        found = pick_new_storage(_cands)
         if found:
             out["save_dir"] = str(found)
+            if len(_cands) > 1:
+                out["problems"].append(
+                    "发现多个 cecilia-storage/players（" +
+                    "、".join(str(c) for c in _cands) +
+                    f"），已按「有存档且最新」选了 {found}；如果不是这个，去「路径」里手动指定")
         else:
             base = Path(out["remielle"] or out["game_root"])
             out["save_dir"] = str(base / NEW_STORAGE_DIR_NAMES[0] / "players")
