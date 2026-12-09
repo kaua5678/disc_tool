@@ -97,6 +97,8 @@ INCLUDE_FILES = [
     "hadal.py",
     # ★ 2026-12-06：新端危局改 .zon 的回归（新端能改危局、只改一行、defaults/ 不写）
     "hadal_new_edition_test.py",
+    # ★ 2026-12-09（三）：防「走进死胡同」的回归（重启 / 起服务端 / 判活着 都不许按端分叉）
+    "no_dead_end_test.py",
     "battle_store.py",
     "cleanup.py",
     "pb.py",
@@ -237,6 +239,15 @@ def collect(with_assets: bool = True) -> dict[str, Path]:
 #
 #   → **不要再改成游戏版本号**。真要改，前提是「先发一版过渡、等所有用户确认升级完、
 #     再切换」，并且要接受有人会卡在中间版本上。
+# ★★★ 2026-12-09（真事故，用户报「朋友还是 11.52，说我没推送」）：
+#   **旧版更新器拼出来的下载地址是 raw 路径** —— 以前的 `_zip_url` 是「version.json 在哪，
+#   包就在同目录」，这对 raw.githubusercontent **不成立**（raw 上没有 zip）→ 用户永远 404、
+#   永远停在旧版本。新版已修 `_zip_url`；但**已经在用旧版的机器**还得靠旧逻辑升一次。
+#   ⇒ 发版时**必须把 `update_<ver>.zip` 同时放进仓库根**（GitHub contents API 提交/覆盖），
+#     旧客户端从 raw 也能下到包、自己升上来。见 docs/RELEASE.md。
+REPO_MIRROR_NOTE = True
+
+
 def bump(ver: str) -> str:
     """2026.11.36 → 2026.11.37（只动最后一段）。
 
