@@ -463,6 +463,7 @@ button:active:not(:disabled){transform:translateY(1px)}
   <span class="hint" id="dirtyEcho" data-page-node-id="rHwiXrxQoutkVWRCv12YZF"></span>
   <button type="button" class="hbtn ghost" id="btnAutoSave">自动保存 关</button>
   <button type="button" class="hbtn ghost" id="btnHelp" title="快捷键说明（?）">⌨ 快捷键</button>
+  <button type="button" class="hbtn ghost" id="btnRestartServer" title="重启本地 cecilia 服务端，让它重新读 cecilia.zon（改完危局期数后必须做；在线角色会被踢下线，重连即可）">⟳ 重启服务端</button>
   <button type="button" class="hbtn ghost" id="btnCheckUpd" title="检查有没有新版本">⟳ 检查更新</button>
 </header>
 
@@ -4744,7 +4745,65 @@ async function loadData() {
 loadData();
 
 // ============================================================
-// 检查更新（启动时后台静默查，有新版才在标题栏亮个角标）
+// ★★★ 2026-12-09：**工具栏的「重启服务端」**（独立入口，不绑危局弹窗）。
+//   用户原话：「你编译的服务器用的是外面的，我点的 exe 用的是 exe 的，因为我要重启，
+//   他不让我重启」——所以重启必须能单独点，而且要先看清现在有几个、是哪个 exe。
+{
+  const btn = $("btnRestartServer");
+  if (btn) {
+    btn.onclick = async () => {
+      btn.disabled = true;
+      const old = btn.textContent;
+      btn.textContent = "重启中…";
+      try {
+        // 先列进程（只读），让用户知道等下动的是哪一个
+        let procs = [];
+        try {
+          const pr = await (await fetch(API + "/api/server/processes")).json();
+          procs = pr.processes || [];
+        } catch (e) { /* 列不出来不拦着重启 */ }
+        if (procs.length) {
+          log("当前在跑的服务端：");
+          for (const x of procs) log(`  pid ${x.pid} · ${x.exe || x.name}`);
+        } else {
+          log("没检测到在跑的服务端（重启会直接把它起起来）。");
+        }
+        log("正在重启服务端（在线角色会被踢下线，重连即可）…");
+        const r = await (await fetch(API + "/api/server/restart", {
+          method: "POST", headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ wait: 90 }),
+        })).json();
+        if (r.ok) {
+          // ★ 2026-12-09（三）：把「停掉谁、起的是哪个 exe、工作目录在哪」都摊开 ——
+          //   用户原话「你编译的服务器用的是外面的，我点的 exe 用的是 exe 的」，
+          //   所以这里必须能对上号，不能只回一句「已重启」。
+          const st = r.stop || {};
+          if (st.detail) log(st.detail, "ok");
+          log((r.detail || "服务端已重启")
+            + (r.exe ? `\n用的 exe：${r.exe}（${r.exeWhy || ""}）` : "")
+            + (r.runDir ? `\n工作目录：${r.runDir}` : ""), "ok");
+          toast("服务端已重启");
+        } else {
+          const st = r.stop || {};
+          // 停止阶段的原文（含 stillRunning 的 pid / 权限提示）先给出来，
+          //   别让用户只看到「重启失败」四个字。
+          if (st.detail) log(st.detail, "err");
+          log("重启失败：" + (r.error || r.detail || "未知原因"), "err");
+          if (r.log) log("服务端日志：" + r.log, "warn");
+          toast("重启失败");
+        }
+      } catch (e) {
+        log("重启失败：" + e.message, "err");
+        toast("重启失败");
+      } finally {
+        btn.textContent = old;
+        btn.disabled = false;
+      }
+    };
+  }
+}
+
+// 检查更新（启动时后台静默查，有新版才在标题栏亮个角标）// 检查更新（启动时后台静默查，有新版才在标题栏亮个角标）
 // 更新只下载代码（几百 KB），不动 runtime/ 和 config.json。
 // ============================================================
 const _cu = document.getElementById("btnCheckUpd");
@@ -5452,6 +5511,34 @@ async function openHadalModal() {
         <span class="${info.serverRunning ? "hd-ok" : "hd-err"}">
           服务端：${info.serverRunning ? "在跑（改完要重启才生效）" : "没在跑（改完启动服务端就生效）"}
         </span>
+        ${(() => {
+          const zi = info.zonInfo || {};
+          if (!info.zonSupported) return "";
+          const where = esc(zi.path || "");
+          const runDir = esc(zi.runDir || "");
+          // ★ 2026-12-08（第二版）：真正的判据是**服务端的工作目录**（存档根就在它下面），
+          //   不是「服务端根目录」。同一台机器上经常有两份 cecilia.zon（根目录 / zig-out\\bin），
+          //   服务端只读工作目录那份 —— 改错那份不生效，而且**不报错**。
+          const mates = (zi.candidates || []).filter(c => !c.effective);
+          const others = mates.length
+            ? '<div style="color:var(--muted);margin-top:2px">不生效的其它 cecilia.zon（服务端不读）：' +
+              mates.map(c => '<code>' + esc(c.path) + '</code>').join('、') + '</div>'
+            : "";
+          if (zi.source === "rundir") {
+            return '<div class="hint" style="margin-top:4px;color:var(--muted);line-height:1.7">' +
+              '服务端工作目录：<code>' + runDir + '</code><br>生效的运行时配置：<code>' + where + '</code>' +
+              others + '</div>';
+          }
+          if (zi.needsCreate) {
+            return '<div class="hint" style="margin-top:4px;color:var(--warn);line-height:1.7">' +
+              '⚠ 服务端工作目录 <code>' + runDir + '</code> 里<b>没有</b> <code>cecilia.zon</code>。' +
+              '服务端这时<b>不会报错</b>，而是静默使用编译期内嵌的 <code>defaults/cecilia.zon</code>，' +
+              '所以改哪一份都不生效。<br>点「改期数」时工坊会先把 defaults 那份复制到 ' +
+              '<code>' + where + '</code> 再改（<b>不会</b>改 defaults 本身）。' + others + '</div>';
+          }
+          return '<div class="hint" style="margin-top:4px;color:var(--err)">' +
+            esc(zi.note || "找不到运行时配置") + '</div>';
+        })()}
       </div>
       ${rowsHtml}
       <div class="gen-pv" id="hdPreview"></div>
@@ -5492,18 +5579,41 @@ async function openHadalModal() {
               wrongKind = advByShort.get(s.slice(3, 5)) || null;
             }
           }
-          // ★★ 2026-12-06：和当前生效的一样 → 不算改动（同普通行，理由见下）。
+          // ★★★ 2026-12-09（用户报「你不让我改绝境」）：**完整 zone_id 一律放行**。
+          //   以前只认「候选表里有的短号」：绝境候选只有 42~56 期，想填新一期或别的完整 id
+          //   时 hit=null → badShort=true → 「改期数」按钮直接变灰 = **不让改**。
+          //   而服务端只校验「这个 zone 在表里有层」，后端 hadal.zone_known() 会拦真不存在的 id，
+          //   所以这里把判断交给后端：完整 id 直接当目标，短号仍走候选表解析。
+          const fullId = /^\d{5,}$/.test(rawShort) ? Number(rawShort) : null;
+          // ★ 手填了**普通危局**那个 id（种类位=1）时自动纠正成同期绝境（种类位=2），
+          //   并在界面上说明。以前只是禁掉按钮 = 用户觉得「不让我改」。
+          let autoFixed = null;
+          if (!hit && fullId !== null && wrongKind && wrongKind.id) {
+            autoFixed = wrongKind;
+          }
+          const resolvedId = hit ? hit.id : (autoFixed ? autoFixed.id : fullId);
+          if (resolvedId === null) {
+            out.push({
+              index: null, name: "危局 · 绝境", to: NaN, manual: true, adv: true,
+              short: rawShort, badShort: true, wrongKind, sel: selEl, man: shortEl,
+            });
+            continue;
+          }
+          // 和当前生效的一样 → 不算改动（同普通行）
           const advCur = (primaryAdvId ? +primaryAdvId : null);
-          if (hit && advCur !== null && hit.id === advCur) continue;
+          if (advCur !== null && resolvedId === advCur) continue;
           out.push({
-            index: hit ? hit.index : null,
+            // 手填完整 id 时用客户端唯一读的那一格（ent16）；短号走候选表给的 index
+            index: hit ? hit.index : (autoFixed ? autoFixed.index
+              : (advOpts[0] ? advOpts[0].index : 16)),
             name: "危局 · 绝境",
-            to: hit ? hit.id : NaN,
+            to: resolvedId,
             manual: true,
             adv: true,
             short: rawShort,
-            badShort: !hit,
+            badShort: false,
             wrongKind,
+            autoFixed,
             sel: selEl, man: shortEl,
           });
           continue;
@@ -5618,7 +5728,17 @@ async function openHadalModal() {
     } else if (bad.length) {
       txt = "这些 zone_id 看着不对（要正整数）：\n" + bad.map((c) => `${c.name} → ${c.to}`).join("\n");
     } else if (changed.length) {
-      txt = changed.map((c) => `${c.name} → ${c.to}` +
+      // ★ 2026-12-09：手填成「普通」那个 id 时自动纠正成同期绝境 —— 必须说出来，
+      //   别让用户以为工具偷偷改了数字。
+      const fixed = changed.filter((c) => c.autoFixed);
+      if (fixed.length) {
+        txt = fixed.map((c) =>
+          `${c.short} 是普通危局，已自动改成同期绝境 ${c.autoFixed.id}（短号 ${c.autoFixed.short}）`
+        ).join("\n") + "\n\n";
+      } else {
+        txt = "";
+      }
+      txt += changed.map((c) => `${c.name} → ${c.to}` +
         (c.short ? `（短号 ${c.short}，自动补齐）` : c.manual ? "（手填）" : "")).join("\n") +
         `\n\n共 ${changed.length} 项（其余不动）` +
         (changed.some((c) => c.manual && !c.short)
@@ -5755,11 +5875,20 @@ async function openHadalModal() {
           body: JSON.stringify({ wait: 90 }),
         })).json();
         if (r.ok) {
-          log("服务端已重启 → 新的期数已生效。", "ok");
+          // ★ 2026-12-09（三）：把停掉谁 / 起的是哪个 exe / 工作目录一起报出来 ——
+          //   「改了不生效」最常见的原因就是服务端读的不是我们改的那份 zon。
+          const st = r.stop || {};
+          if (st.detail) log(st.detail, "ok");
+          log("服务端已重启 → 新的期数已生效。"
+            + (r.exe ? `\n用的 exe：${r.exe}` : "")
+            + (r.runDir ? `\n工作目录：${r.runDir}` : ""), "ok");
           toast("服务端已重启");
           restartBtn.textContent = "已重启";
         } else {
+          const st = r.stop || {};
+          if (st.detail) log(st.detail, "err");
           log("重启失败：" + (r.error || r.detail || "未知原因"), "err");
+          if (r.log) log("服务端日志：" + r.log, "warn");
           toast("重启失败");
           restartBtn.disabled = false;
           restartBtn.textContent = "重启服务端（让改动生效）";
@@ -5829,6 +5958,17 @@ async function openHadalModal() {
             log(`危局期数：${c.name} → ${c.to}` + (c.short ? `（短号 ${c.short}）` : "") +
                 `\n已写入 ${r.persisted ? r.persisted.path : "cecilia.zon"}` +
                 (detail ? `（${detail}）` : "") + ddText +
+                (r.persisted && r.persisted.created
+                  ? `\n（服务端工作目录原本没有 cecilia.zon，已从 defaults 复制一份再改：` +
+                    `${r.persisted.path}）`
+                  : "") +
+            // ★ 2026-12-09：其它副本也一起同步了 —— 明确列出来，别让人以为「只改了一份」
+            ((r.persisted && (r.persisted.synced || []).length)
+              ? `\n已同步的其它 cecilia.zon（内容保持一致，省得判断哪个生效）：` +
+                (r.persisted.synced || []).map(s2 =>
+                  `\n  ${s2.ok ? "✓" : "✗"} ${s2.path}` +
+                  (s2.ok ? "" : `（${esc(s2.error || "失败")}）`)).join("")
+              : "") +
                 `\n⚠ **需要重启服务端才生效**（新端配置是启动时读的）。`);
             toast("已写入配置，请重启服务端");
             // ★ 直接把「重启」摆在眼前 —— 别让用户自己去找菜单（用户原话：
