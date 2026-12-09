@@ -49,6 +49,7 @@ import hashlib
 import io
 import json
 import os
+import re
 import shutil
 import sys
 import tempfile
@@ -107,6 +108,10 @@ def _candidate_urls(cfg: dict, repo: str, url: str) -> list[str]:
     if repo:
         out.append(f"https://github.com/{repo}/releases/latest/download/version.json")
         out.append(f"https://api.github.com/repos/{repo}/releases/latest")
+        # ★★★ 2026-12-08 真事故：raw 这条**曾经长期指向旧版本**（version.json 只在本地 bump、
+        #   没提交进仓库 → raw 上还是 2026.11.52）。而 release 直连在国内经常超时，
+        #   于是回落到 raw → 用户永远看到「已是最新 2026.11.52」，而 releases/latest 早就是新版。
+        #   ⇒ raw 只当**最后**的兜底，并且**必须**和 release 说的是同一件事（发版时提交 version.json）。
         out.append(f"https://raw.githubusercontent.com/{repo}/main/version.json")
         out.append(f"https://raw.githubusercontent.com/{repo}/master/version.json")
     if cfg.get("update_json"):
@@ -229,6 +234,20 @@ def _get_asset(url: str, timeout: float = 90.0) -> bytes:
         return r.read()
 
 
+def _version_key(v: str) -> tuple:
+    """版本号 → 可比较的元组（多源说法不一致时判断谁更新）。
+
+    ★ 只比数字段；非数字段当 0（不认识的版本不该赢过认识的）。
+      `2026.11.54` → (2026, 11, 54)
+    """
+    out = []
+    for part in str(v or "").strip().lstrip("vV").split("."):
+        try:
+            out.append(int(part))
+        except ValueError:
+            out.append(0)
+    return tuple(out)
+
 def _fetch_meta(urls: list[str], timeout: float) -> tuple[dict, str] | None:
     """**并行**取 version.json：谁先拿到有效的就用谁。
 
@@ -267,7 +286,22 @@ def _fetch_meta(urls: list[str], timeout: float) -> tuple[dict, str] | None:
     for t in threads:
         t.join(timeout + 1)
     with lock:
-        return results[0] if results else None
+        if not results:
+            return None
+        # ★★★ 2026-12-08 真事故（用户报「朋友那边还是 11.52」）：
+        #   以前直接 `return results[0]` —— **谁先回来用谁**。但 raw 只要 1.5 秒、
+        #   release 直连要 18 秒，于是 raw 永远抢先，而 raw 上的 version.json
+        #   可能长期没提交（停在旧版本）→ 用户永远看到「已是最新」，新 Release 形同不存在。
+        #   ⇒ 现在：**非 raw 源（release / api）优先**；只有它们都没拿到时才用 raw 兜底，
+        #     并且多源说法不一致时取**更新的那个**（发布是单调递增的，不可能倒退）。
+        def _is_raw(u: str) -> bool:
+            return "raw.githubusercontent.com" in u
+
+        versions = {str(r[0].get("version") or "0") for r in results}
+        if len(versions) > 1:
+            return max(results, key=lambda r: _version_key(str(r[0].get("version") or "0")))
+        primary = [r for r in results if not _is_raw(r[1])]
+        return (primary or results)[0]
 
 
 def check_update(repo: str = "", url: str = "", timeout: float = 12.0) -> dict | None:
@@ -372,18 +406,40 @@ def _zip_url(meta: dict) -> str:
     """推出更新包地址。
 
     优先用 API 给的 `browser_download_url`（api.github.com 那条路会带）；
-    否则从 version.json 所在目录推出「同目录 + file」（Release 附件就挂在同一 tag 下）。
+    否则按 **Release 附件**的固定形状拼：`<repo>/releases/download/v<版本>/<file>`。
+
+    ★★★ 2026-12-09 真 bug（演练抓到的 404）：以前是「version.json 在哪个目录，
+      更新包就在同一个目录」—— 这条对 raw.githubusercontent.com **不成立**：
+      raw 上根本没有 zip，拼出来必然 404，于是「检查有新版本 → 点更新 → 下载失败」。
+      ⇒ 现在只要知道 repo（从 update_repo 或 _json_url 里认出来），一律走 Release 附件地址。
     """
     if meta.get("_browser_url"):
         return str(meta["_browser_url"])
-    j = meta.get("_json_url") or ""
     f = meta.get("file") or ""
-    if not j or not f:
+    if not f:
         return ""
-    if "/releases/latest/" in j:
-        # API 那条：/releases/latest → /releases/download/v<版本>/<file>
-        head = j.split("/releases/")[0]
-        return f"{head}/releases/download/v{meta.get('version')}/{f}"
+    ver = str(meta.get("version") or "")
+    if not ver:
+        return ""
+    repo = ""
+    _j = str(meta.get("_json_url") or "")
+    # ★ 同时认两种形状：
+    #   https://github.com/<owner>/<repo>/releases/...
+    #   https://api.github.com/repos/<owner>/<repo>/releases/...
+    m = (re.search(r"api\.github\.com/repos/([^/]+)/([^/]+?)/", _j)
+         or re.search(r"github\.com/([^/]+)/([^/]+?)(?:\.git)?(?:/|$)", _j))
+    if m:
+        repo = m.group(1) + "/" + m.group(2)
+    if not repo:
+        try:
+            repo = str(load_cfg().get("update_repo") or "")
+        except Exception:  # noqa: BLE001
+            repo = ""
+    if repo:
+        return f"https://github.com/{repo}/releases/download/v{ver}/{f}"
+    j = meta.get("_json_url") or ""
+    if not j:
+        return ""
     return j.rsplit("/", 1)[0] + "/" + f
 
 
