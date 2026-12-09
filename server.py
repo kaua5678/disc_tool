@@ -1368,7 +1368,10 @@ class Handler(SimpleHTTPRequestHandler):
                 "pathDetected": PATH_DETECTED,
                 "pathProblems": PATH_PROBLEMS,
                 # 路径出问题时前端要能一键打开设置弹窗；这里给个明确信号
-                "pathsOk": rmctl_ready() and save_dir_ready(),
+                # ★★★ 2026-12-09（三）：rmctl 是旧端专属（cecilia 根本没有），
+                #   拿它当「路径是否可用」的条件 → 新端永远 pathsOk=false。
+                "pathsOk": save_dir_ready()
+                           and (rmctl_ready() or _locate.is_new_edition_value(SAVE_FORMAT)),
                 # ★ 2026-12-01 补：这个字段**前端一直在读**（deployToLocal 用它决定要不要弹
                 #   「服务端在跑」的确认），但以前根本没返回 → h.serverRunning 恒为 undefined
                 #   → 那个确认框从来没弹过。别再删。
@@ -1844,10 +1847,25 @@ class Handler(SimpleHTTPRequestHandler):
                 running = hadal.is_server_running()
                 # 新端（cecilia）没有 gamesv/CALENDAR.bin：能力要如实降级（见下面 ctlSupported）
                 new_edition = hadal.is_new_edition_root(hadal._remielle_root())
+                # ★★★ 2026-12-09（三）：判成旧端时同样要验「这条路能走吗」——
+                #   旧端改期数靠 rmctl（cecilia 里不存在）。走不通就当新端处理，
+                #   否则界面会显示一套根本改不了的 CALENDAR.bin 状态。
+                if not new_edition and not rmctl_ready():
+                    try:
+                        _zi2 = hadal.new_edition_config_info(save_dir=SAVE_DIR_RAW or SAVE_DIR)
+                    except Exception:  # noqa: BLE001
+                        _zi2 = {}
+                    if _zi2.get("exists") or _zi2.get("needsCreate"):
+                        new_edition = True
                 # ★★ 2026-12-06：新端的「当前生效值」来自**运行时 cecilia.zon**
                 #   （不是 CALENDAR.bin —— 新端根本没那个文件）。
                 #   读它才知道现在指向哪一期，改完也能显示成什么样。
                 new_zones = hadal.new_edition_zones() if new_edition else {}
+                # ★★★ 2026-12-08：新端还要说清「运行时配置到底是哪一份、在不在」。
+                #   朋友的机器根目录**没有** cecilia.zon，服务端不报错、静默用编译期默认值
+                #   → 工具以前报「没找到运行时 cecilia.zon」但界面不解释，用户以为路径错了。
+                zon_info = (hadal.new_edition_config_info(save_dir=SAVE_DIR_RAW or SAVE_DIR)
+                            if new_edition else {})
                 entries = []
                 for idx in sorted(set(list(names) + list(st["current"])) | hadal.SPACER_INDEXES):
                     if idx in hadal.SPACER_INDEXES:
@@ -1900,6 +1918,9 @@ class Handler(SimpleHTTPRequestHandler):
                     "ctlSupported": not new_edition,
                     "calendarSupported": not new_edition,
                     "zonSupported": new_edition,
+                    # 运行时配置的真相：path=要写哪份 / source=root|defaults|"" /
+                    #   needsCreate=根目录缺一份（会在写盘时自动补）/ otherRunDirZon=zig-out\bin 也有份
+                    "zonInfo": zon_info,
                     # ★ 新端能改 = 「有办法改」，不是「有 rmctl」。
                     #   前端用它决定「改期数」按钮给不给点。
                     "canSet": True,
@@ -2089,8 +2110,12 @@ class Handler(SimpleHTTPRequestHandler):
                 warn = []
                 if not res.get("saveDirOk"):
                     warn.append("存档目录还不存在，写盘会失败（确认路径对不对）")
-                if not res.get("rmctlOk"):
-                    warn.append("rmctl.exe 没找到（remielle 没编译 / 路径不对），危局期数和在线功能不可用")
+                # ★★★ 2026-12-09（三）：rmctl 是**旧端专属**产物，cecilia 里永远没有。
+                #   新端的危局期数是改 cecilia.zon + 重启，跟 rmctl 无关 —— 这里还报
+                #   「危局期数不可用」就是拿旧端的条件去判新端（用户说的「死胡同」）。
+                if not res.get("rmctlOk") and not _locate.is_new_edition_value(SAVE_FORMAT):
+                    warn.append("rmctl.exe 没找到（remielle 没编译 / 路径不对），"
+                                "危局期数和在线功能不可用")
                 if not res.get("clientOk"):
                     warn.append("没找到客户端 exe（游戏根不对），一键开局不会自动开客户端")
                 res["warnings"] = warn
@@ -2171,16 +2196,36 @@ class Handler(SimpleHTTPRequestHandler):
                 self._json(200 if res.get("ok") else 500, res)
             return
 
-        if path == "/api/remielle/server/restart":
-            # 重启 gamesv（改了 remielle 源码后必须重启才生效；用户不想记命令）
+        if path == "/api/server/processes":
+            # ★ 2026-12-09 只读：现在到底有几个 cecilia 在跑、分别是哪一份 exe。
+            #   用户原话「你编译的服务器用的是外面的，我点的 exe 用的是 exe 的」——
+            #   先能看清，才谈得上重启对的那一个。
+            try:
+                import remielle_patch as rp
+                root = rp.remielle_root()
+                procs = rp.list_server_processes(root)
+                self._json(200, {"ok": True, "root": str(root or ""), "processes": procs})
+            except Exception as e:  # noqa: BLE001
+                self._json(500, {"ok": False, "error": str(e)})
+            return
+
+        if path == "/api/server/restart":
+            # ★ 2026-12-09：**独立的「重启服务端」入口**（不绑在危局弹窗里）。
+            #   用户要求：「把改危局修好，或者加一个稳定的重启服务端」。
+            # ★★★ 2026-12-09（三）：这里以前还有一段
+            #     `if detect_edition(root) not in ("cecilia","remielle2"): restart_server(...)
+            #      else: restart_server_new_edition(...)` ——
+            #   按「猜这是第几代」选函数，猜错就走进一条什么都做不了的分支。已删：
+            #   现在只有一个 restart_server()，它按**进程/exe/端口**这些事实干活，不判端。
             try:
                 import remielle_patch as rp
                 root = rp.remielle_root()
                 if not root:
-                    self._json(400, {"ok": False, "error": "没找到 remielle"})
+                    self._json(400, {"ok": False,
+                                     "error": "没找到 cecilia 目录（先用「📁 路径」指定）"})
                     return
                 res = rp.restart_server(root, wait_s=float(payload.get("wait") or 90))
-                self._json(200, res)
+                self._json(200 if res.get("ok") else 500, res)
             except Exception as e:  # noqa: BLE001
                 self._json(500, {"ok": False, "error": str(e)})
             return
@@ -2196,7 +2241,7 @@ class Handler(SimpleHTTPRequestHandler):
                 if not root:
                     self._json(400, {"ok": False, "error": "没找到 cecilia 目录（先用「路径」按钮指定）"})
                     return
-                res = rp.restart_server_new_edition(root, wait_s=float(payload.get("wait") or 90))
+                res = rp.restart_server(root, wait_s=float(payload.get("wait") or 90))
                 self._json(200 if res.get("ok") else 500, res)
             except Exception as e:  # noqa: BLE001
                 self._json(500, {"ok": False, "error": str(e)})
@@ -2756,6 +2801,17 @@ class Handler(SimpleHTTPRequestHandler):
                 #   所以「改文件 + 重启服务端」就能生效，**不用重编译**。
                 #   （旧端仍然是 rmctl 改内存 + 写 CALENDAR.bin，下面 else 分支保持原样。）
                 new_edition = hadal.is_new_edition_root(hadal._remielle_root())
+                # ★★★ 2026-12-09（三）：**别让「判成旧端」变成死胡同**。
+                #   旧端那条路要 rmctl.exe（cecilia 目录里根本没有这个产物）。
+                #   所以判成旧端之后先验一下「旧端这条路真能走吗」：
+                #   走不通、而新端的运行时 .zon 明明在（或能补一份）→ 按新端走。
+                if not new_edition and not rmctl_ready():
+                    try:
+                        _zi = hadal.new_edition_config_info(save_dir=SAVE_DIR_RAW or SAVE_DIR)
+                    except Exception:  # noqa: BLE001
+                        _zi = {}
+                    if _zi.get("exists") or _zi.get("needsCreate"):
+                        new_edition = True
                 if new_edition:
                     try:
                         # ★★ 只改**这一个入口**（2026-12-06 订正，见 hadal.adversity_options
@@ -2763,7 +2819,10 @@ class Handler(SimpleHTTPRequestHandler):
                         #   客户端是**按 entrance 分组显示**的 —— 游戏里本来显示
                         #   「3 个普通 + 1 个木桩 + 1 个绝境」，把 3 个普通入口写成同一个 zone
                         #   就会**合并成 1 个**（用户实测）。所以绝不能「写全部入口」。
-                        written = hadal.save_new_edition_zones({index: zone_id})
+                        # ★ 传 save_dir：写盘目标要跟「服务端真实工作目录」走
+                        #   （= 存档根 cecilia-storage 的上一层），不能假定是服务端根。
+                        written = hadal.save_new_edition_zones(
+                            {index: zone_id}, save_dir=SAVE_DIR_RAW or SAVE_DIR)
                     except Exception as e:  # noqa: BLE001
                         self._json(400, {"ok": False, "error": str(e)})
                         return
