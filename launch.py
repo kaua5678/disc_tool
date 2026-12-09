@@ -57,22 +57,15 @@ ZIG_URL = f"https://ziglang.org/download/{ZIG_VERSION}/{ZIG_DIST}.zip"
 
 
 def zig_version_for(remielle: Path) -> str:
-    """按 remielle/cecilia 属于哪一代端返回需要的 zig 版本。
+    """这个目录编译需要哪个 zig 版本 —— **读它自己的 build.zig.zon，不按端猜**。
 
-    ★ 2026-11-14：旧端（remielle-legacy）要 0.16.0，新端要 0.17.x。
-    ★★ 2026-12-06 订正：**别硬编码新端的次版本号**。
-      cecilia 的 \`build.zig.zon\` 里写着 \`minimum_zig_version = "0.17.1"\`，
-      而 3.4.x 时代是 0.17.0 —— 写死 0.17.0 会在升级后挑到错版本、编译失败。
-      所以先读 build.zig.zon，读不到才回落到常量。
+    ★★ 2026-12-06 订正：**别硬编码版本号**。cecilia 的 `build.zig.zon` 写着
+      `minimum_zig_version = "0.17.1"`，3.4.x 时代是 0.17.0，写死会在升级后挑到错版本。
+    ★★★ 2026-12-09（三）：**「先判端、再按端返回版本」这一步删掉了**。
+      它就是「按猜出来的代次决定怎么做」的又一个落点：判成 legacy 就硬返回 0.16.0，
+      哪怕目录里其实是要 0.17.1 的 cecilia。版本是目录的属性（build.zig.zon 里写着），
+      能读就读，读不到才回落到一个默认值 —— 这里用新端的常量，因为现在只发新端。
     """
-    try:
-        import locate
-        rem = Path(remielle)
-        if locate.edition_of(rem) != locate.EDITION_NEW:
-            return ZIG_VERSION_LEGACY
-    except Exception:  # noqa: BLE001
-        return ZIG_VERSION_LEGACY
-
     for name in ("build.zig.zon",):
         try:
             text = (Path(remielle) / name).read_text(encoding="utf-8", errors="replace")
@@ -85,25 +78,13 @@ def zig_version_for(remielle: Path) -> str:
     return ZIG_VERSION_NEW
 
 
-# 两代端的端口布局不同：
-#   legacy    : sdksv TCP 20100 + dpsv TCP 12401 + gamesv UDP 20501 + ctl UDP 15810
-#   remielle2 : http TCP 12401 + gateway **TCP** 20501（没有 ctl，没有 sdksv）
-# 这里给两套；真正判断时用 ports_for(edition)。
-TCP_PORTS = (12401, 20100)
-UDP_PORTS = (20501, 15810)
-NEW_TCP_PORTS = (12401, 20501)
-NEW_UDP_PORTS = ()
-
-
-def ports_for(remielle: Path) -> tuple[tuple[int, ...], tuple[int, ...]]:
-    """返回 (tcp_ports, udp_ports)。"""
-    try:
-        import locate
-        if locate.edition_of(Path(remielle)) == locate.EDITION_NEW:
-            return NEW_TCP_PORTS, NEW_UDP_PORTS
-    except Exception:  # noqa: BLE001
-        pass
-    return TCP_PORTS, UDP_PORTS
+# 服务端会监听的 TCP 端口：http 12401 + gateway 20501。
+# ★★★ 2026-12-09（三）：以前这里还分了「旧端一套 / 新端一套」，并且写了个 ports_for(edition)
+#   让调用方**先判端再挑端口** —— 判端一错就去问一组永远没人监听的端口（旧端会去问 UDP
+#   20501+15810），于是「服务端明明开着，工具说没在跑」。用户管这叫「死胡同」。
+#   现在只保留一套：**两代服务端都会守 12401**，gateway 那端 TCP 20501 也是两代共用的端口号，
+#   所以问这两个就能判活着没，不需要知道是第几代。
+READY_TCP_PORTS = (20501, 12401)
 
 
 # ---------------------------------------------------------------- 探测
@@ -330,6 +311,25 @@ def port_open_tcp(port: int, timeout: float = 0.35) -> bool:
     except OSError:
         return False
 
+# ★★★ 2026-12-09（三）：「服务端起来了没」只有**一个**判据，放在这里。
+#   以前有两条路各写一份：launch.start_server 按端挑（新端要 TCP 12401+20501 **都**通，
+#   旧端要 UDP 20501+15810），remielle_patch.restart_server 又按端挑一次。
+#   判端一错就整条链卡死（等 90 秒超时 → 「重启失败」）—— 这就是用户说的「死胡同」。
+#   可两代服务端**都至少会监听这两个 TCP 端口里的一个**（cecilia: 12401+20501；
+#   旧端: 12401+20100 → 12401 也有），所以「有没有在听」本身就能判，不必先判是哪一代。
+
+
+def server_ready() -> bool:
+    """服务端有没有在监听（**不看是哪一代**）。起服务端后等就绪、判「在跑」都用它。"""
+    for _p in READY_TCP_PORTS:
+        try:
+            if port_open_tcp(_p):
+                return True
+        except Exception:  # noqa: BLE001
+            continue
+    return False
+
+
 def detect_edition(remielle: Path | None = None) -> str:
     """这个目录是哪一代端（"legacy" / "remielle2"）。
 
@@ -409,21 +409,15 @@ def server_running(remielle: Path | None = None, edition: str | None = None) -> 
         ④ launch.py 直接 return 1 —— 服务端没起、客户端也没开 = 「编完了又进不去游戏」
       所以判端 + 端口这件事只能有一份实现。
     """
-    if edition is None:
-        edition = detect_edition(remielle)
-    if edition == locate.EDITION_NEW:
-        # 新端没有 ctl/15810：看 gateway TCP 20501 与 http 12401。
-        # ★★ 2026-12-07（下）：以前要求**两个都**监听才叫「在跑」。可 http 那条
-        #   起得比 gateway 慢、或者被别的东西占了端口时，就会出现「服务端明明开着、
-        #   工具说没在跑」（朋友发来的截图正是这句）。gateway 20501 才是客户端真正连的
-        #   那个；它在一个就说明服务端活着，绝不能因此判死。
-        if port_open_tcp(NEW_TCP_PORTS[1] if len(NEW_TCP_PORTS) > 1 else 20501):
-            return True
-        return port_open_tcp(NEW_TCP_PORTS[0])
-    tcp, udp = ports_for(remielle) if remielle else (TCP_PORTS, UDP_PORTS)
-    if udp:
-        return all(port_open_udp(p) for p in udp)
-    return all(port_open_tcp(p) for p in tcp)
+    # ★★★ 2026-12-09（三）：**这里也不再按端分支**。
+    #   以前：判成新端就去问 TCP 20501+12401，判成旧端就去问 UDP 20501+15810。
+    #   判端一错（两代同装时 config.remielle 还指着旧端目录、或目录里放的是整合包）
+    #   就会去问一组**永远不会有人监听**的端口 → 永远「没在跑」→
+    #   app 判没跑 → 走 launch.py → 编不过 / 起不来。用户管这叫「死胡同」。
+    #   事实是：**两代服务端都会守 TCP 12401**（gates 20501 也会），所以问这两个端口
+    #   本身就能判「有没有在跑」，不需要先知道它是第几代。
+    #   `edition` 参数保留只是为了不改调用方签名（以前传它来挑端口，现在不用了）。
+    return server_ready()
 
 
 # ---------------------------------------------------------------- 动作
@@ -489,25 +483,16 @@ def run_zig_build(zig: str, remielle: Path) -> bool:
         print(f"[!] zig build 退出码 {rc}（看上面 zig 的报错）")
         return False
     print(f"[+] 编译完成，用时 {time.time() - t0:.1f}s")
+    # ★★★ 2026-12-09（三）：编译完只报一件事 —— 服务端 exe 在哪、在不在。
+    #   以前按端分支：新端印 cecilia、旧端印 rmctl（旧端专属产物，cecilia 目录永远没有，
+    #   会一直印「缺失!」把人误导成「没编译成功」）。
+    exe = None
     try:
-        import locate
-        is_new = locate.edition_of(remielle) == locate.EDITION_NEW
+        exe = locate.server_exe_in(remielle)
     except Exception:  # noqa: BLE001
-        is_new = False
-    if is_new:
-        # ★ 服务端 exe 由 locate.server_exe_in() 统一判（源码树 / 整合包 / 包根散放三种布局）
         exe = None
-        try:
-            import locate as _loc2
-            exe = _loc2.server_exe_in(remielle)
-        except Exception:  # noqa: BLE001
-            exe = None
-        print(f"    cecilia: {exe or (remielle / 'zig-out' / 'bin' / 'cecilia.exe')}"
-              f"  {'OK' if exe else '缺失!'}"
-              "（新端没有 rmctl，危局期数改 cecilia.zon 后重启服务端）")
-    else:
-        rmctl = remielle / "zig-out" / "bin" / "rmctl.exe"
-        print(f"    rmctl: {rmctl}  {'OK' if rmctl.is_file() else '缺失!'}")
+    print(f"    服务端: {exe or (remielle / 'zig-out' / 'bin' / 'cecilia.exe')}"
+          f"  {'OK' if exe else '缺失!'}")
     return True
 
 
@@ -610,38 +595,26 @@ def start_server(zig: str, remielle: Path, wait_s: int = 90) -> bool:
         print(f"[!] 启动失败：{e}")
         return False
 
-    # ★ 2026-11-14：两代端的就绪信号不同 ——
-    #   旧端：日志里 3 条 "waiting for"（dpsv/sdksv/gamesv）+ 两个 UDP 端口
-    #   新端：只有一条 "waiting for dispatch and sdk requests" + "gateway is listening at tcp://"，
-    #         端口全是 TCP（没有 ctl UDP 15810）。拿旧判据判新端会永远"没起来"。
-    want_tcp, want_udp = ports_for(remielle)
-    is_new = not want_udp
+    # ★★★ 2026-12-09（三）：等就绪也**不按端挑端口**了。
+    #   以前：新端要求 TCP 12401 与 20501 **都**通、旧端要求 UDP 20501+15810 都通，
+    #   判端一错就永远等不到 → 90 秒后报「服务端没起来」，可它其实早就起来了。
+    #   现在只有一个判据 server_ready()：20501 或 12401 有在听就算起来了
+    #   （两代至少都会守其中一个）。日志里的 "waiting for" 仍然打出来供排障，但不再当闸门。
     deadline = time.time() + wait_s
     ready = 0
     while time.time() < deadline:
         time.sleep(2)
         if log.exists():
             try:
-                txt = log.read_text(encoding="utf-8", errors="replace")
-                ready = txt.count("waiting for")
-                if is_new and "gateway is listening" in txt:
-                    ready = max(ready, 3)      # 新端只有 1 条 waiting，靠 gateway 那条补齐
+                ready = log.read_text(encoding="utf-8", errors="replace").count("waiting for")
             except OSError:
                 ready = 0
-        probe = port_open_tcp if is_new else port_open_udp
-        ports = want_tcp if is_new else want_udp
-        if ready >= 3 and all(probe(pp) for pp in ports):
-            break
-
-    probe = port_open_tcp if is_new else port_open_udp
-    ports = want_tcp if is_new else want_udp
-    ok_map = {pp: probe(pp) for pp in ports}
-    kind = "tcp" if is_new else "udp"
-    print(f"    waiting-for {ready}/3 · {kind} " +
-          " ".join(f"{pp}={'yes' if v else 'NO'}" for pp, v in ok_map.items()))
-    if ready >= 3 and all(ok_map.values()):
-        print("[+] 服务端已就绪（看那个标题含 remielle 服务端的窗口）。")
-        return True
+        if server_ready():
+            print(f"    日志 waiting-for {ready} 条 · TCP "
+                  + " ".join(f"{pp}={'yes' if port_open_tcp(pp) else 'NO'}"
+                             for pp in READY_TCP_PORTS))
+            print("[+] 服务端已就绪（看那个标题含服务端的窗口）。")
+            return True
 
     print(f"[!] 服务端没起来。日志尾部（{log}）：")
     if log.exists():
@@ -802,56 +775,37 @@ def main() -> int:
     # ★ 2026-12-07（下）：这行以前只印「在跑 / 没在跑」，朋友看到「没在跑」时无从判断
     #   是真没起、还是我们问错了端口。现在把**判据**一起印出来（哪个端口通/不通）。
     _srv = server_running(remielle)
-    _ed = detect_edition(remielle)
+    # ★★★ 2026-12-09（三）：这里以前按端挑两组端口印（新端印 TCP、旧端印 UDP），
+    #   而判端本身就会错 —— 排障时看到的是假的。现在**只印实际判的那两个**。
     try:
-        _probe = (f"TCP 20501={'y' if port_open_tcp(20501) else 'N'}"
-                  f" 12401={'y' if port_open_tcp(12401) else 'N'}"
-                  if _ed == locate.EDITION_NEW else
-                  f"UDP 20501={'y' if port_open_udp(20501) else 'N'}"
-                  f" 15810={'y' if port_open_udp(15810) else 'N'}")
+        _probe = " ".join(f"TCP {p}={'y' if port_open_tcp(p) else 'N'}" for p in READY_TCP_PORTS)
     except Exception:  # noqa: BLE001
         _probe = "?"
-    print(f"[*] 服务端  : {'在跑' if _srv else '没在跑'}  （按{'新端' if _ed == 'remielle2' else '旧端'}判：{_probe}）")
+    print(f"[*] 服务端  : {'在跑' if _srv else '没在跑'}  （{_probe}）")
+    # ★★★ 2026-12-09（三）：不再按端印两条不同的行。服务端 exe 只有一个（三种布局统一判），
+    #   旧端那个 rmctl 是补丁产物、cecilia 根本没有，印出来只会让人以为「没编译成功」。
     try:
-        import locate as _loc
-        _is_new = _loc.edition_of(remielle) == _loc.EDITION_NEW
+        _cex = locate.server_exe_in(remielle)
     except Exception:  # noqa: BLE001
-        _is_new = False
-    if _is_new:
-        # ★ 三种布局统一走 locate.server_exe_in()（好友包 exe 直接在 cecilia\ 下）
-        try:
-            _cex = _loc.server_exe_in(remielle)
-        except Exception:  # noqa: BLE001
-            _cex = None
-        print(f"[*] 服务端  : {_cex or '(没找到 cecilia.exe)'}  {'OK' if _cex else '(还没编译)'}"
-              "  · 新端无 rmctl，危局期数改 cecilia.zon 后重启服务端")
-    else:
-        rmctl = remielle / "zig-out" / "bin" / "rmctl.exe"
-        print(f"[*] rmctl   : {rmctl}  {'OK' if rmctl.is_file() else '(还没编译)'}")
+        _cex = None
+    print(f"[*] 服务端  : {_cex or '(没找到 cecilia.exe)'}  {'OK' if _cex else '(还没编译)'}"
+          "  · 危局期数改 cecilia.zon 后重启服务端")
 
     if args.check:
         print("\n(--check：到此为止，什么都没动)")
         return 0
 
     # 1) zig
-    # ★ 2026-12-07：这里以前写的是 `if not (args.no_build and rmctl.is_file())` ——
-    #   而 rmctl 只在**旧端**分支里赋过值，新端（cecilia 没有 rmctl）走到这儿直接
-    #   UnboundLocalError（用户带 --no-build 点「▶ 启动游戏」时 100% 复现）。
-    #   现在按端取「本端的产物 exe」，不再引用可能不存在的 rmctl。
-    edition = detect_edition(remielle)
-    # ★★★ 2026-12-06：新端的产物 exe 有**三种布局**（源码树 zig-out/bin / 整合包
-    #   exe 直接在服务端目录 / 包根散放）。以前这里写死 zig-out/bin/cecilia.exe
-    #   → 好友包永远判「还没编译」→ 每次进来都走 zig build → 只编译不启动。
-    #   统一由 locate.server_exe_in() 判。
-    if edition == locate.EDITION_NEW:
-        try:
-            import locate as _loc3
-            _found = _loc3.server_exe_in(remielle)
-        except Exception:  # noqa: BLE001
-            _found = None
-        built_exe = _found or (remielle / "zig-out" / "bin" / "cecilia.exe")
-    else:
-        built_exe = remielle / "zig-out" / "bin" / "rmctl.exe"
+    # ★★★ 2026-12-09（三）：**这里以前也按端分支** —— 新端取 cecilia.exe、旧端取 rmctl.exe。
+    #   rmctl 是旧端专属产物，cecilia 目录里永远不存在；判端一旦错成 legacy，
+    #   built_exe 就指着一个不存在的文件 → 「需要编译」→ 每次都 zig build（用户报过的那条）。
+    #   现在不判端：服务端 exe 就一个（三种布局统一由 locate.server_exe_in 找），
+    #   找不到才退回经典的 zig-out/bin/cecilia.exe 让 needs_rebuild 去判要不要编。
+    try:
+        import locate as _loc3
+        built_exe = _loc3.server_exe_in(remielle) or (remielle / "zig-out" / "bin" / "cecilia.exe")
+    except Exception:  # noqa: BLE001
+        built_exe = remielle / "zig-out" / "bin" / "cecilia.exe"
     if not (args.no_build and built_exe.is_file()):
         zig = ensure_zig(remielle, args.yes)
         if not zig:
