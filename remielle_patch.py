@@ -45,6 +45,7 @@ import os
 import re
 import shutil
 import subprocess
+import tempfile
 import sys
 import time
 import urllib.request
@@ -961,167 +962,281 @@ def server_running(root: Path | None = None) -> bool:
         return False
 
 
+# ★★★ 2026-12-09（三）：**重启服务端里不再有「旧端分支」**。
+#   用户原话：「咋还有旧端分支啊……你没有兜底也没有适配，为什么要走进死胡同美其名曰备选方案？」
+#   他说得对：那条分支（`zig build serve-all`）在 cecilia 上**什么也做不了**，走进去就是死路；
+#   而且它是靠「按目录签名猜这是第几代」来选路的 —— 猜错就整件事失败，猜对也只是什么都没做。
+#   现在这条链**一个端判定都没有**：
+#     ① 杀谁：按**进程名**列全部（两代的名字都认），谁在跑就杀谁 —— 不猜、不漏；
+#     ② 起谁：刚被杀掉的那个 exe → 目录里找 → 都没有就**编译一次再找**（真兜底，不是死路）；
+#     ③ 等就绪：TCP 12401 / 20501（**两代都至少监听其中一个**，一个新端口口径都不用判）。
+#   端的概念只保留在「真的不一样」的地方（存档格式、端口口径），不再用来选「做不做」。
+_SERVER_PROCESS_NAMES = ("cecilia", "remielle", "remielle-gamesv")
+
+
 def _server_process_names(root: Path | None = None) -> list[str]:
-    """这台机器上「服务端进程」叫什么名字（按端）。
+    """所有「服务端进程」可能叫的名字 —— **不分端，全都要**。
 
-    ★★ 2026-12-07：以前这里写死 remielle-gamesv（旧端 zig build serve-all 的产物）。
-      新端（cecilia）是**单个 cecilia.exe serve**，进程名就叫 cecilia ——
-      按旧名字去杀永远「本来就没在跑」，重启服务端等于没重启。
+    ★★ 2026-12-07：这里以前写死 remielle-gamesv（旧端 zig build serve-all 的产物），
+      新端是单个 cecilia.exe serve，按旧名字去杀永远「本来就没在跑」。
+    ★★★ 2026-12-09（三）：**再也不要按端挑名字**。以前这里是
+      「判端 → 新端只找 cecilia/remielle，旧端只找 remielle-gamesv」，
+      判端一错（detect_edition 返回 "cecilia" 而这里比 "remielle2"）就**一个都看不到**，
+      用户看到的是「没检测到服务端」/「自动关不掉」。
+      重启这件事**根本不需要知道是第几代**：能跑起来的服务端就这三个名字，全列出来，
+      谁在跑杀谁。`root` 参数保留只是为了不改调用方签名。
     """
-    try:
-        from launch import detect_edition
-        ed = detect_edition(root)
-    except Exception:  # noqa: BLE001
-        ed = "legacy"
-    if ed == "remielle2":
-        return ["cecilia", "remielle"]
-    return ["remielle-gamesv"]
+    return list(_SERVER_PROCESS_NAMES)
 
 
-def _running_server_pids(names: list[str]) -> list[str]:
-    """这些名字里还有哪些进程活着（判「服务端停了没」用这个，别用端口）。
+def list_server_processes(root: Path | None = None) -> list[dict]:
+    """**只读**：列出所有像服务端的进程（pid / exe 路径 / 所在目录）。
 
-    ★ 端口判据在「刚 kill 完」那一刻不可靠：进程没了但端口还挂在 TIME_WAIT，
-    netstat 里照样看得到 → 会误判成「没停下来」。进程名才是准的。
+    ★★★ 2026-12-09 用户原话：「你编译的服务器用的是外面的，我点的 exe 用的是 exe 的，
+      因为我要重启，他不让我重启」。⇒ 关键是**先看清现在到底有几个、分别是哪一份**。
+      这里只查不改（Get-CimInstance 读 ExecutablePath），不做任何 kill。
     """
+    names = _server_process_names(root)
+    out: list[dict] = []
+    # ★ 用**脚本文件**跑 PowerShell，别把带引号的语句塞进 -Command：
+    #   2026-12-09 实测踩到 —— 引号一路转义后 PowerShell 收到的是坏语句，
+    #   stderr 里报错、stdout 空 → 明明有两个 cecilia 在跑却返回 0 个。
     try:
-        p = subprocess.run(
-            ["powershell", "-NoProfile", "-Command",
-             "Get-Process -Name " + ",".join(names) + " -ErrorAction SilentlyContinue | "
-             "ForEach-Object { $_.Id }"],
-            capture_output=True, text=True, timeout=20,
-            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        cond = " or ".join(f"Name = '{n}.exe'" for n in names)
+        script = (
+            "$ErrorActionPreference='SilentlyContinue'\n"
+            f"Get-CimInstance Win32_Process -Filter \"{cond}\" | "
+            "Select-Object ProcessId,Name,ExecutablePath | ConvertTo-Json -Compress\n"
         )
-        return [x.strip() for x in (p.stdout or "").splitlines() if x.strip().isdigit()]
+        tmp = Path(tempfile.gettempdir()) / f"disc_procs_{os.getpid()}.ps1"
+        tmp.write_text(script, encoding="utf-8-sig")
+        try:
+            p = subprocess.run(
+                ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(tmp)],
+                capture_output=True, text=True, timeout=30,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            )
+        finally:
+            try:
+                tmp.unlink()
+            except OSError:
+                pass
+        txt = (p.stdout or "").strip()
+        if not txt:
+            return []
+        data = json.loads(txt)
+        if isinstance(data, dict):
+            data = [data]
+        for d in data:
+            exe = str(d.get("ExecutablePath") or "")
+            out.append({
+                "pid": int(d.get("ProcessId") or 0),
+                "name": str(d.get("Name") or ""),
+                "exe": exe,
+                "dir": str(Path(exe).parent) if exe else "",
+            })
     except Exception:  # noqa: BLE001
-        return []
+        return out
+    return out
+
 
 def stop_server(root: Path | None = None) -> dict:
-    """停掉服务端进程（按进程名 kill）。
+    """停掉**所有**在跑的服务端进程（按进程名，不分端）。返回 {ok, killed, exe, stillRunning, detail}。
 
-    ★ 为什么用进程名而不是端口：旧端 zig build serve-all 起的 exe 路径在
-      .zig-cache 里，每次编译 hash 都可能变，按路径记不准；
-      新端虽然路径固定（zig-out/bin/cecilia.exe），但用户也可能从别处起。
-    ★ 这是**强制杀**（不走优雅关闭），危局期数之类只存在内存里的东西会丢。
+    ★ 为什么用进程名而不是端口：服务端 exe 可能从任何地方起（源码树 / 整合包 / 双击），
+      按路径记不准；端口也靠不住（刚 kill 完还在 TIME_WAIT）。
+    ★ 这是**强制杀**（不走优雅关闭）—— 上游 cecilia 没有 reload/stop 命令。
     """
     names = _server_process_names(root)
     try:
-        p = subprocess.run(
-            ["powershell", "-NoProfile", "-Command",
-             "Get-Process -Name " + ",".join(names) + " -ErrorAction SilentlyContinue | "
-             "ForEach-Object { $_.Id }"],
-            capture_output=True, text=True, timeout=20,
-            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-        )
-        pids = [x.strip() for x in (p.stdout or "").splitlines() if x.strip().isdigit()]
+        # 顺便记下**被杀掉的那个进程的 exe 路径**，重启时原样起它
+        #   （用户可能双击的是别处的 exe，不是 root/zig-out/bin 那个）。
+        _procs = list_server_processes(root)
+        pids = [str(x["pid"]) for x in _procs]
+        # ★★★ 2026-12-09（三）：重启要起**这个目录下那一份**，不是「排在第一的那个」。
+        #   Get-CimInstance 的返回顺序是随机的（实测两只进程时先回的是临时副本），
+        #   拿错 exe 就会把工具自己的临时副本当成用户的服务端起回来。
+        #   优先挑路径在本目录里的那份；一份都不在才退回第一个。
+        _prev_exe = ""
+        try:
+            _root_s = str(Path(root).resolve()).lower()
+        except Exception:  # noqa: BLE001
+            _root_s = str(root).lower()
+        for _x in _procs:
+            _e = str(_x.get("exe") or "")
+            if _e and str(Path(_e).resolve()).lower().startswith(_root_s):
+                _prev_exe = _e
+                break
+        if not _prev_exe and _procs:
+            _prev_exe = str(_procs[0].get("exe") or "")
         if not pids:
-            return {"ok": not server_running(root), "killed": [],
+            # ★★★ 2026-12-09（三）：查不到进程有两种可能，**必须分开说**：
+            #   ① 真的没在跑 → 可以往下走；
+            #   ② 有人在监听 20501/12401 但我们看不见进程（权限不够 / 别的用户会话）
+            #      → 这时候往下走会**起第二个服务端抢端口**，必须停下来说清楚。
+            #   以前这里回的是 `not server_running(root)`，而 server_running 按端挑端口，
+            #   判端一错就永远是 True → 明明抢着端口还报「本来就没在跑」。
+            if _server_port_open():
+                return {"ok": False, "killed": [], "exe": "", "stillRunning": [],
+                        "detail": "端口 20501/12401 有程序在听，但查不到服务端进程"
+                                  "（多半是权限不够）—— 用管理员身份重开工坊再点重启"}
+            return {"ok": True, "killed": [], "exe": "", "stillRunning": [],
                     "detail": "服务端本来就没在跑"}
-        subprocess.run(
-            ["powershell", "-NoProfile", "-Command",
-             "Get-Process -Name " + ",".join(names) + " -ErrorAction SilentlyContinue | "
-             "Stop-Process -Force"],
-            capture_output=True, text=True, timeout=30,
-            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-        )
-        # ★★ 2026-12-06：判「停了没」要**看进程**，不能看端口。
-        #   进程刚 kill 掉，端口还挂在 TIME_WAIT（netstat 里还看得到），
-        #   以前用 server_running()（查端口）判 → 误报「没停下来」
-        #   → restart_server 直接放弃 → **改了期数却没重启**（用户报的现象）。
-        #   正确判据：进程名还在不在。
-        left = _running_server_pids(names)
-        if left:
-            time.sleep(1.5)
-            left = _running_server_pids(names)
-        return {"ok": not left, "killed": pids,
-                "detail": f"已停止 {len(pids)} 个服务端进程（{','.join(names)}）"
-                        + (f"（还有 {len(left)} 个没停掉）" if left else "")}
+        # ★★★ 2026-12-09 真 bug（用户报「自动关不掉 / 停不掉旧服务端」）：
+        #   `taskkill /PID a,b` —— **一次只能杀一个 PID**，逗号列表它不认，
+        #   返回码却仍可能是 0、进程一个都没死 → stop 判「没停掉」→ 重启放弃。**必须逐个杀**。
+        #   备用退路用 `Stop-Process -Id <单个数字>`（纯数字，不涉及引号转义；
+        #   `Get-Process -Name a,b | Stop-Process` 那条塞进 -Command 会被转义搞坏）。
+        for _pid in pids:
+            ok_kill = False
+            try:
+                _r = subprocess.run(
+                    ["taskkill", "/F", "/PID", str(_pid)],
+                    capture_output=True, text=True, timeout=30,
+                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                )
+                ok_kill = _r.returncode == 0
+            except Exception:  # noqa: BLE001
+                ok_kill = False
+            if not ok_kill:
+                try:
+                    subprocess.run(
+                        ["powershell", "-NoProfile", "-Command",
+                         f"Stop-Process -Force -Id {_pid}"],
+                        capture_output=True, text=True, timeout=30,
+                        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                    )
+                except Exception:  # noqa: BLE001
+                    pass
+        # ★★ 2026-12-06：判「停了没」要**看进程**，不能看端口（TIME_WAIT 会误报）。
+        #   杀进程有延迟（尤其正在写盘的），轮询 6×0.8s 再判 —— 太快会误报「没停掉」。
+        left = [str(x["pid"]) for x in list_server_processes(root)]
+        for _ in range(6):
+            if not left:
+                break
+            time.sleep(0.8)
+            left = [str(x["pid"]) for x in list_server_processes(root)]
+        return {"ok": not left, "killed": pids, "exe": _prev_exe, "stillRunning": left,
+                "detail": f"已停止 {len(pids)} 个服务端进程（pid {','.join(pids)}）"
+                        + (f"；还有 {len(left)} 个没停下来（pid {','.join(left)}）"
+                           "—— 可能是权限不够（用管理员身份重开工坊）或进程卡死"
+                           if left else "")}
     except Exception as e:  # noqa: BLE001
-        return {"ok": False, "killed": [], "detail": f"停止失败：{e}"}
+        return {"ok": False, "killed": [], "exe": "", "stillRunning": [],
+                "detail": f"停止失败：{e}"}
 
 
-def start_server(root: Path, wait_s: float = 90.0) -> dict:
-    """起服务端（旧端 zig build serve-all / 新端 cecilia.exe serve），**带可见窗口**。"""
-    zig = find_zig(root)
-    if not zig:
-        return {"ok": False, "detail": "没找到 zig，起不了服务端"}
+def _ensure_server_exe(root: Path, prefer: str = "") -> tuple[Path | None, str]:
+    """找服务端 exe；**找不到就编译一次再找**（这是兜底，不是把问题丢回给用户）。
+
+    顺序：① 刚被杀掉的那个（用户自己启动的那一份，最该原样起回来）
+          ② locate.server_exe_in()（源码树 zig-out/bin · 整合包根 · 包根/cecilia）
+          ③ 都没有、但目录里有 build.zig → `zig build` 编一次，再找一遍
+    返回 (exe 或 None, 说明文字)
+    """
+    if prefer:
+        try:
+            if Path(prefer).is_file():
+                return Path(prefer), "沿用你原来那个 exe"
+        except OSError:
+            pass
     try:
-        # python.exe + CREATE_NEW_CONSOLE：给用户一个**看得见**的服务端窗口
-        #   （战斗伤害占比是打在 stderr 的，藏起来就没法看了）
-        py = Path(sys.executable)
-        pyc = py.with_name("python.exe")
-        exe = str(pyc) if pyc.is_file() else str(py)
-        console = Path(__file__).resolve().parent / "server_console.py"
-        if console.is_file():
-            log = root / f"server_{time.strftime('%Y%m%d_%H%M%S')}.err"
-            cmd = [exe, str(console), "--zig", zig, "--remielle", str(root), "--log", str(log)]
-        else:
-            # 兜底：旧端 zig build serve-all（窗口就是我们自己这个，会跟着工具关掉）
-            cmd = [zig, "build", "serve-all"]
-        subprocess.Popen(
-            cmd, cwd=str(root),
-            creationflags=getattr(subprocess, "CREATE_NEW_CONSOLE", 0),
-            close_fds=True,
-        )
+        import locate as _loc
+
+        exe = _loc.server_exe_in(root)
+    except Exception:  # noqa: BLE001
+        exe = None
+    if exe is not None:
+        return Path(exe), "在服务端目录里找到"
+    # 真兜底：有源码就编一次（build.zig 的 `serve` 是 run step，这里只要产物）。
+    try:
+        has_build = (root / "build.zig").is_file()
+    except OSError:
+        has_build = False
+    if not has_build:
+        return None, ("找不到服务端 exe，目录里也没有 build.zig（不是源码树）—— "
+                      "用「📁 路径」指到 cecilia.exe 所在的那一层")
+    try:
+        from launch import find_zig
+        zig, _src = find_zig(root)
+    except Exception:  # noqa: BLE001
+        zig = None
+    if not zig:
+        return None, "找不到服务端 exe，也没找到 zig —— 编不了，先装 zig 或指到 exe 所在目录"
+    try:
+        r = subprocess.run([str(zig), "build"], cwd=str(root), capture_output=True,
+                           text=True, encoding="utf-8", errors="replace", timeout=900,
+                           creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     except Exception as e:  # noqa: BLE001
-        return {"ok": False, "detail": f"启动失败：{e}"}
+        return None, f"编译服务端失败：{e}"
+    if r.returncode != 0:
+        tail = ((r.stdout or "") + (r.stderr or "")).strip().splitlines()[-6:]
+        return None, "编译服务端失败：" + " | ".join(tail)
+    try:
+        import locate as _loc2
 
-    deadline = time.time() + wait_s
-    while time.time() < deadline:
-        time.sleep(2)
-        # ★ 2026-12-07：必须带 root（按端挑端口），否则新端永远等不到 15810/udp
-        if server_running(root):
-            return {"ok": True, "detail": "服务端已就绪"}
-    return {"ok": False, "detail": f"{wait_s:.0f} 秒内没等到服务端就绪"}
+        exe = _loc2.server_exe_in(root)
+    except Exception:  # noqa: BLE001
+        exe = None
+    if exe is None:
+        return None, "编译完成但没找到 cecilia.exe（看看 zig build 的输出）"
+    return Path(exe), "编译后找到"
 
 
-def restart_server_new_edition(root: Path, wait_s: float = 90.0) -> dict:
-    """**新端（cecilia）**重启服务端：停 → 起 → 等就绪。
+def _server_port_open() -> bool:
+    """服务端有没有在监听。**委托给 launch.server_ready()（唯一实现）**。
 
-    ★ 为什么单独写一个：
-    ① **zig 版本**：新端要 0.17.1（`build.zig.zon` 的 minimum_zig_version），
-      而本机 PATH 上是 0.16.0 —— `find_zig()` 是 PATH 优先，会挑到 0.16.0 编不过。
-      所以这里改用 `launch.find_zig()`（按 `build.zig.zon` 的版本挑）。
-   ② **启动命令**：新端是单个 exe（`cecilia.exe serve`），没有 `zig build serve-all` 那个 run step。
-   ③ **不需要编译**：服务端**就是那个 exe 本身**，改配置（.zon）不需要重新编译 ——
-     只需重启进程让它重读配置。exe 不存在时才编。
-
-    ★★ 语义（2026-12-06 用户明确）：**踢在线角色是必然结果，不是可选项**。
-      上游 cecilia 没有 reload 命令（`src/commands/` 下 10 个命令文件里没有），
-      配置是启动时读一次就常驻内存 → 改期数**必须**重启进程。
-      所以这个函数直接重启，不做「要不要踢人」的权衡（那是没有意义的权衡）。
-
-    返回 {ok, stop, start, detail, edition}
+    ★★★ 2026-12-09（三）：这里本来自己写了一份「20501 或 12401」的循环 ——
+      和 launch.server_ready() 是同一个判据写两遍（以前踩过：「服务端在不在跑」
+      三个模块各写一份，只有一份是对的）。现在只留 launch 那一份。
     """
     try:
-        from launch import detect_edition, find_zig
+        from launch import server_ready
+
+        return bool(server_ready())
     except Exception:  # noqa: BLE001
-        detect_edition = None
-        find_zig = None
+        return False
 
-    edition = detect_edition(root) if detect_edition else "remielle2"
-    if edition != "remielle2":
-        # 旧端走原路径（zig build serve-all）
-        return dict(restart_server(root, wait_s), edition=edition)
 
-    # ---- 停 ----
+def restart_server(root: Path, wait_s: float = 90.0) -> dict:
+    """**重启服务端：停 → 起 → 等就绪。一条路，不分端。**
+
+    ★★ 语义（2026-12-06 用户明确）：**踢在线角色是必然结果，不是可选项**。
+      上游 cecilia 没有 reload 命令，配置（cecilia.zon）是启动时读一次就常驻内存
+      → 改期数**必须**重启进程。所以这里直接重启，不做「要不要踢人」的权衡。
+
+    ★★★ 2026-12-09（三）：**删掉了旧端分支**。原来是
+      `if not _is_new: return restart_server_legacy(root)` —— 走进去是 `zig build serve-all`，
+      在 cecilia 上不但起不来，连错误都说不到点子上（就是「死胡同」）。
+      现在只有一条路，靠事实而不是猜测：
+        ① 杀掉所有能叫服务端的进程（`stop_server`，按名字，不分端）
+        ② 起刚被杀掉的那个 exe；没有就找；再没有就编译一次（`_ensure_server_exe`）
+        ③ cwd 用 `hadal.new_edition_run_dir()`（服务端只读工作目录下的 cecilia.zon）
+        ④ 等 TCP 12401/20501 起来
+    返回 {ok, stop, pid, runDir, log, exe, detail}
+    """
     st = stop_server(root)
     if not st.get("ok"):
-        return {"ok": False, "stop": st, "start": None, "edition": edition,
-                "detail": "停不掉旧服务端，已放弃（别让两个 cecilia 抢端口）"}
+        return {"ok": False, "stop": st, "pid": None, "runDir": None,
+                "detail": "停不掉旧服务端，已放弃（别让两个服务端抢端口）："
+                          + str(st.get("detail") or "")}
 
-    # ---- 起 ----
-    exe = root / "zig-out" / "bin" / "cecilia.exe"
-    if not exe.is_file():
-        alt = root / "zig-out" / "bin" / "remielle.exe"
-        if alt.is_file():
-            exe = alt
-    if not exe.is_file():
-        return {"ok": False, "stop": st, "start": None, "edition": edition,
-                "detail": f"找不到服务端 exe（{root / 'zig-out' / 'bin'}），先编译一次"}
+    exe, why_exe = _ensure_server_exe(root, prefer=str(st.get("exe") or ""))
+    if exe is None:
+        return {"ok": False, "stop": st, "pid": None, "runDir": None, "detail": why_exe}
 
-    # ★ 日志写到**工具自己的** logs 目录，不往 cecilia 源码树里丢文件
-    #   （旧端 start_server 是丢在 root 下 —— 那是源码树，会被 git status 看见）。
+    # ★★★ 2026-12-08：**cwd 必须和服务端平时启动的那个一致**。
+    #   cecilia 按工作目录找 cecilia.zon，cwd 不对 → 读到别的目录的配置 →
+    #   期数看着改了却不生效，而且**不报错**。判据见 hadal.new_edition_run_dir()。
+    run_dir = root
+    try:
+        import hadal as _hd
+
+        run_dir = _hd.new_edition_run_dir(root)
+    except Exception:  # noqa: BLE001
+        run_dir = root
+
+    # ★ 日志写到**工具自己的** logs 目录，不往服务端源码树里丢文件。
     try:
         log_dir = Path(__file__).resolve().parent / "logs"
         log_dir.mkdir(parents=True, exist_ok=True)
@@ -1129,46 +1244,51 @@ def restart_server_new_edition(root: Path, wait_s: float = 90.0) -> dict:
         log_dir = root
     log_path = log_dir / f"cecilia_{time.strftime('%Y%m%d_%H%M%S')}.err"
     try:
-        # ★ cwd 必须是 root —— cecilia 是按**工作目录**找 cecilia.zon 的！
-        #   cwd 不对 → 它读到的是别的目录的配置 → 改的期数不生效（而且不会报错）。
+        logf = open(log_path, "ab")  # noqa: SIM115
+        logf.write(f"\n=== {time.strftime('%Y-%m-%d %H:%M:%S')} restart "
+                   f"({exe}, cwd={run_dir}) ===\n".encode("utf-8"))
+        logf.flush()
         proc = subprocess.Popen(
             [str(exe), "serve"],
-            cwd=str(root),
+            cwd=str(run_dir),
             stdout=subprocess.DEVNULL,
-            stderr=open(log_path, "ab"),
+            stderr=logf,
             creationflags=getattr(subprocess, "CREATE_NEW_CONSOLE", 0),
             close_fds=True,
         )
     except Exception as e:  # noqa: BLE001
-        return {"ok": False, "stop": st, "start": None, "edition": edition,
-                "detail": f"启动失败：{e}"}
+        return {"ok": False, "stop": st, "pid": None, "runDir": str(run_dir),
+                "detail": f"启动失败（{exe}，工作目录 {run_dir}）：{e}"}
 
-    # ---- 等就绪（按端挑端口）----
+    # ---- 等就绪 ----
     deadline = time.time() + wait_s
     while time.time() < deadline:
-        time.sleep(1.5)
-        if server_running(root):
-            return {"ok": True, "stop": st, "edition": edition,
-                    "pid": proc.pid, "log": str(log_path),
-                    "detail": "服务端已重启（已重读 cecilia.zon）"}
+        time.sleep(1.2)
+        if proc.poll() is not None:
+            # 进程自己退了：把日志尾巴原样贴出来，别只说「没等到」
+            tail = ""
+            try:
+                txt = log_path.read_text(encoding="utf-8", errors="replace")
+                tail = " | ".join(txt.strip().splitlines()[-6:])
+            except OSError:
+                pass
+            return {"ok": False, "stop": st, "pid": None, "runDir": str(run_dir),
+                    "log": str(log_path),
+                    "detail": f"服务端启动后立刻退出了（退出码 {proc.returncode}）：{tail}"}
+        if _server_port_open():
+            return {"ok": True, "stop": st, "pid": proc.pid,
+                    "runDir": str(run_dir), "log": str(log_path),
+                    "exe": str(exe), "exeWhy": why_exe,
+                    "detail": f"服务端已重启（{exe.name}，工作目录 {run_dir}，"
+                              "已重读那里的 cecilia.zon）"}
 
     try:
         proc.kill()
     except Exception:  # noqa: BLE001
         pass
-    return {"ok": False, "stop": st, "start": None, "edition": edition,
+    return {"ok": False, "stop": st, "pid": None, "runDir": str(run_dir),
             "log": str(log_path),
             "detail": f"{wait_s:.0f} 秒内没等到服务端就绪（看日志 {log_path}）"}
-
-def restart_server(root: Path, wait_s: float = 90.0) -> dict:
-    """停 → 起。返回 {ok, stop, start, detail}"""
-    st = stop_server(root)
-    if not st.get("ok"):
-        return {"ok": False, "stop": st, "start": None,
-                "detail": "停不掉旧服务端，已放弃（别让两个 gamesv 抢端口）"}
-    sr = start_server(root, wait_s)
-    return {"ok": bool(sr.get("ok")), "stop": st, "start": sr,
-            "detail": sr.get("detail", "")}
 
 
 # ------------------------------------------------------------------ 源码版本（git）
