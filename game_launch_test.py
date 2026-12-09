@@ -82,6 +82,69 @@ def main() -> int:
     import app as app_mod  # noqa: E402
     import launch  # noqa: E402
 
+    # ---------------- ⓪ 重启服务端：不分端、有兜底（2026-12-09（三）用户拍板） ----------------
+    #   用户原话：「咋还有旧端分支啊……你没有兜底也没有适配，为什么要走进死胡同美其名曰备选方案？」
+    #   ⇒ 这条链**不许再出现「按端选路」**。以前是
+    #        if not _is_new: return restart_server_legacy(root)   # → zig build serve-all
+    #   猜错端就整件事失败；猜对了也只是什么都没做。现在只按事实：进程名全列、exe 找/编、
+    #   端口 20501|12401 判就绪。下面四条钉死它。
+    if True:
+        import inspect as _insp
+        import remielle_patch as rp  # noqa: E402
+        from pathlib import Path as _P
+
+        _names = rp._server_process_names()
+        ok("★ 服务端进程名不按端挑：三个名字全要（cecilia / remielle / remielle-gamesv）",
+           _names == ["cecilia", "remielle", "remielle-gamesv"], str(_names))
+        ok("★ list_server_processes 只读且不抛（列不出就是空表）",
+           isinstance(rp.list_server_processes(_P(ROOT) / "_no_such_dir_"), list), "")
+
+        _rs_full = _insp.getsource(rp.restart_server)
+        # 只看**函数体**（docstring 里在讲「以前那条 serve-all 分支是什么、为什么删掉」）
+        _rs = _rs_full.split('"""')[-1]
+        ok("★ restart_server 里没有「旧端分支」（不许再调 serve-all / 别的重启函数）",
+           "serve-all" not in _rs and "restart_server_legacy" not in _rs
+           and "_is_new" not in _rs, "see restart_server")
+        ok("★ restart_server 不再按端挑函数（没有 detect_edition / edition 判据）",
+           "detect_edition" not in _rs and "EDITION_NEW" not in _rs, "see restart_server")
+        ok("★ 整个 remielle_patch 里再没有 restart_server_legacy / *_new_edition 这种分叉",
+           not hasattr(rp, "restart_server_legacy")
+           and not hasattr(rp, "restart_server_new_edition"), "")
+        ok("★ restart_server 走 _ensure_server_exe（找不到 exe 会编译，不是死路）",
+           "_ensure_server_exe(" in _rs, "see restart_server")
+        _en = _insp.getsource(rp._ensure_server_exe)
+        ok("★ _ensure_server_exe 的兜底是 `zig build`（有 build.zig 就编）",
+           '"build"' in _en and "build.zig" in _en, "see _ensure_server_exe")
+        ok("★ 等就绪委托给 launch.server_ready（判据只有一份，不自己循环端口）",
+           "from launch import server_ready" in _insp.getsource(rp._server_port_open),
+           "see _server_port_open")
+
+        # 停不掉时**不能硬往下走**：查不到进程但端口被占 = 权限不够，要说出来
+        _ss = _insp.getsource(rp.stop_server)
+        ok("★ 查不到进程但端口有人听 → 明确报「权限」而不是起第二个服务端",
+           "_server_port_open()" in _ss and "权限" in _ss, "see stop_server")
+        ok("★ 停进程按 **单个 PID** 杀（taskkill 一次只接受一个 PID，逗号列表会静默失败）",
+           '"/PID", str(_pid)' in _ss and '",".join(str(x) for x in pids)' not in _ss,
+           "see stop_server")
+
+        # ★ 两只 cecilia 在跑时（用户机器上真出现过）重启要起**本目录那份**，不是随机第一个
+        _ss2 = _insp.getsource(rp.stop_server)
+        ok("★ stop_server 记 exe 时优先挑本目录里那份（Get-CimInstance 顺序随机）",
+           "startswith(_root_s)" in _ss2, "see stop_server")
+        # server.py 的两个重启入口都必须只是「调 restart_server」，不许再按端二选一
+        _sv = (ROOT / "server.py").read_text(encoding="utf-8")
+        ok("★ server.py 里没有 restart_server_new_edition（那个「新端专用」副本已合并）",
+           "rp.restart_server_new_edition" not in _sv, "")
+        ok("★ /api/server/restart 不再按 detect_edition 二选一",
+           'if str(detect_edition(root)).lower() not in ("cecilia", "remielle2")' not in _sv, "")
+
+        # server_console：起服务端也只有一条路
+        import server_console as _sc
+        _bsc = _insp.getsource(_sc.build_server_cmd)
+        ok("★ server_console 里没有 serve-all 分支（cecilia 的 build.zig 根本没这个 step）",
+           "serve-all" not in _bsc.split('"""')[-1], "see build_server_cmd")
+
+
     # ---------------- ① 纯函数 ----------------
     ok("新装（config 里没有游戏路径）默认**不**随启动开游戏",
        launch.want_launch_game({}) is False)
@@ -131,8 +194,15 @@ def main() -> int:
         lg = Path(td) / "legacy"
         (lg / "assets" / "filecfg").mkdir(parents=True)
         (lg / "assets" / "filecfg" / "AvatarBaseTemplateTb.zon").write_text("", encoding="utf-8")
-        ok("旧端：所需 zig 仍是 0.16.0", launch.zig_version_for(lg) == "0.16.0",
+        # ★ 2026-12-09（三）：不再「判成旧端就硬返回 0.16.0」—— 版本是目录属性，
+        #   没有 build.zig.zon 才回落到兜底常量（现在是新端的 0.17.1）。
+        ok("★ 目录里没写 minimum_zig_version → 回落到兜底常量（不按端硬编码）",
+           launch.zig_version_for(lg) == launch.ZIG_VERSION_NEW,
            launch.zig_version_for(lg))
+        (lg / "build.zig.zon").write_text('.{ .minimum_zig_version = "0.17.3", }',
+                                          encoding="utf-8")
+        ok("★ 有 build.zig.zon 就一律信它（哪怕目录长得像旧端）",
+           launch.zig_version_for(lg) == "0.17.3", launch.zig_version_for(lg))
         # 旧端已退役：即使目录里还躺着旧 loader，也绝不能自动选它。
         (g / "remielle.exe").write_bytes(b"MZ")
         got2, why2 = launch.find_client(g, {})
@@ -300,11 +370,25 @@ def main() -> int:
                and "port_open_" not in body,
                body.strip().splitlines()[0][:70] if body.strip() else "(空)")
 
-        # 新端判据：按 TCP 端口，不看 15810/udp
-        ok("★ 新端 server_running 用 TCP 端口判（15810/udp 在新端永远不通）",
-           launch.server_running(newroot, edition="cecilia")
-           == all(launch.port_open_tcp(p) for p in launch.NEW_TCP_PORTS))
-        ok("新端口径里没有 UDP 端口", launch.NEW_UDP_PORTS == (), str(launch.NEW_UDP_PORTS))
+        # 服务端探测：**只看 TCP，不按端分叉**（2026-12-09（三））
+        saved2 = launch.port_open_tcp
+        try:
+            launch.port_open_tcp = lambda p: (p == 20501)
+            ok("★ 探测只看 TCP 20501/12401（新端 TCP 20501 通 → 在跑）",
+               launch.server_running(newroot) is True)
+            launch.port_open_tcp = lambda p: False
+            ok("★ 两个 TCP 端口都不通 → 才判「没在跑」",
+               launch.server_running(newroot) is False)
+        finally:
+            launch.port_open_tcp = saved2
+        ok("★ 就绪端口只有一套常量（不再分「旧端一套 / 新端一套」）",
+           tuple(launch.READY_TCP_PORTS) == (20501, 12401)
+           and not hasattr(launch, "ports_for"),
+           str(launch.READY_TCP_PORTS))
+        _sr_src = __import__("inspect").getsource(launch.server_running)
+        ok("★ server_running 里不再按端分支（没有 UDP 15810 那条路）",
+           "port_open_udp" not in _sr_src.split('"""')[-1]
+           and "EDITION_NEW" not in _sr_src.split('"""')[-1], "see server_running")
 
         # 增量编译：exe 比源码新 → 不编；源码更新 → 编
         inc = tmp / "inc"
