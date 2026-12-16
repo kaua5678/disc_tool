@@ -31,22 +31,9 @@ from pathlib import Path
 
 
 def build_server_cmd(zig: Path, remielle: Path) -> list:
-    """决定用哪条命令起服务端 —— **一种方式，不分端**。
+    """按源码能力启动服务端。新端运行编译产物；旧端由 `serve-all` run step 拉起多进程服务。
 
-    ★★★ 2026-12-09（三）：这里以前是
-        is_new = locate.edition_of(...) == EDITION_NEW
-        if is_new:  <exe> serve
-        return [zig, "build", "serve-all"]      # ← 旧端
-      用户原话：「咋还有旧端分支啊……你没有兜底也没有适配，为什么要走进死胡同」。
-      那条 `zig build serve-all` 分支的问题不是「旧」，而是**它在任何情况下都给不出
-      一个能用的结果**：serve-all 是旧端 build.zig 里的 run step，cecilia 的 build.zig
-      里只有一个 `serve` step（同样是 run step，b.step("serve").dependOn(&run_exe.step)），
-      没有 serve-all → zig 直接报「no step named serve-all」。猜错端就必然失败。
-
-      现在的判据**只看事实**：目录里到底有没有那个 exe。
-        ① 有 exe（locate.server_exe_in() 三种布局）→ 直接 <exe> serve
-        ② 没有 exe、有 build.zig → `zig build`（**只编译**，调用方要再起一次）
-      第 ② 种仍然要说清楚「这条命令只编译，不会把服务端起起来」，别静默变成「什么都没发生」。
+    cecilia 的 build.zig 没有 `serve-all`，旧端也没有单体服务端 exe，必须按实际源码布局选择。
     """
     exe = None
     try:
@@ -54,15 +41,20 @@ def build_server_cmd(zig: Path, remielle: Path) -> list:
         exe = locate.server_exe_in(remielle)
     except Exception:  # noqa: BLE001
         exe = None
-    if exe is not None:
+    try:
+        import locate
+        is_new = locate.edition_of(Path(remielle)) == locate.EDITION_NEW
+    except Exception:  # noqa: BLE001
+        is_new = False
+    root = Path(remielle)
+    if is_new and exe is not None:
         return [str(exe), "serve"]
-    if (Path(remielle) / "build.zig").is_file():
-        print(f"[!] {remielle} 下没找到 cecilia.exe（找过 zig-out/bin、包根、包根/cecilia）"
-              " —— 先 zig build 编译。")
-        print("    （编译完还要再启动一次；这条命令只编译，不会把服务端起起来）")
+    if (root / "build.zig").is_file() and not is_new and (root / "gamesv").is_dir():
+        return [str(zig), "build", "serve-all"]
+    if (root / "build.zig").is_file():
+        print(f"[!] {remielle} 下没有可启动的服务端 exe —— 先 zig build 编译，再启动。")
         return [str(zig), "build"]
-    # 既没 exe 也没 build.zig：把事实说出来，别给人一条注定失败的命令。
-    print(f"[!] {remielle} 里既没有 cecilia.exe 也没有 build.zig —— 这个目录不是服务端。")
+    print(f"[!] {remielle} 里没有服务端 exe 或 build.zig —— 这个目录不是可启动的服务端。")
     return [str(zig), "build"]
 
 
@@ -118,8 +110,10 @@ def main() -> int:
             #   统一走 hadal.new_edition_run_dir()（按存档根反推工作目录），口径只有一份。
             _cwd = Path(args.remielle)
             try:
-                import hadal as _hd
-                _cwd = _hd.new_edition_run_dir(Path(args.remielle))
+                import locate as _loc
+                if _loc.edition_of(Path(args.remielle)) == _loc.EDITION_NEW:
+                    import hadal as _hd
+                    _cwd = _hd.new_edition_run_dir(Path(args.remielle))
             except Exception:  # noqa: BLE001
                 _cwd = Path(args.remielle)
             print(f" 工作目录 : {_cwd}")

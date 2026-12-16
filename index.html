@@ -463,7 +463,7 @@ button:active:not(:disabled){transform:translateY(1px)}
   <span class="hint" id="dirtyEcho" data-page-node-id="rHwiXrxQoutkVWRCv12YZF"></span>
   <button type="button" class="hbtn ghost" id="btnAutoSave">自动保存 关</button>
   <button type="button" class="hbtn ghost" id="btnHelp" title="快捷键说明（?）">⌨ 快捷键</button>
-  <button type="button" class="hbtn ghost" id="btnRestartServer" title="重启本地 cecilia 服务端，让它重新读 cecilia.zon（改完危局期数后必须做；在线角色会被踢下线，重连即可）">⟳ 重启服务端</button>
+  <button type="button" class="hbtn ghost" id="btnRestartServer" title="重启所选服务端；kaysanrooms 使用包内启停脚本，cecilia 重新读取配置。在线角色需重连。">⟳ 重启服务端</button>
   <button type="button" class="hbtn ghost" id="btnCheckUpd" title="检查有没有新版本">⟳ 检查更新</button>
 </header>
 
@@ -476,15 +476,16 @@ button:active:not(:disabled){transform:translateY(1px)}
       <button class="primary" id="btnImport" data-page-node-id="JpVCsgZUswdN9S9BXcyM3V">导入 bin…</button>
       <button class="ghost" id="btnLoadLocal" data-page-node-id="liiC6T2l5iiRB8gClFj4iS">读本机存档</button>
       <button id="btnExport" data-page-node-id="5oxpYMuc0y7Y1BBWd57k41">导出 bin（下载）</button>
-      <button id="btnDeploy" title="把当前工作集写回本机 USD_<uid>.bin（需配置存档目录）">部署到本机存档</button>
+      <button id="btnDeploy" title="写回选中的本机存档，未选档时使用当前存档目录">部署到本机存档</button>
     </div>
+    <div id="localTarget" class="hint" style="overflow-wrap:anywhere" hidden></div>
     <div class="sidebar-group">
       <h3>其他工具</h3>
       <div class="btn-grid">
         <button class="ghost" id="btnLoadDefault" title="载入项目内置的默认档（USD_666 种子）">载入默认档</button>
         <button class="ghost" id="btnRegenData" title="客户端升级后从 remielle 资源重建角色/套装/武器表" data-page-node-id="ibI30emmMAxbPcFmG2MgNu">重生成资源表</button>
         <button class="ghost" id="btnClearLocal" title="清空浏览器里的本地存档缓存">清空本地缓存</button>
-        <button class="ghost" id="btnHadal" title="改危局/木桩入口指向的副本期数（写服务端的 cecilia.zon，改完要重启服务端）；式舆不提供改期">危局期数</button>
+        <button class="ghost" id="btnHadal" title="改危局/木桩期数：旧端在线修改，新端写配置后重启；式舆不提供改期">危局期数</button>
         <button class="ghost" id="btnBattle" title="看最近几场战斗各角色的伤害/失衡/异常/治疗/护盾占比（从服务端日志解析，不需要客户端在跑）">战斗战绩</button>
         <button class="ghost" id="btnBattleCard" title="本地解析战斗日志，出 C 图（角色伤害占比）/ D 图（伤害来源）/ E 图（失衡窗口）；不联网、不上传">战绩卡</button>
       </div>
@@ -815,6 +816,7 @@ function serializeWork() {
     bagDiscs: d.bagDiscs || [],
     extraFields: d.extraFields || {},
     origRaw: d.origRaw || null,
+    localSave: d.localSave,
     deletedIds: d.deletedIds || [],
     changedIds: d.changedIds || [],
     changedEquipUids: d.changedEquipUids || [],
@@ -902,6 +904,7 @@ function restoreWork() {
     playerUid: snap.playerUid,
     extraFields: snap.extraFields,
     origRaw: snap.origRaw,
+    localSave: snap.localSave,
     agents: snap.agents,
     weapons: snap.weapons,
     bagDiscs: snap.bagDiscs,
@@ -1091,7 +1094,9 @@ async function deployToLocalInner() {
     log("连不上后端，无法部署（先用「导出 bin」下载）", "err");
     return;
   }
-  if (h.saveDirOk !== true) {
+  const selected = G.data.localSave;
+  if (selected?.readOnly) { log("备份只读，请使用「导出 bin」", "err"); return; }
+  if (!selected && h.saveDirOk !== true) {
     // ★★ 2026-12-08（朋友那台机器的真实诉求）：
     //   「服务端还没下好，能不能让我改盘子导出？」—— **能**。
     //   以前这里是直接 return + 一句红字，用户就以为整个功能废了。
@@ -1115,7 +1120,18 @@ async function deployToLocalInner() {
   //   以前写 666 而目录里只有 1.bin 时，会**悄悄写一个没人读的 666.bin**，
   //   界面上还报「部署成功」—— 用户看到的就是「进去全空」（用户原话：
   //   「你确定我载入这个存档会有效吗 进去不是全空么」）。
-  {
+  let otherDirectory = false;
+  if (selected) {
+    const meta = await diskSaveMeta();
+    if (!meta?.exists || meta.path !== selected.path) {
+      log("所选存档不可用或目标 UID 已改变，请重新选档", "err"); return;
+    }
+    otherDirectory = !meta.current;
+    if (otherDirectory && !confirm(`将写回所选存档：
+${selected.path}
+
+它不在当前服务端目录，无法确认在线状态。请先退出该角色，再确定写入。`)) return;
+  } else {
     const chk = await checkDeployUid(uid);
     if (!chk.ok) {
       const others = chk.files.map(s => `${s.name}（uid ${s.uid}）`).join("、");
@@ -1143,8 +1159,10 @@ async function deployToLocalInner() {
   //   真在线时才需要 `waitDiskSettled`（那本来就必须等，不等就是白写）。
   // ★ 2026-12-06：新端（cecilia）没有 ctl 协议 → 后端直接回 noCtl（不是踢成功）。
   //   别把它当成「确认没人在线」：在线时新端每个请求都整档重写，写进去会被下一份存档盖掉。
-  const kick = await api("/api/remielle/kick", { uid });
-  if (kick && kick.noCtl) {
+  const kick = otherDirectory ? null : await api("/api/remielle/kick", { uid });
+  if (otherDirectory) {
+    log("已跳过当前服务端的离线检查，写回：" + selected.path);
+  } else if (kick && kick.noCtl) {
     const go = confirm("当前连的是新端（cecilia）：它没有 ctl/rmctl，工具踢不了在线角色。\n\n"
       + "请先让角色退回标题（或退出客户端）再部署 —— 在线时写进去的档，"
       + "会被服务端下一次存档覆盖。\n\n确认角色已经不在线、现在就写盘吗？");
@@ -1264,7 +1282,8 @@ function scheduleAutoDeploy() {
 /** 只读磁盘存档元信息（不解析 bin，很轻） */
 async function diskSaveMeta() {
   const uid = +$("saveUid").value || 666;
-  const r = await api("/api/save/meta?uid=" + uid);
+  const source = G.data?.localSave?.path;
+  const r = await api("/api/save/meta?uid=" + uid + (source ? "&source=" + encodeURIComponent(source) : ""));
   return (r && r.ok) ? r : null;
 }
 /** 磁盘上的存档是不是被「别处」改过（另一个窗口 / 手动恢复备份 / 别的工具）？
@@ -1280,6 +1299,8 @@ async function diskChangedElsewhere() {
 async function runAutoDeploy() {
   if (autoBusy) { autoPending = true; return; }
   if (!G.data || !G.dirty) return;
+  const work = G.data;
+  if (work.localSave && (!work.localSave.current || work.localSave.readOnly)) return;
   // ★ 判据是「存档目录能不能写」，不是徽章 class。
   //   徽章在 rmctl 缺失时也是 err —— 曾经导致 rmctl 一缺，自动保存就**静默跳过**，
   //   用户看到的是「路径都对，但改完保存不了」（2026-11-01 朋友报的真 bug）。
@@ -1310,6 +1331,7 @@ async function runAutoDeploy() {
       $("dirtyEcho").textContent = "有未导出的改动（自动保存被拦下）";
       return;
     }
+    if (G.data !== work) return;
     const payload = buildExportPayload();
     if (!payload) return;
     const r = await api("/api/bin/build", { ...payload, write: true });
@@ -3641,16 +3663,27 @@ function applyLoadout(ag, o) {
  * 空位不凭空造盘：「补齐空位」仍走原来的按钮，这里只处理已经戴着的盘。
  */
 
-/** 当前角色 6 个盘位按套装分组（用来给弹窗填默认值） */
+/** 当前角色 6 个盘位按套装分组（用来给弹窗填默认值）。
+ *  ★ 6 件同套时没有「第二套」可认：按盘位顺序把前 4 件当 4 件套、后 2 件当 2 件套，
+ *    两组**必须互斥**。否则批量换装按 suitId 分组会把 6 件全当成 4 件套一起改掉。 */
 function currentSuitLayout(ag) {
   const cnt = {};
   (ag.discs || []).forEach(d => { if (d && d.suitId) cnt[d.suitId] = (cnt[d.suitId] || 0) + 1; });
   const ranked = Object.entries(cnt).sort((a, b) => (b[1] - a[1]) || (a[0] - b[0])).map(x => +x[0]);
-  const suit4 = ranked[0] || null;                       // 件数最多的当 4 件套
-  const suit2 = ranked.find(s => s !== suit4) || suit4;  // 第二套当 2 件套
+  const suit4 = ranked[0] || null;                              // 件数最多的当 4 件套
+  const second = ranked.find(s => s !== suit4) || null;         // 真正不同的第二套
+  const suit2 = second || suit4;
   const slotsOf = (sid) => (ag.discs || [])
-    .map((d, i) => (d && d.suitId === sid ? i + 1 : 0)).filter(Boolean);
-  return { suit4, suit2, slots4: suit4 ? slotsOf(suit4) : [], slots2: suit2 ? slotsOf(suit2) : [] };
+    .map((d, i) => (d && d.suitId === sid ? (+d.slot || i + 1) : 0)).filter(Boolean);
+  let slots4 = suit4 ? slotsOf(suit4) : [];
+  let slots2 = second ? slotsOf(second) : [];
+  if (suit4 && !second) {
+    // 6 件同套（或不足 4 件）：前 4 个盘位算 4 件套，其余算 2 件套。
+    const same = slots4.slice().sort((a, b) => a - b);
+    slots4 = same.slice(0, 4);
+    slots2 = same.slice(4, 6);
+  }
+  return { suit4, suit2, slots4, slots2 };
 }
 
 function openRetrofitModal() {
@@ -3750,6 +3783,10 @@ function openRetrofitModal() {
         （${lay.slots4.join("/") || "—"} 号位）· 2 件套 = <b>${lay.suit2 ? nameOf(lay.suit2) : "—"}</b>
         （${lay.slots2.join("/") || "—"} 号位）
       </div>
+      ${lay.suit4 && lay.suit4 === lay.suit2 && lay.slots2.length ? `<div class="hint" style="margin-top:2px;color:var(--warn)">
+        这 6 件现在是<b>同一套</b>，没有独立的第二套：批量换装按盘位顺序把前 4 个位置（${lay.slots4.join("/")}）当 4 件套、其余（${lay.slots2.join("/")}）当 2 件套。
+        想改别的位置，请直接改下方「逐件确认」表。
+      </div>` : ""}
       <h4>② 词条（可选 —— 想一次改完这个角色的主词条/副词条就勾上）</h4>
       <div class="row" style="gap:14px">
         <label class="rf-switch"><input type="checkbox" id="rfDoMain"> 重配主词条</label>
@@ -3919,12 +3956,15 @@ function openRetrofitModal() {
   };
   q("rfApplyBatch").onclick = () => {
     const s4 = +q("rfSuit4").value, s2 = +q("rfSuit2").value;
-    // 按「原来属于哪套」套用，这样即使是 4+2、2+4 混搭也不会错
+    // 按**盘位分组**套用（不是按 suitId 比较）：4+2 / 2+4 不会错，
+    // 6 件同套时 lay.suit4 === lay.suit2 也不会把两组混在一起全改成 4 件套。
+    const target = new Map();
+    for (const slot of lay.slots4) target.set(slot, s4);
+    for (const slot of lay.slots2) target.set(slot, s2);
     [...mask.querySelectorAll(".rf-row")].forEach(r => {
-      const from = +r.dataset.suit || 0;
-      const sel = r.querySelector(".rf-suit");
-      if (from === lay.suit4) sel.value = String(s4);
-      else if (from === lay.suit2) sel.value = String(s2);
+      const slot = +r.dataset.slot || 0;
+      if (!target.has(slot)) return;
+      r.querySelector(".rf-suit").value = String(target.get(slot));
     });
     preview();
   };
@@ -4072,6 +4112,7 @@ function applyGear(g) {
   const nameById = Object.fromEntries(roster.map(r => [r.id, r.name]));
   // ★ 2026-11-14：先认端版本 —— 后面一堆渲染分支要看它（新端不存盘等级/星级、没有邦布）
   G.saveFormat = normalizeFmt(g.format);
+  showLocalTarget(g.localSave);
   // 记下磁盘存档此刻的时间戳：以后写盘前拿来比对，防止「一个拿着旧工作集的页面覆盖别处的改动」
   G.diskMtime = (typeof g.mtime === "number") ? g.mtime : null;
   G.diskWarned = false;   // 新基线，上一轮的「被别处改过」警告作废
@@ -4241,6 +4282,7 @@ function buildExportPayload() {
     bagDiscs: G.data.bagDiscs || [],
     extraFields: G.data.extraFields || {},
     origRaw: G.data.origRaw || null,
+    source: G.data.localSave?.path,
     deletedIds: G.data.deletedIds || [],
     // 只重编码被改动的角色/盘子，其余保留原档字节
     changedIds: [...(G.data.changedIds || [])],
@@ -4286,13 +4328,48 @@ async function exportBin() {
   log(`已下载 ${saveFileNameLabel(+$("saveUid").value || 666)}（${data.bytes} 字节）— 字段 ${(data.check?.fields||[]).join(",")}`);
 }
 
+function showLocalTarget(row) {
+  const el = $("localTarget");
+  if (!el) return;
+  el.hidden = !row;
+  el.textContent = row ? `${isNewFmt(row.format) ? "新端" : "旧端"} · ${row.path} · ${row.readOnly ? "只读，可导出" : row.current ? "部署写回此档" : "仅手动部署写回此档"}` : "";
+}
+
 async function loadLocal() {
-  const uid = +$("saveUid").value || 666;
-  log(`读本机 ${saveFileNameLabel(uid)} …`);
-  const data = await api(`/api/gear?uid=${uid}`);
-  if (data.error) { log("读取失败: " + data.error, "err"); return; }
-  applyGear(data);
-  log(`已读本机：${data.agents.length} 角色`);
+  const result = await api("/api/saves/local");
+  if (!result.ok) { log(result.error || "无法列出本机存档，请重启工坊", "err"); return; }
+  const mask = document.createElement("div");
+  mask.className = "modal-mask";
+  mask.innerHTML = `<div class="modal" style="width:720px;max-width:94vw;max-height:85vh;overflow:auto">
+    <button class="ghost" style="float:right">取消</button><h3>选择本机存档</h3>
+    <p class="hint">${result.saves.length ? "选择一份编辑，不会切换服务端。其他目录的存档仅手动写回。" : "没找到存档，请在「路径」中扫描或指定服务端目录。"}</p>
+    <div class="save-list"></div></div>`;
+  mask.querySelector("button").onclick = () => mask.remove();
+  const list = mask.querySelector(".save-list");
+  let busy = false;
+  for (const row of result.saves) {
+    const btn = document.createElement("button");
+    btn.className = "ghost";
+    btn.style.cssText = "display:block;width:100%;margin:8px 0;text-align:left;white-space:normal;overflow-wrap:anywhere;height:auto;padding:12px";
+    const tag = row.readOnly ? "只读备份" : row.current ? "当前目录" : "其他目录";
+    btn.innerHTML = `<b>${isNewFmt(row.format) ? "新端" : "旧端"} · ${esc(row.name)}</b>　${tag}　${new Date(row.mtime * 1000).toLocaleString()}　${(row.size / 1024).toFixed(1)} KB<br><span class="hint">${esc(row.path)}</span>`;
+    btn.onclick = async () => {
+      if (busy || autoBusy) { toast("正在读写存档，请稍后再试"); return; }
+      if (G.dirty && !confirm("切换会丢弃当前未保存的改动，继续吗？")) return;
+      busy = true;
+      clearTimeout(autoTimer);
+      const data = await api(`/api/gear?uid=${row.uid}&source=${encodeURIComponent(row.path)}`);
+      busy = false;
+      if (!mask.isConnected) return;
+      if (!data.localSave) { mask.querySelector("p").textContent = data.error || "读取失败，请重新选档"; return; }
+      $("saveUid").value = String(row.uid);
+      applyGear(data);
+      mask.remove();
+      log(`已读本机：${row.path} · ${data.agents.length} 角色`);
+    };
+    list.appendChild(btn);
+  }
+  document.body.appendChild(mask);
 }
 
 async function refreshHealth() {
@@ -4484,6 +4561,7 @@ $("btnClearLocal").onclick = () => {
   if (!confirm("确定清空本地缓存？这会丢弃未导出/未部署的自定义数据（不影响已下载或已部署的 bin）。")) return;
   clearWork();
   G.data = null; G.selected = null; G.slot = 0;
+  showLocalTarget(null);
   G.history = []; G.histIdx = -1; updateHistUi();
   renderAgents(); renderEditor();
   $("gearStat").textContent = "";
@@ -4973,18 +5051,19 @@ function renderPathsModal(info) {
     <div class="modal" style="width:760px;max-height:90vh;overflow:auto">
       <h3>路径设置</h3>
       <div class="hint" style="line-height:1.65">
-        工具需要知道 <b>cecilia 在哪</b>（读资源表、存档）和 <b>游戏根在哪</b>（开客户端）。
+        请选择 <b>服务端目录</b> 和 <b>游戏根</b>。kaysanrooms 3.5.2 选包含 bin、scripts 的包根，不用单独找存档。
         默认会自动扫盘，扫不到就<b>在这里手动指定一次</b>——写进 <code>config.json</code>，下次也记得。
         <b>不会改游戏里的任何文件。</b>
       </div>
 
       <h4>当前生效</h4>
-      ${pathRow("游戏根", info.gameRoot, !!info.gameRoot, "客户端 exe（remielle.exe）所在目录")}
-      ${pathRow("remielle", info.remielle, !!info.remielleOk, "服务端源码目录，含 assets/filecfg 与 Persistent")}
+      ${pathRow("游戏根", info.gameRoot, !!info.gameRoot, "游戏本体所在目录")}
+      ${pathRow(info.package ? "kaysanrooms" : "remielle", info.remielle, !!info.remielleOk, "服务端根目录")}
+      ${info.package ? pathRow("控制程序", info.rmctl, !!info.rmctlOk, "包内 bin/rmctl.exe，用于修改危局") : ""}
       ${pathRow("存档目录", info.saveDir, !!info.saveDirOk,
         isNewFmt(info.saveFormat) ? "cecilia-storage/players，<uid>.bin 在这"
-                                         : "remielle/Persistent/LocalStorage，USD_<uid>.bin 在这")}
-      ${pathRow("客户端", info.client, !!info.clientOk, "优先 remielle.exe（thaumloader），不是 ZenlessZoneZeroBeta.exe")}
+                                         : "Persistent/LocalStorage，USD_<uid>.bin 在这")}
+      ${pathRow("客户端", info.client, !!info.clientOk, "服务端对应的客户端启动器")}
       <div class="hint" style="margin-top:4px">
         存档文件：${esc(filesTxt)}<br>
         来源：<b>${esc(cfgSrc)}</b>${info.detected ? "（这次是自动探测出来的）" : ""}
@@ -4994,9 +5073,8 @@ function renderPathsModal(info) {
 
       <h4 style="margin-top:14px">① 手动指定（推荐：直接粘贴路径）</h4>
       <div class="hint" style="line-height:1.6">
-        这些都能直接粘：<b>游戏根</b>（<code>D:\\zzz\\3.2</code>）、<b>cecilia 目录</b>
-        （<code>D:\\zzz\\3.2\\cecilia</code>）、存档目录
-        <code>…\\cecilia-storage\\players</code>。给游戏根的<b>上一层</b>也行（会自动往下找）。
+        可粘贴服务端包根、游戏根或存档目录。3.5.2 也可直接粘贴 <code>Start-Services.ps1</code> 的路径。
+        游戏与服务端分开放时，如未自动识别游戏根，可在下方单独填写。
       </div>
       <div class="row" style="margin-top:6px;display:flex;gap:8px">
         <input id="pathInput" placeholder="例如 D:\\zzz\\3.2  或  D:\\zzz\\3.2\\remielle" style="flex:1">
@@ -5004,7 +5082,10 @@ function renderPathsModal(info) {
       </div>
       <div class="gen-pv" id="pathTestOut">粘一个路径，点「识别一下」先看看它认得对不对（不写配置）。</div>
       <div class="row" style="margin-top:6px;display:flex;gap:8px">
-        <input id="pathSaveDir" placeholder="存档目录（可选，留空=用 remielle 下的 Persistent\\LocalStorage）" style="flex:1">
+        <input id="pathGameRoot" placeholder="游戏根（可选，含 ZenlessZoneZeroBeta.exe）" style="flex:1">
+      </div>
+      <div class="row" style="margin-top:6px;display:flex;gap:8px">
+        <input id="pathSaveDir" placeholder="存档目录（可选，留空按当前服务端自动推导）" style="flex:1">
       </div>
       <div class="acts" style="justify-content:flex-start;margin-top:8px">
         <button class="primary" id="pathApply">保存并立即生效</button>
@@ -5166,9 +5247,10 @@ function renderPathsModal(info) {
       return;
     }
     out.textContent = [
-      `类型：${r.kind || "-"}`,
+      `类型：${r.package || r.kind || "-"}`,
       `游戏根：${r.gameRoot || "(未找到)"}`,
-      `remielle：${r.remielle || "(未找到)"}`,
+      `服务端：${r.remielle || "(未找到)"}`,
+      ...(r.package ? [`控制程序：${r.rmctl || "缺失"}`] : []),
 
       `存档目录：${r.saveDir || "(未找到)"}`,
       `客户端：${r.client || "(未找到)"}`,
@@ -5180,13 +5262,14 @@ function renderPathsModal(info) {
   $("pathApply").onclick = async () => {
     const raw = $("pathInput").value.trim();
     const saveDir = $("pathSaveDir").value.trim();
-    if (!raw && !saveDir) { out.textContent = "填一个路径再保存（或点「重新扫描本机」）。"; return; }
+    const gameRoot = $("pathGameRoot").value.trim();
+    if (!raw && !saveDir && !gameRoot) { out.textContent = "填一个路径再保存（或点「重新扫描本机」）。"; return; }
     const btn = $("pathApply");
     btn.disabled = true;
     out.textContent = "正在保存 …";
     const r = await fetch(API + "/api/paths/set", {
       method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ path: raw, save_dir: saveDir }),
+      body: JSON.stringify({ path: raw, save_dir: saveDir, game_root: gameRoot }),
     }).then(x => x.json()).catch(e => ({ ok: false, error: e.message }));
     btn.disabled = false;
     if (!r.ok) {
@@ -5233,7 +5316,7 @@ function renderPathsModal(info) {
     scanOut.innerHTML = `<div class="hint" style="margin-top:6px">扫到 ${cands.length} 个（用时 ${r.elapsed}s）：</div>`
       + cands.map((c, i) => `<div class="pcand">
           <div class="pc-txt">
-            <div class="pc-main">${esc(c.remielle || "(无 remielle)")}</div>
+            <div class="pc-main">${c.running ? "【运行中】" : ""}${c.package ? "kaysanrooms · " : ""}${esc(c.remielle || "(无服务端)")}</div>
             <div class="pc-sub">游戏根 ${esc(c.gameRoot || "-")} · 客户端 ${esc(c.client || "未找到")}
               </div>
           </div>
@@ -5245,7 +5328,7 @@ function renderPathsModal(info) {
         const target = c.remielle || c.gameRoot;
         const rr = await fetch(API + "/api/paths/set", {
           method: "POST", headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ path: target }),
+          body: JSON.stringify({ path: target, game_root: $("pathGameRoot").value.trim() }),
         }).then(x => x.json()).catch(e => ({ ok: false, error: e.message }));
         if (!rr.ok) { toast("设置失败：" + (rr.error || "?")); return; }
         log("已选用：" + target);
@@ -5340,7 +5423,8 @@ async function openHadalModal() {
     const base = st === o.layers ? `${st} 关` : `${st} 关（表里 ${o.layers} 条）`;
     return o.style === "new" ? `${base} · 新式舆` : o.style === "old" ? `${base} · 老式舆` : base;
   };
-  const nmOf = (o) => (o && (o.names || []).join("/")) || "";
+  const nmOf = (o) => (o?.names || []).join(" / ");
+  const bossSuffix = (o) => nmOf(o) ? " · " + esc(nmOf(o)) : "";
 
   // 只在**本入口**的可选项里找名字：同一个 zone_id 在 ZoneInfoTemplateTb 里可能出现在
   // 多个 entrance 块下，全局查会串到别的入口去（曾经把 690522 显示成"未知"）。
@@ -5355,9 +5439,9 @@ async function openHadalModal() {
     const dOpt = fx(e, e.disk);
     const diskTxt = e.fromDisk
       ? (dOpt
-          ? `磁盘记录 ${e.disk}${nmOf(dOpt) ? " · " + nmOf(dOpt) : ""}（${stageTxt(dOpt)}）`
+          ? `磁盘记录 ${e.disk}${bossSuffix(dOpt)}（${stageTxt(dOpt)}）`
           : `磁盘记录 ${e.disk} · 该入口下无此期数`)
-      : `磁盘没记录（默认 ${e.default}）`;
+      : `磁盘没记录（默认 ${e.default}）${bossSuffix(fx(e, e.default))}`;
     // ★ 只有 6206xx（6 位）是真期数；700001~700071 那 71 个是资源表里的无名占位（各 1 条），
     //   以前混在同一个下拉里，入口 1 变成 111 项、没法找。分两个 optgroup，保留但不挡路。
     // ★★ 2026-12-06：**预选当前生效的那一期**（新端读的是运行时 cecilia.zon）。
@@ -5367,13 +5451,18 @@ async function openHadalModal() {
     //   ★ 必须在 optHtml **之前**定义（optHtml 里要用它 → TDZ 会 ReferenceError）。
     const curVal = (e.fromDisk && e.disk) ? String(e.disk) : "";
     const optHtml = (o) => {
-      const nm = (o.names || []).join("/") || "";
       // ★★ 2026-12-06：当前生效的那一期**预选**（新端读运行时 cecilia.zon 的值）。
       //   以前下拉一律停在「— 不改 —」→ 用户改完一次再进来不知道现在是什么，
       //   也没法判断该选哪个，看着就像「按钮变灰不让改了」。
       const isCur = curVal && String(o.id) === curVal;
-      return `<option value="${o.id}"${isCur ? " selected" : ""}>${o.id}${nm ? " · " + nm : ""} · ${stageTxt(o)}${o.id === e.default ? "（默认）" : ""}${isCur ? " ← 当前" : ""}</option>`;
+      const entrance21 = Number(o.id) === 6905711 ? " · 表里有、入口没有（entrance 21）" : "";
+      const reconcile = (info.reconcileWarnings || {})[String(e.index)]?.[String(o.id)];
+      const reconcileText = reconcile ? ` · 重启将被顶成 ${reconcile}` : "";
+      return `<option value="${o.id}"${isCur ? " selected" : ""}>${o.id}${bossSuffix(o)} · ${stageTxt(o)}${o.id === e.default ? "（默认）" : ""}${entrance21}${reconcileText}${isCur ? " ← 当前" : ""}</option>`;
     };
+    const entry21Zone = (info.orphanZones || []).filter(o => Number(o.id) === 6905711);
+    if (e.index === 9 && !opts.some(o => Number(o.id) === 6905711)) opts.push(...entry21Zone);
+    opts.sort((a, b) => Number(a.id) - Number(b.id));
     const realOpts = opts.filter(o => o.id < 700000);
     const fillerOpts = opts.filter(o => o.id >= 700000);
     let sel = `<option value="">— 不改（保持现在这一期）—</option>`;
@@ -5424,12 +5513,12 @@ async function openHadalModal() {
     const curOpt = curId ? advOpts.find(x => x.id === curId) : null;
     const diskTxt = curId
       ? `当前 ${curOpt && curOpt.short ? curOpt.short : curId}` +
-        (curOpt ? `（${curId}）` : `（${curId} · 不在可选期数里）`)
+        (curOpt ? `（${curId}）${bossSuffix(curOpt)}` : `（${curId} · 不在可选期数里）`)
       : `当前：未设置`;
     const optHtml = (o) => {
       // ★ 当前生效的那一期**预选**（理由同普通行）。
       const isCur = curId && String(o.id) === String(curId);
-      return `<option value="${o.id}"${isCur ? " selected" : ""}>${o.short ? o.short + " · " : ""}${o.id}${nmOf(o) ? " · " + nmOf(o) : ""}${isCur ? " ← 当前" : ""}</option>`;
+      return `<option value="${o.id}"${isCur ? " selected" : ""}>${o.short ? o.short + " · " : ""}${o.id}${bossSuffix(o)}${isCur ? " ← 当前" : ""}</option>`;
     };
     // ★ 绝境候选**统一写进客户端唯一读的那一格**（ent16 / adversity_1）——
     //   54/55/56「困难」期也写这一格，客户端照样显示（见上面的定论）。
@@ -5470,10 +5559,10 @@ async function openHadalModal() {
         这里不再显示式舆编辑行，也不提供短号或手填 zone_id 输入（接口数据仅用于诊断）。
       </div>` : ""}
       <div class="hint" style="line-height:1.6;color:var(--warn)">
-        ⚠ <b>看不到「现在生效的是哪一期」</b>：remielle 的 ctl 协议只有写命令（mod-*），没有查询命令，
-        服务端内存里的当前值从外部读不到。下表左边的「磁盘记录」只是 <code>CALENDAR.bin</code> 里存的值——
-        服务端在跑时它<b>可能落后于内存</b>，<b>不代表你现在玩的那一期</b>。
-        所以你只需要：<b>把要改的那一行选成目标期数</b>，没选的行走 "不改"。
+        ${(() => { const live = info.liveLog || {}; const pathHtml = `<br><code>${esc(live.path || "")}</code>`; if (live.readable === false) { return `⚠ 日志读不到：${esc(live.reason || "未给出原因")}（不能用磁盘值代替内存值）${pathHtml}`; } const rec = live.reconcile || []; const cap = (live.captures || []).slice(-1)[0]; const req = cap && cap.decoded ? `实际开战请求 zone ${cap.zoneId} / layer_index ${cap.layerIndex} / layer_item_id ${cap.layerItemId}` : cap ? `有开战 capture（${cap.bytes} bytes），body 未解码` : `没有可解码的开战请求`; const recText = rec.length ? `启动 reconcile：${rec.map(x => `${x.entrance} ${x.fromZone}→${x.toZone}`).join("；")}` : "没有启动 reconcile 记录"; return `${req}；${recText}。日志不是运行时查询，运行期 ModHadalZoneSchedule 可能改变入口值。${pathHtml}`; })()}<br>
+        ${info.zonSupported
+          ? `新端当前值来自运行时 <code>cecilia.zon</code>；下表显示文件中配置的入口和期数。改完重启服务端后生效。`
+          : `⚠ <b>看不到「现在生效的是哪一期」</b>：旧端 ctl 只有写命令，没有查询命令。下表左边的「磁盘记录」来自 <code>CALENDAR.bin</code>，服务端运行时可能落后于内存。选要改的目标期数，未选行保持不变。`}
       </div>
       <div class="hint" style="line-height:1.6;margin-top:4px">
         <b>绝境只占一行</b>：游戏里「绝境」就是一处（客户端只渲染 1 个），
@@ -5486,14 +5575,12 @@ async function openHadalModal() {
         照样写进这一格 —— 游戏里能正常显示。）</span>
       </div>
       <div class="hint" style="line-height:1.6;margin-top:4px">
-        相当于 <code>zig build ctl -- mod-hadal-entrance &lt;入口&gt; &lt;zone_id&gt;</code>。
-        <b>改完要退出副本再进（或重启客户端）才生效。</b><br>
-        这一项只动 gamesv 日历，<b>和角色存档 USD_*.bin 无关</b>，所以角色下线<b>不会</b>把它覆盖回去；
-        但 <code>zzz_server.ps1 stop</code> 是强杀进程、不写盘——所以本工具会顺手把结果写进
-        <code>CALENDAR.bin</code>，重启后依然有效。
+        ${info.zonSupported
+          ? `改的是运行时 <code>cecilia.zon</code>，不改角色存档；配置在服务端启动时读取。<b>改完需要重启服务端才生效。</b>`
+          : `通过 <code>rmctl mod-hadal-entrance &lt;入口&gt; &lt;zone_id&gt;</code>。改完退出副本再进即可查看。此项独立于角色存档；结果保存到 <code>CALENDAR.bin</code>。3.5.2 跨入口期数请用工坊重启，直接用原包重启可能会重置。`}
       </div>
       <div class="hint" style="line-height:1.6;margin-top:4px">
-        <b>危局期数从哪来</b>：下拉里的都是本机资源表里真实存在的 zone；危局历史期会累积，
+        <b>危局期数从哪来</b>：下拉来自所选端的资源表（无源码的 3.5.2 运行包使用随工坊附带的上游表）；危局历史期会累积，
         所以能挑老版本。<b>下拉里没有？可在危局 / 木桩行右边手填 zone_id</b>（绝境填短号）。<br>
         后端会先确认「这个 zone 在本机 <b>服务端</b>表里有没有层」：
         <b>有层</b> → 照常下发；<b>没层</b> → 直接拒（服务端一定会 Nak）。<br>
@@ -5502,14 +5589,14 @@ async function openHadalModal() {
       </div>
       <div class="hint" style="margin-top:6px">
         <div style="color:var(--warn);line-height:1.7;margin-bottom:6px">
-          危局期数走的是服务端启动时读的 <code>cecilia.zon</code>（工作目录根下那份）。<br>
-          工具会<b>直接改那份 <code>.zon</code></b>（只改对应入口那一行，其余一个字节不动），
-          <b>改完需要重启服务端才生效</b>（配置是启动时读的，没有热重载）。<br>
-          <span style="color:var(--muted)">⚠ 别去改 <code>defaults/cecilia.zon</code> —— 那是编译期内嵌的默认值，
-          改了要重编译才生效。下面的期数都是**本机资源表里真实存在的**。</span>
+          ${info.zonSupported
+            ? `危局期数走服务端启动时读的 <code>cecilia.zon</code>。工具会直接改运行时配置对应行，改完重启服务端生效。<br><span style="color:var(--muted)">不要改 <code>defaults/cecilia.zon</code>；它是编译期默认值。下面的期数来自本机资源表。</span>`
+            : `旧端通过 <code>rmctl mod-hadal-entrance</code> 修改运行中的 gamesv，并写入 <code>CALENDAR.bin</code> 保留到重启后。需要旧端服务端正在运行且 rmctl 可用。`}
         </div>
         <span class="${info.serverRunning ? "hd-ok" : "hd-err"}">
-          服务端：${info.serverRunning ? "在跑（改完要重启才生效）" : "没在跑（改完启动服务端就生效）"}
+          服务端：${info.zonSupported
+            ? (info.serverRunning ? "在跑（改完要重启才生效）" : "没在跑（改完启动服务端就生效）")
+            : esc(info.controlError || (!info.rmctlOk ? "未找到 rmctl，请检查所选服务端" : info.serverRunning ? "在跑，修改即时生效" : "没在跑，请先启动旧端"))}
         </span>
         ${(() => {
           const zi = info.zonInfo || {};
@@ -5738,8 +5825,13 @@ async function openHadalModal() {
       } else {
         txt = "";
       }
-      txt += changed.map((c) => `${c.name} → ${c.to}` +
-        (c.short ? `（短号 ${c.short}，自动补齐）` : c.manual ? "（手填）" : "")).join("\n") +
+      txt += changed.map((c) => {
+        const opts = c.adv ? advOpts : entries.find(e => e.index === c.index)?.options || [];
+        const bosses = nmOf(opts.find(o => o.id === c.to));
+        return `${c.name} → ${c.to}` +
+          (c.short ? `（短号 ${c.short}，自动补齐）` : c.manual ? "（手填）" : "") +
+          (bosses ? ` · ${bosses}` : "");
+      }).join("\n") +
         `\n\n共 ${changed.length} 项（其余不动）` +
         (changed.some((c) => c.manual && !c.short)
           ? `\n\n手填的 zone_id 会先问后端「资源表里有没有这一期」，没有的话服务端一定会拒绝。`
@@ -5754,17 +5846,15 @@ async function openHadalModal() {
         + "（每行下面都标着「← 当前」。）";
     }
     $("hdPreview").textContent = txt;
-    // ★★ 2026-12-06 口径订正（实测确证）：**新端现在也能改**。
-    //   新端走的是「改运行时 cecilia.zon + 重启服务端」，没有 rmctl 也能改，
-    //   所以这里**不再**按 ctlSupported 一刀切禁用按钮（那会让新端用户完全没法用）。
-    //   但新端**不要求服务端在跑**（改的是文件，不是内存）—— 服务端在跑时改完要重启才生效。
-    // ★ 2026-12-06：旧端已退役 → 新端改的是**文件**，不需要连服务端。
-    const needServer = false;
+    // 新端改运行时 .zon，不要求服务端在线；旧端通过 rmctl 改内存，必须服务端在线。
+    const needServer = !info.zonSupported;
     // ★ 「短号不唯一」**不**禁用按钮（用户可以改用下拉挑一个）；
     //   只有「这行根本没这个短号」才禁。
-    $("hdGo").disabled = (needServer && !info.serverRunning)
+    $("hdGo").disabled = (needServer && (!info.serverRunning || !info.rmctlOk))
       || changed.length === 0 || bad.length > 0 || badShort.length > 0;
-    if (info.zonSupported) $("hdGo").textContent = "改期数（改 .zon，需重启服务端）";
+    $("hdGo").textContent = info.zonSupported
+      ? "改期数（改 .zon，需重启服务端）"
+      : (info.rmctlOk ? "改期数（即时写入，工坊重启后保留）" : "旧端 rmctl 未就绪");
   };
   // ★★ 短号输入：**回车即生效**，并自动把下拉选到对应项（用户不用再手动选）。
   //   用户原话（2026-12-06）：「我输入56，回车后并没有自动填充和自动选择」。
@@ -5976,7 +6066,7 @@ async function openHadalModal() {
 
           } else {
             log(`危局期数：${c.name} → ${c.to}` + (c.short ? `（短号 ${c.short}）` : "") +
-                (r.persisted ? `（已写入 CALENDAR.bin，重启后保留）` : `（只改了内存：${r.persistError || "未写盘"}）`));
+                (r.persisted ? `（已写入 CALENDAR.bin，工坊重启后保留）` : `（只改了内存：${r.persistError || "未写盘"}）`));
           }
           // 软提醒：zone 存在但不属于这个入口 —— 服务端照样收，但进副本可能空白
           for (const w of (r.warnings || [])) log(w, "warn");
@@ -5986,14 +6076,13 @@ async function openHadalModal() {
           //   而「rmctl 成功但被判失败」那种情况三个都是空的 → 用户只看到两个字「失败」，
           //   完全没法判断（用户原话：「以前危局切换都能用，这次咋不行」）。
           //   现在把退出码、命令、服务器日志尾部一起带出来。
-          // ★ 2026-12-06：旧端已退役 → 没有 rmctl 了，直接用后端给的错误信息。
           //   后端可能把原因放在 r.error，也可能平铺在 r.stderr / r.stdout ——
           //   都看一遍，别让真实原因被吃掉（用户只见「失败」两个字）。
           const detail = r.error
             || (r.stderr || "").trim()
             || (r.stdout || "").trim()
             || (r.detail || "").trim()
-            || ((r.rmctl && r.rmctl.stderr) || "").trim()
+            || ((r.rmctl && (r.rmctl.error || r.rmctl.stderr)) || "").trim()
             || ((r.rmctl && r.rmctl.stdout) || "").trim()
             || "失败（后端没给原因）";
           fails.push(`${c.name}: ${detail}`);
@@ -6003,7 +6092,6 @@ async function openHadalModal() {
       }
     }
     if (fails.length) {
-      // ★ 2026-12-06：**旧端已退役** → 不再有 rmctl 那套失败处理/修复入口。
       //   失败原因直接说清楚（后端给的 error / stderr / 退出码都在 fails 里）。
       log("危局期数部分失败：\n" + fails.join("\n"), "err");
       toast(`${okN} 成功 / ${fails.length} 失败`);

@@ -458,6 +458,55 @@ ok("「标准值」按钮还原 base 到 750 且清掉目标",
      undone[0].suitId === 31000 && undone[0].itemId === 31041, `${undone[0].suitId}/${undone[0].itemId}`);
 }
 
+// --- 改当前盘子：6 件同套时，批量改 4 件套不能把 2 件套一起改掉 ---
+{
+  w.applyGear(JSON.parse(JSON.stringify(fixture)));
+  await sleep(50);
+  const ag = GG().data.agents.find(a => a.id === 1631);
+  // 常见场景：先「补齐空位」或手动配成 6 件同套。此时没有一个独立的 2 件套可选，
+  // 顶部批量换装必须自己把盘位分成「前 4 件 = 4 件套 / 后 2 件 = 2 件套」，
+  // 否则按 suitId 分组会命中同一组，6 件全被改成 4 件套的新套装。
+  ag.discs.forEach(d => {
+    d.suitId = 31000; d.suitName = "啄木鸟";
+    d.itemId = 31040 + d.slot;
+  });
+  GG().selected = 1631; GG().slot = 0; w.renderAgents(); w.renderEditor();
+  const lay = w.currentSuitLayout(ag);
+  ok("6 件同套：4/2 盘位分组不重叠（前 4 / 后 2）",
+     lay.slots4.join(",") === "1,2,3,4" && lay.slots2.join(",") === "5,6",
+     `4件=${lay.slots4} 2件=${lay.slots2}`);
+
+  $("#eRetrofit").click();
+  await sleep(20);
+  $("#rfSuit4").value = "33200";
+  $("#rfSuit4").dispatchEvent(new w.Event("change", { bubbles: true }));
+  $("#rfApplyBatch").click();
+  await sleep(20);
+  let picked = $$("#rfMask .rf-suit").map(s => +s.value);
+  ok("6 件同套：只改 4 件套时，2 件套的 2 个位置保持原套装",
+     picked.filter(v => v === 33200).length === 4 && picked.filter(v => v === 31000).length === 2,
+     picked.join("/"));
+
+  // 再把 2 件套也指定成另一套：最终必须精确是 4+2，不能 6 件全跟 4 件套走。
+  $("#rfSuit2").value = "31200";
+  $("#rfSuit2").dispatchEvent(new w.Event("change", { bubbles: true }));
+  $("#rfApplyBatch").click();
+  await sleep(20);
+  picked = $$("#rfMask .rf-suit").map(s => +s.value);
+  ok("6 件同套：同时改 4 件套和 2 件套得到 4+2",
+     picked.filter(v => v === 33200).length === 4 && picked.filter(v => v === 31200).length === 2,
+     picked.join("/"));
+
+  $("#rfGo").click();
+  await sleep(60);
+  const after = GG().data.agents.find(a => a.id === 1631).discs.map(d => d.suitId);
+  ok("6 件同套：套用后实际写进角色的套装也是 4+2（不是 6 件同套）",
+     after.slice(0, 4).every(x => x === 33200) && after.slice(4).every(x => x === 31200),
+     after.join("/"));
+  w.undo();
+  await sleep(30);
+}
+
 // --- 改当前盘子 v2：把「一键生成 6 件盘」的词条表搬进来（两个独立开关，uid/背包不变）---
 {
   w.applyGear(JSON.parse(JSON.stringify(fixture)));
@@ -606,7 +655,7 @@ ok("Esc 关闭面板", !$("#helpPop").classList.contains("show"));
   ];
   const HADAL_INFO = {
     ok: true, version: 3, calendarPath: "X:/CALENDAR.bin", calendarExists: true,
-    diskOk: true, serverRunning: true, canReadLive: false,
+    diskOk: true, serverRunning: true, canReadLive: false, rmctlOk: true, zonSupported: false,
     adversity: ADV_OPTS,
     entries: [
       { index: 16, name: "boss_challenge_adversity_1", disk: 690522, default: 690502,
@@ -813,7 +862,16 @@ ok("Esc 关闭面板", !$("#helpPop").classList.contains("show"));
      && /重启后保留/.test($("#log").textContent),
      ($("#log").textContent.split("\n").filter(l => l.includes("危局")).pop() || "").slice(0, 70));
 
-  // 服务端没跑时不许改
+  // 缺控制程序时不能把编辑当作成功，换期按钮必须保持禁用。
+  HADAL_INFO.rmctlOk = false;
+  $("#btnHadal").click();
+  await sleep(60);
+  const blockedShort = $("#hdMask .hd-adv-short");
+  blockedShort.value = "54";
+  blockedShort.dispatchEvent(new w.Event("input", { bubbles: true }));
+  ok("旧端缺 rmctl 不能改期", $("#hdGo").disabled && /rmctl/.test($("#hdGo").textContent));
+  $("#hdCancel").click();
+  HADAL_INFO.rmctlOk = true;
   HADAL_INFO.serverRunning = false;
   $("#btnHadal").click();
   await sleep(60);
@@ -931,19 +989,22 @@ ok("Esc 关闭面板", !$("#helpPop").classList.contains("show"));
   //   普通危局混着 5 位老格式（69001 -> 01）和 7 位新格式（6905411 -> 54），
   //   一律取第 4、5 位会让 69001~69009 全撞成 00（短号就不唯一了）。
   const NEW_ADV = [
-    { id: 6905421, short: "54", index: 17, layers: 1, stages: 1, names: ["Larval_EX"] },
-    { id: 6905521, short: "55", index: 18, layers: 1, stages: 1, names: ["ClonedBlackWolf"] },
-    { id: 6905621, short: "56", index: 19, layers: 1, stages: 1, names: ["HollowHeretics"] },
+    { id: 6905421, short: "54", index: 17, layers: 1, stages: 1, names: ["异构·以太异体·特里薇亚"] },
+    { id: 6905521, short: "55", index: 18, layers: 1, stages: 1, names: ["异构·以太异体·特里薇亚"] },
+    { id: 6905621, short: "56", index: 19, layers: 1, stages: 1, names: ["复写体·猎血清道夫"] },
   ];
   const NEW_TRIAL_OPTS = [
-    { id: 6905411, short: "54", layers: 3, stages: 3, names: ["HollowVenger"] },
-    { id: 6905511, short: "55", layers: 3, stages: 3, names: ["HollowVenger"] },
+    { id: 6905411, short: "54", layers: 3, stages: 3, names: ["「真理号」", "库萨里库", "基塔布鲁·滞变畸兽"] },
+    { id: 6905511, short: "55", layers: 3, stages: 3, names: ["「亵渎者」", "基塔布鲁·滞变畸兽", "恶名·庞培"] },
   ];
   const INFO3 = {
     ok: true, version: 0, calendarPath: "", calendarExists: false, diskOk: false,
     ctlSupported: false, calendarSupported: false, zonSupported: true, canSet: true,
     edition: "remielle2", rmctlOk: false, rmctlPath: "", serverRunning: false,
     adversity: NEW_ADV,
+    liveLog: {readable:true, records:[{kind:"开战请求",zoneId:6905411,layerIndex:1,layerItemId:69015401}], captures:[{decoded:true,bytes:21,zoneId:6905411,layerIndex:1,layerItemId:69015401}], reconcile:[{entrance:9,fromZone:6904811,toZone:6905411}], path:"sample.err.log"},
+    orphanZones: [{id:6905711, entranceId:21, layers:3, stages:3, names:["「真理号」"]}],
+    reconcileWarnings: {"9": {"6904811":6905411}},
     entries: [
       { index: 17, name: "boss_challenge_adversity_2", disk: 6905421, default: 6905421,
         fromDisk: true, options: NEW_ADV.filter(o => o.index === 17) },
@@ -991,6 +1052,8 @@ ok("Esc 关闭面板", !$("#helpPop").classList.contains("show"));
   ok("★ 回车后自动选中了对应下拉项（自动选择）",
      advSel && advSel.value === "6905621",
      advSel && advSel.value);
+  ok("绝境当前项和短号预览显示中文 Boss", advRow.querySelector(".hd-cur").textContent.includes("异构·以太异体·特里薇亚")
+     && $("#hdPreview").textContent.includes("复写体·猎血清道夫"));
   ok("★ 回车后预览列出目标期数",
      /6905621/.test($("#hdPreview").textContent),
      $("#hdPreview").textContent.split("\n")[0]);
@@ -1009,6 +1072,10 @@ ok("Esc 关闭面板", !$("#helpPop").classList.contains("show"));
   ok("★ 普通危局：回车后自动选中对应下拉项",
      trialSel && trialSel.value === "6905511",
      trialSel && trialSel.value);
+  ok("★ entrance 21 zone 标注为表里有、入口没有", trialSel && trialSel.textContent.includes("表里有、入口没有（entrance 21）"), trialSel && trialSel.textContent);
+  ok("★ capture 显示实际请求 zone/layer", $("#hdMask").textContent.includes("实际开战请求 zone 6905411 / layer_index 1 / layer_item_id 69015401"));
+  ok("普通危局下拉与预览按关序显示中文 Boss", trialSel.textContent.includes("「真理号」 / 库萨里库 / 基塔布鲁·滞变畸兽")
+     && $("#hdPreview").textContent.includes("「亵渎者」 / 基塔布鲁·滞变畸兽 / 恶名·庞培"));
   ok("★ 普通危局：预览列出目标期数",
      /6905511/.test($("#hdPreview").textContent),
      $("#hdPreview").textContent.split("\n")[0]);
@@ -1045,6 +1112,9 @@ ok("Esc 关闭面板", !$("#helpPop").classList.contains("show"));
     ctlSupported: false, calendarSupported: false, zonSupported: true, canSet: true,
     edition: "remielle2", rmctlOk: false, rmctlPath: "", serverRunning: false,
     adversity: [],
+    liveLog: {readable:false, records:[], reason:"fixture unavailable"},
+    orphanZones: [{id:6905711, entranceId:21, layers:3, stages:3, names:["「真理号」"]}],
+    reconcileWarnings: {"9": {"6904811":6905411}},
     entries: [
       { index: 9, name: "boss_challenge_trial_1", disk: 6905411, default: 6905411,
         fromDisk: true, indexes: [9, 10, 11], options: TRI_OPTS },
@@ -1068,6 +1138,13 @@ ok("Esc 关闭面板", !$("#helpPop").classList.contains("show"));
   await sleep(60);
   const row = $("#hdMask .hd-row[data-index='9']");
   ok("★ 普通危局行能打开", !!row);
+  // ★ y160：INFO4 是真正的 liveLog.readable=false fixture（不是拿 readable:true 冒充）。
+  // 读不到时要显示 reason，且不能把磁盘值当成实际开战请求。
+  const hdText4 = $("#hdMask").textContent;
+  ok("★ 日志状态读不到时显示 reason、不以磁盘值伪装内存",
+     hdText4.includes("日志读不到") && hdText4.includes("fixture unavailable")
+     && !hdText4.includes("实际开战请求 zone 6905411"),
+     hdText4.replace(/\s+/g, " ").slice(0, 160));
   const shortEl = row ? row.querySelector(".hd-short") : null;
   const manEl = row ? row.querySelector(".hd-manual") : null;
   const selEl = row ? row.querySelector(".hd-suit") : null;
@@ -1269,7 +1346,7 @@ ok("Esc 关闭面板", !$("#helpPop").classList.contains("show"));
 {
   const INFO2 = {
     ok: true, version: 3, calendarPath: "X:/CALENDAR.bin", calendarExists: true,
-    diskOk: true, serverRunning: true, canReadLive: false,
+    diskOk: true, serverRunning: true, canReadLive: false, rmctlOk: true, zonSupported: false,
     adversity: [{ id: 6905421, short: "54", index: 17, layers: 1, stages: 1, names: ["Larval_EX"] }],
     entries: [
       // ★ 当前值**故意不等于**要提交的短号（54）—— 新逻辑「同值=不算改动」，

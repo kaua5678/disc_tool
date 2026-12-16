@@ -24,8 +24,16 @@ from gear_io import SAVE_DIR, load_gear, verify_bin  # noqa: E402
 
 def audit(path: Path, label: str = "") -> dict:
     raw = path.read_bytes()
-    check = verify_bin(raw)
-    g = load_gear(666, raw=raw)
+    # 两种格式都认：legacy (protobuf USD_*.bin) / cecilia (<uid>.bin)。以前这里写死
+    # verify_bin + load_gear，只认 legacy —— 把 cecilia 的 players/1.bin 丢进来会
+    # ValueError: wire 7 直接崩。
+    fmt = ""
+    try:
+        fmt = __import__("gear_io").detect_save_format(raw)
+    except Exception:  # noqa: BLE001
+        fmt = ""
+    check = __import__("gear_io").unified_verify_bin(raw, fmt=fmt or None)
+    g = __import__("gear_io").unified_load_gear(666, raw=raw, fmt=fmt or None)
     worn = [(a["id"], i + 1, d) for a in g["agents"] for i, d in enumerate(a.get("discs") or []) if d]
     uids = [d["uid"] for _aid, _p, d in worn if d.get("uid") is not None]
     dup = {}

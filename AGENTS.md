@@ -28,33 +28,14 @@
   不复制运行中 Edge 锁住的缓存。这两项是测试环境修复，不改变产品行为。
 - 全量验收：24 个 Python 入口 + `smoke_test.mjs` 全绿（前端 481/481）；详见当日 devlog。
 
-## ★★★ 2026-12-06：**旧端（remielle）彻底退役** —— 别再拿它当活选项
+## ★★★ 2026-12-09：盘子工坊同时支持旧端与新端
 
-用户原话：「旧端并不是和新端平行的，而完全是被迭代的旧版，我无法下载旧版游戏，所以旧端没用。
-你提醒我也是语气向着旧端，完全多此一举」。
+旧端（xeon `remielle-legacy` 分支）和新端（cecilia / remielle2）是两套并行服务端，朋友的新版分支可能仍基于旧端。盘子工坊的端点必须双向支持，按当前实际存档/服务端格式分流。
 
-- **remielle → cecilia 是改名 + 迭代，不是两代并存**。旧端已被完全取代。
-- 本机已删（旧端目录**改名**成 `_deleted-20261206`，可秒回滚）：
-  `F:\3.2\remielle`（696 MB 源码树）· `remielle-3.4.x-street-avatar.zip` ×3 ·
-  `remielle.exe.legacy-350` · `thaumiel.dll.legacy-350`。
-  旧存档（`USD_666.bin` 等 6 个）已备份到 `disc_tool/legacy_saves_backup/`（97 KB）。
-- ★ **rmctl 整套在工具里已删干净**：
-  ① 危局弹窗不再有「没找到 rmctl.exe」提示、「编译 remielle」按钮、「一键修复（补 build.zig）」按钮；
-  ② 徽章不再因为 rmctl 缺失报 warn（只看存档目录在不在）；
-  ③ 路径弹窗不再列 rmctl 那一行；
-  ④ 「④ 服务端补丁」和「⑤ 清理」两块（都是旧端专属：新端没有 gamesv/quest.zig，
-     补丁无从下手，也不会产生 endbattle pb）连 UI 带 JS 一起删了。
-- ★ 后端 `server.py` 的旧端分支（rmctl mod-hadal-entrance / 写 CALENDAR.bin）**暂时留着**
-  （`remielle_patch.py` 里还住着新端要用的 `restart_server_new_edition()` 和 git 更新，
-  拆不干净就先不动，但**新端路径绝不碰 rmctl**）。
-- ★ `hadal.save_calendar()` 在新端直接 raise（没 CALENDAR.bin 这套）——
-  `hadal_calendar_test.py` 里旧端专属那组已改成 **SKIP**（不是失败）。
-- ★★ **顺带修好一个真 bug**：`free_training` 在旧端是**下标 0**、在新端是 **entrance_id 901**。
-  旧端在时 `entrance_names()` 优先读旧端 Calendar.zig → 给的是 0，
-  而 zone 表里木桩挂在 **901** 下 → **木桩那一行的 options 一直是空的**（「此入口无可选项」）。
-  删掉旧端后自动回落到 cecilia 的 `Configuration.zig`（901）→ 两边一致，木桩能改了。
-- 回归：`hadal_new_edition_test.py`(47) · `hadal_calendar_test.py`(45) · `smoke_test.mjs`(481) ·
-  `player_storage`(104) · `locate_new`(63) · `update_chain`(45) · `server_new`(39)。
+- 旧端危局：要求旧端服务端在线且 `rmctl.exe` 可用；调用 `mod-hadal-entrance` 修改内存，并写 `CALENDAR.bin` 保留重启后的值。
+- 新端危局：改服务端工作目录中的运行时 `cecilia.zon`，不依赖 rmctl；写完后重启服务端生效。
+- 双端并存时，不能因为 `rmctl` 缺失或旁边存在 `cecilia.zon` 就跨端回退；用 `SAVE_FORMAT` 判当前目标端，资源与日历读取也传入对应源码根。
+- 两端能力差异在 UI 明示；旧端的 CALENDAR/rmctl 回归不能静默跳过。式舆编辑仍按用户已确认的产品决定处理。
 
 ---
 
@@ -422,6 +403,55 @@
 - ★ 写 `.ps1` 时**必须存成 UTF-8 with BOM + CRLF**，否则 PowerShell 5.1 把中文读成 ANSI 直接语法报错。
   `tools.edit` 会掉 BOM，改完记得补（本仓库踩过）。
 - 细节与实测矩阵见 `docs/devlog/2026-12-07.md`。
+## 历史记录：2026-12-09（三）的「统一服务端路径」中间决策（双端支持规则优先）
+
+以下记录描述当日的 cecilia 收敛方案；它对旧端分支的删除决定已被上方「盘子工坊同时支持旧端与新端」取代。旧端使用 `serve-all` 和 rmctl；新端使用单 exe 与 zon。
+
+用户原话：
+> 咋还有旧端分支啊，你告诉我分支的意义是什么，你没有兜底也没有适配，
+> 为什么要走进死胡同美其名曰备选方案？
+
+他说得对。之前那些「旧端分支」不是备选方案，是**死胡同**：走进去既不能干活、也报不出人话。
+
+- ★★★ **删掉的判端开关（每一处都是同一个毛病）**：
+  | 位置 | 以前 | 现在 |
+  |---|---|---|
+  | `remielle_patch.restart_server()` | `if not _is_new: return restart_server_legacy(root)` → `zig build serve-all`（**cecilia 的 build.zig 没这个 step**，必然失败） | 一条路：按进程名停、`_ensure_server_exe()` 找/编、起、等端口 |
+  | `restart_server_new_edition()` | 和上面平行的第二个实现（Bug 就在两份口径之间） | **删除**，合并进 `restart_server()` |
+  | `_server_process_names()` | 判端 → 新端只找 cecilia/remielle，旧端只找 remielle-gamesv | **不分端**：`("cecilia","remielle","remielle-gamesv")` 全列，谁在跑杀谁 |
+  | `server_console.build_server_cmd()` | 判端 → 新端 `<exe> serve` / 旧端 `zig build serve-all` | **看事实**：有 exe 就 `<exe> serve`，没有且 `build.zig` 在才 `zig build` |
+  | `launch.server_running()` / `launch.start_server()` | 判端 → 新端问 TCP 20501+12401，旧端问 UDP 20501+15810 | **只看 `launch.server_ready()`**：20501 或 12401 有在听就算活（两代都守 12401） |
+  | `launch.ports_for(edition)` / `TCP_PORTS` / `UDP_PORTS` / `NEW_UDP_PORTS` | 「先判端再挑端口」 | **全删**，只留一套 `READY_TCP_PORTS = (20501, 12401)` |
+  | `launch.zig_version_for()` | 判成 legacy 就硬返回 `0.16.0` | **读 `build.zig.zon` 的 `minimum_zig_version`**，读不到才回落常量 |
+  | `launch.main` 的 `built_exe` | 新端取 cecilia.exe / 旧端取 `rmctl.exe`（cecilia 里永远没有） | `locate.server_exe_in()` 三种布局统一判 |
+  | `server.py` 的 `/api/server/restart` | `if detect_edition(...) not in (...): restart_server(...) else: restart_server_new_edition(...)` | 只调 `restart_server()` |
+  | `server.py` 的 `/api/remielle/server/restart` | 纯旧端入口（前端 0 处调用） | **删除** |
+  | `server.py` 的 `/api/hadal/{info,set}` | 判成旧端就走 rmctl 那条路（rmctl 在 cecilia 里不存在 = 改不了） | 判成旧端后**再验一句**：rmctl 不可用而运行时 zon 在/能补 → 按新端走 |
+  | `pathsOk` / `apply_paths` 的告警 | `rmctl_ready() and save_dir_ready()` → 新端永远 false，还报「危局期数不可用」 | 新端不看 rmctl |
+
+- ★★★ **新增真兜底**（这才是「备选方案」该有的样子）：`_ensure_server_exe()`
+  ① 刚被杀掉的那个 exe（用户自己启动的那一份，最该原样起回来）→
+  ② `locate.server_exe_in()`（源码树 / 整合包根 / 包根/cecilia）→
+  ③ **都没有就 `zig build` 编一次再找**；连 `build.zig` 都没有 → 明确说「用「📁 路径」指到 cecilia.exe 那一层」。
+  ⇒ 任何一条分支走到底都能给出**结果或人话**，不会「返回一句 detail 让用户自己猜」。
+
+- ★★ **停不掉时的判据也改成事实**：查不到进程但 20501/12401 有人在听 = 权限不够（看不见别人的进程），
+  这时**停下来说清楚**，绝不硬起第二个服务端抢端口。
+
+- ★★ **重启要起本目录那一份**：`Get-CimInstance` 返回顺序随机（实测两只 cecilia 时先回的是临时副本），
+  所以 `stop_server()` 记 `exe` 时优先挑路径在本目录下的那份。
+
+- ★ **端的概念现在只出现在「真的不一样」的地方**：存档格式（`SAVE_FORMAT`）、存档目录布局、
+  资源表来源（TemplateTb vs filecfg）、进程名候选。**不再用来决定「做不做 / 用哪个命令 / 等哪个端口」**。
+
+- ★ 回归：**新增 `no_dead_end_test.py`（19 条）**，逐条钉住：重启/起服务端/判活着/挑 zig 都不许判端；
+  不许再有 `restart_server_legacy` / `*_new_edition` 平行实现；**全仓库静态扫描没有一个地方真的会跑 `zig build serve-all`**。
+  `game_launch_test` 65 / `server_new` 39 / `hadal_new_edition` 62 / `hadal_calendar` 45 / `update_chain` 51 /
+  `paths` 41 / `locate_new` 63 / `player_storage` 104 —— 24 个 Python 入口全绿 · `smoke_test.mjs` 486/486。
+
+- ★ 真进程验证（本机）：两只 `cecilia.exe`（一只主服、一只临时副本在别的端口）→ `stop_server` **两个都杀掉**，
+  列表清空、端口归零；再 `restart_server()` → 2.1s 内起来，返回真实 `pid` / `runDir` / `exe`，
+  且**起的是本目录那份**（不是随机第一个）。
 ## ★★★ 2026-12-09（二）：「自动关不掉」—— 停止服务端的三个真 bug（逐个修掉）
 
 用户在 11.58 上仍然点不动重启，日志原话：
@@ -1260,11 +1290,16 @@ POST /api/remielle/kick            ← 第一步，不再先查在线（省掉 1
     前者是同一批盘换内容，**uid 继承 → 背包数量不变**。
   - `itemId` 必须重算成 `新套装 itemBase + 盘位`（盘位跟 itemId 绑死，不能沿用旧套装的 itemId）。
     只重配词条、不改套装时 `from === to`，itemId 也随之不变。
+  - **6 件同套时批量换装不能按 suitId `if (from === lay.suit4) ... else if (from === lay.suit2)` 分组**：
+    此时 `suit4 === suit2`，所有行都会命中第一支，改 4 件套会把 6 件全改成新套装（用户报「6 个套装一样」）。
+    现在 `currentSuitLayout` 在没有第二套时把占用的盘位按序拆成**前 4（slots4）/ 后 2（slots2）**（两组互斥），
+    `rfApplyBatch` 按**盘位**映射目标套装，不再按 suitId 比较；弹窗对同套布局也明示了这个分法。
+    回归：`smoke_test.mjs` 的「6 件同套」4 条（分组互斥 / 只改 4 件套时 2 件不动 / 同时改得 4+2 / 套用后落盘 4+2）。
   - 动过的盘必须全部标进 `changedEquipUids`（`applyRetrofit` 里逐个 push），否则后端走
     「原档有 + 未标改动 → 原样返回原档字节」，换的套装/词条会被悄悄顶掉。勾了词条开关时
     **所有戴着的盘位都算「动过」**（词数是全局重排的）。
   - 空位不在这里造盘（保持「补齐空位」按钮的职责）。
-  - 回归：`node smoke_test.mjs`（旧 11 条 + 新 16 条：两个开关默认不勾、表单隐藏、默认值=原盘、
+  - 回归：`node smoke_test.mjs`（旧 11 条 + 新 16 条 + 6 件同套 4 条：两个开关默认不勾、表单隐藏、默认值=原盘、
     词数默认按合计填、只改 4 号位主词条、副词条按填的词数重排、1/2/3 与 5/6 号位不动、
     同盘同词条保留 base、uid/等级/星级/背包不变、changedEquipUids、Ctrl+Z 整体回滚）；
     `bin_roundtrip_test.py` 有 3 条写盘断言；`sandbox_retrofit_test.py` 是**沙箱全链路**

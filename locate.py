@@ -65,6 +65,12 @@ STRONG_MARKERS = (
     #   这条把 standalone 布局提成**强特征**，首次启动前也能认。
     ("cecilia.exe",),
     ("cecilia.zon",),
+    # ★★ 2026-12-13：kaysanrooms 3.5.2 多 exe 包（our-run）：
+    #   bin/remielle-{dpsv,sdksv,gamesv}.exe + runtime/Persistent/LocalStorage，
+    #   没有 cecilia.exe / 源码标志。不加这条，config 的 remielle 会被判「不是服务端目录」
+    #   → 自动探测又跑回旧的 F:\3.2\cecilia，配置等于没改。
+    ("bin", "remielle-gamesv.exe"),
+    ("bin", "remielle-dpsv.exe"),
 )
 WEAK_MARKERS = (
     ("Persistent", "LocalStorage"),
@@ -180,7 +186,7 @@ REMIELLE_SUBDIRS = ("cecilia", "remielle", "cecilia-src", "remielle-src",
                     "remielle_master", "Remielle")
 
 # 扫盘时优先看的目录名（小写匹配，含子串即算候选）
-HINT_WORDS = ("cecilia", "remielle", "zzz", "zenless", "绝区零", "3.", "game", "mihoyo",
+HINT_WORDS = ("kaysan", "our-run", "cecilia", "remielle", "zzz", "zenless", "绝区零", "3.", "game", "mihoyo",
               "hoyoverse", "zzz_upgrade", "私服", "客户端")
 
 # 整棵跳过的大目录（进去只会浪费时间，remielle 不可能在里面）
@@ -231,6 +237,111 @@ _NOT_SERVER_ROOT = frozenset({
 })
 
 
+def is_kaysan_package(root: Path) -> bool:
+    """认布局而非目录名；上游源码包在首次 Build.cmd 前还没有 bin。"""
+    scripts = root / "scripts"
+    return ((root / "bin/remielle-gamesv.exe").is_file() or
+            ((scripts / "Start-Services.ps1").is_file() and
+             (scripts / "resource_hotfix_352.json").is_file()))
+
+
+def _package_parent(p: Path) -> Path | None:
+    """仅折叠包内已知路径；备份、用户手填的独立存档目录不能向上吞并。"""
+    if p.name.lower() in ("bin", "scripts", "runtime", "server") and is_kaysan_package(p.parent):
+        return p.parent
+    if p.name.lower() == "localstorage" and p.parent.name.lower() == "persistent":
+        runtime = p.parent.parent
+        if runtime.name.lower() == "runtime" and is_kaysan_package(runtime.parent):
+            return runtime.parent
+    return None
+
+
+def active_kaysan_root() -> Path | None:
+    """只查本地 rmctl 目标端口的归属，不向服务端发包，也不采信遗留的 PID 文件。"""
+    if os.name != "nt":
+        return None
+    import subprocess
+    import ctypes
+    from ctypes import wintypes
+    try:
+        out = subprocess.run(["netstat", "-ano", "-p", "UDP"], capture_output=True,
+                             timeout=4, creationflags=subprocess.CREATE_NO_WINDOW, check=True)
+        owners = {int(row[-1]) for line in out.stdout.splitlines() if len(row := line.split()) == 4
+                  and row[0] == b"UDP" and row[1] in (b"127.0.0.1:15810", b"0.0.0.0:15810")}
+        if len(owners) != 1:
+            return None
+        kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel.OpenProcess.restype = wintypes.HANDLE
+        handle = kernel.OpenProcess(0x1000, False, owners.pop())  # QUERY_LIMITED_INFORMATION
+        if not handle:
+            return None
+        try:
+            buf = ctypes.create_unicode_buffer(32768)
+            size = wintypes.DWORD(len(buf))
+            if not kernel.QueryFullProcessImageNameW(wintypes.HANDLE(handle), 0, buf, ctypes.byref(size)):
+                return None
+            exe = Path(buf.value)
+        finally:
+            kernel.CloseHandle(wintypes.HANDLE(handle))
+        if exe.name.lower() == "remielle-gamesv.exe" and exe.parent.name.lower() == "bin":
+            root = exe.parent.parent
+            if is_kaysan_package(root):
+                return root
+    except (OSError, ValueError, subprocess.SubprocessError):
+        pass
+    return None
+
+
+def _mirror_game(root: Path) -> Path | None:
+    """直接运行 Start-Services 不一定写 client-path.txt，核对本包镜像脚本和 PID。"""
+    if os.name != "nt" or not (root / "runtime/services.json").is_file():
+        return None
+    import re
+    import subprocess
+    try:
+        entries = json.loads((root / "runtime/services.json").read_text(encoding="utf-8-sig"))
+        pid = next(int(row["pid"]) for row in entries if row["name"] == "mirror")
+        if active_kaysan_root() != root.resolve():
+            return None
+        cmd = ("[Console]::OutputEncoding=[Text.Encoding]::UTF8; "
+               f"(Get-CimInstance Win32_Process -Filter 'ProcessId={pid}').CommandLine")
+        result = subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command", cmd],
+                                capture_output=True, timeout=4, check=True, creationflags=subprocess.CREATE_NO_WINDOW)
+        args = result.stdout.decode("utf-8-sig")
+        script = re.escape(str((root / "scripts/client352_assets.py").resolve()))
+        m = re.search(r'(?i)(?:^|\s)"?' + script + r'"?\s+--client\s+(?:"([^"]+)"|(\S+))', args)
+        if m:
+            game = Path(m[1] or m[2])
+            if game.is_absolute() and is_game_root(game):
+                return game
+    except (OSError, ValueError, TypeError, KeyError, StopIteration, subprocess.SubprocessError):
+        pass
+    return None
+
+
+def _remembered_game(root: Path) -> Path | None:
+    # Play.ps1 在 Windows PowerShell 下可能用系统代码页写入中文路径。
+    try:
+        raw = (root / "runtime/client-path.txt").read_bytes()
+        for enc in ("utf-8-sig", "utf-16", "mbcs"):
+            try:
+                p = Path(raw.decode(enc).strip().strip('"'))
+                if p.is_absolute() and is_game_root(p):
+                    return p
+            except (UnicodeError, LookupError, ValueError):
+                continue
+    except OSError:
+        pass
+    return None
+
+
+def _client_for_install(root: Path | None, game: Path) -> Path | None:
+    if root and is_kaysan_package(root):
+        exe = game / "kaysan.exe"
+        return exe if exe.is_file() else None
+    return client_in(game)
+
+
 def is_remielle_root(p: Path) -> bool:
     """目录是否像服务端根（cecilia / 旧 remielle）。
 
@@ -247,8 +358,10 @@ def is_remielle_root(p: Path) -> bool:
     except OSError:
         return False
     # ★ 服务端根下面的子目录不算服务端根（defaults/ 里有 cecilia.zon，会误命中）
-    if p.name.lower() in _NOT_SERVER_ROOT:
+    if p.name.lower() in _NOT_SERVER_ROOT or _package_parent(p):
         return False
+    if (p / "scripts/Start-Services.ps1").is_file() and is_kaysan_package(p):
+        return True
     for parts in STRONG_MARKERS:
         try:
             if p.joinpath(*parts).exists():
@@ -304,6 +417,15 @@ def is_game_root(p: Path) -> bool:
 
 def find_remielle_under(p: Path) -> Path | None:
     """游戏根下面的 remielle 根（含 remielle-src 之类的变体）。"""
+    # 上游解压文件夹可任意改名；只在确有客户端的游戏根找直属包。
+    if (p / "kaysan.exe").is_file():
+        packages = [d for d in _child_dirs(p) if is_kaysan_package(d)]
+        if len(packages) == 1:
+            return packages[0]
+        if packages:
+            active = active_kaysan_root()
+            if active in packages:
+                return active
     for name in REMIELLE_SUBDIRS:
         cand = p / name
         if is_remielle_root(cand):
@@ -312,6 +434,8 @@ def find_remielle_under(p: Path) -> Path | None:
 
 
 def rmctl_in(p: Path) -> Path:
+    if is_kaysan_package(p):
+        return p / "bin/rmctl.exe"
     return p / "zig-out" / "bin" / "rmctl.exe"
 
 
@@ -428,6 +552,8 @@ def edition_of(p: Path) -> str:
       被判成旧端 → 存档目录推成 Persistent/LocalStorage（不存在）。
     """
     try:
+        if is_kaysan_package(p):
+            return EDITION_LEGACY
         for parts in NEW_EDITION_MARKERS:
             if p.joinpath(*parts).exists():
                 return EDITION_NEW
@@ -492,6 +618,8 @@ def save_dir_in(p: Path, edition: str | None = None) -> Path:
             if p.parent and (p.parent / name).is_dir():
                 return p.parent / name / "players"
         return p / NEW_STORAGE_DIR_NAMES[0] / "players"
+    if is_kaysan_package(p):
+        return p / "runtime/Persistent/LocalStorage"
     return p / "Persistent" / "LocalStorage"
 
 
@@ -731,6 +859,18 @@ def game_root_of(remielle: Path, cfg_game_root: str = "") -> Path:
         p = Path(cfg_game_root)
         if p.is_dir():
             return p
+    if is_kaysan_package(remielle):
+        remembered = _remembered_game(remielle) or _mirror_game(remielle)
+        if remembered:
+            return remembered
+        if is_game_root(remielle):
+            return remielle
+        # 不向上扫到无关的 _Data 或过期启动器，把它误记为实际客户端。
+        parent = remielle.parent
+        for game in (parent, *_child_dirs(parent)):
+            if (game / "kaysan.exe").is_file() and is_game_root(game):
+                return game
+        return parent
     parent = remielle.parent
     if is_game_root(parent):
         return parent
@@ -818,8 +958,10 @@ def _describe(remielle: Path | None, game: Path | None) -> dict:
             sub = find_remielle_under(game)
             if sub is not None:
                 remielle = sub
-        client = client_in(game)
-        if client is None:
+        client = _client_for_install(remielle, game)
+        if remielle and is_kaysan_package(remielle) and client is None:
+            out["problems"].append("未找到 kaysan.exe，请指定 3.5.2 游戏根，或先用原包 Play.cmd 完成首次启动")
+        elif client is None:
             # ★★★ 2026-12-06：好友包布局里客户端补丁在**子目录**（storyteller\），
             #   不在 game_root 本身。以前这里直接报「客户端不在这里」，
             #   而实际上 `<包>\storyteller\cecilia-bootstrap.exe` 就在旁边。
@@ -865,6 +1007,9 @@ def _describe(remielle: Path | None, game: Path | None) -> dict:
     remielle = Path(remielle)
     out["remielle"] = str(remielle)
     ed = edition_of(remielle)
+    if is_kaysan_package(remielle):
+        out["package"] = "kaysanrooms"
+        out["serviceScript"] = str(remielle / "scripts/Start-Services.ps1")
     out["edition"] = ed
     rmctl = rmctl_in(remielle)
     out["rmctl"] = str(rmctl) if rmctl.is_file() else ""
@@ -888,8 +1033,10 @@ def _describe(remielle: Path | None, game: Path | None) -> dict:
     else:
         sdir = save_dir_in(remielle, ed)
         # 存档目录允许「还没生成」：内容是 remielle 推导出来的，写盘时会建
-        out["saveDir"] = str(sdir) if sdir.parent.is_dir() or sdir.is_dir() else ""
-        if not rmctl.is_file():
+        out["saveDir"] = str(sdir) if out.get("package") or sdir.parent.is_dir() or sdir.is_dir() else ""
+        if out.get("package") and not rmctl.is_file():
+            out["problems"].append("缺少 bin/rmctl.exe，请先用原包 Build.cmd 构建，或补齐运行包")
+        elif not rmctl.is_file():
             out["problems"].append("rmctl.exe 还没编译（到 remielle 里跑一次 zig build / 双击 start.bat）")
     if not out["ok"]:
         out["ok"] = True   # 找到 remielle 就算成功，问题放在 problems 里让 UI 提示
@@ -920,6 +1067,15 @@ def locate_from(raw: str) -> dict:
         res["problems"].append(f"路径不存在：{p}")
         return res
 
+    if p.is_dir():
+        package = _package_parent(p)
+    elif p.name.lower() in ("rmctl.exe", "remielle-gamesv.exe", "start-services.ps1") or (
+            p.name.lower().startswith("usd_") and p.suffix.lower() == ".bin"):
+        package = _package_parent(p.parent)
+    else:
+        package = None
+    if package:
+        p = package
     # 1) 给的是文件（rmctl.exe / 客户端 exe / 新端存档 <uid>.bin）
     if p.is_file():
         low = p.name.lower()
@@ -928,7 +1084,7 @@ def locate_from(raw: str) -> dict:
             res.update(_describe(rem, None))
             res["kind"] = "rmctl"
             return res
-        if low in ("remielle.exe", "zenlesszonezerobeta.exe"):
+        if low in ("remielle.exe", "zenlesszonezerobeta.exe", "kaysan.exe"):
             game = p.parent
             got = _describe(None, game)
             got["kind"] = "游戏根"
@@ -1005,7 +1161,7 @@ def locate_from(raw: str) -> dict:
     if cands:
         best = cands[0]
         res.update({k: best.get(k, "") for k in
-                    ("ok", "remielle", "gameRoot", "rmctl", "saveDir", "client", "edition")})
+                    ("ok", "remielle", "gameRoot", "rmctl", "saveDir", "client", "edition", "package", "serviceScript")})
         res["kind"] = best.get("kind", "")
         res["problems"] = list(best.get("problems") or [])
         if not best.get("remielle"):
@@ -1146,6 +1302,8 @@ def _make_candidate(remielle: Path | None, game: Path | None, depth: int) -> dic
         Path(got["remielle"]) if got.get("remielle") else None,
         Path(got["gameRoot"]) if got.get("gameRoot") else None,
     )
+    if got.get("package") and got.get("client"):
+        consistent = True
     score = 0
     if ed == EDITION_NEW:
         # 新端（cecilia）：服务端 exe 是硬证据（取代旧端的 rmctl）
@@ -1262,7 +1420,16 @@ def scan(roots: list[str] | None = None, depth: int = 6, deadline_s: float = 8.0
         rs = [Path(r) for r in roots]
     else:
         rs = _drives()
-    return _scan_roots(rs, depth=depth, deadline_s=deadline_s, max_dirs=max_dirs)
+    active = active_kaysan_root() if not roots else None
+    if active:
+        rs.insert(0, active)
+    rows = _scan_roots(rs, depth=depth, deadline_s=deadline_s, max_dirs=max_dirs)
+    if active:
+        for row in rows:
+            if row.get("remielle") and Path(row["remielle"]) == active:
+                row["running"] = True
+        rows.sort(key=lambda r: not r.get("running"))
+    return rows
 
 
 # ---------------------------------------------------------------- 缓存
@@ -1348,6 +1515,12 @@ def find_remielle(extra: list[str] | None = None, roots: list[str] | None = None
             if got:
                 return got
 
+    # 已选目录优先；只有自动查找才用实际占用控制端口的那份包。
+    if not roots:
+        active = active_kaysan_root()
+        if active:
+            return active
+
     # 3) 缓存（上次扫盘结果，路径仍然有效）
     if use_cache:
         for c in load_cache():
@@ -1406,7 +1579,9 @@ def resolve_paths(cfg: dict) -> dict:
     # remielle：config 里配的有效就直接用；配的是游戏根/rmctl 也认
     rem: Path | None = None
     if env_rem:
-        got = locate_from(env_rem)
+        # 根目录已经有效时不再绕到 UI 的 _describe（它会另行搜索游戏目录）。
+        candidate = Path(str(env_rem).strip().strip('"'))
+        got = {"remielle": str(candidate)} if is_remielle_root(candidate) else locate_from(env_rem)
         if got.get("remielle"):
             rem = Path(got["remielle"])
             out["reason"] = "config" if cfg.get("remielle") else "env"
@@ -1415,6 +1590,13 @@ def resolve_paths(cfg: dict) -> dict:
             why = "；".join(got.get("problems") or []) or "不像 remielle 目录"
             src = "config.json 的 remielle" if cfg.get("remielle") else "环境变量 REMEILLE"
             out["problems"].append(f"{src} 不能直接用（{why}），改用自动探测")
+    if rem is None and not env_rem and cfg.get("service_script"):
+        # 兼容只写旧启动脚本的配置；一旦选了其他服务端，它不能覆盖用户选择。
+        start = Path(str(cfg["service_script"]))
+        if start.name.lower() == "start-services.ps1" and start.is_file():
+            rem = _package_parent(start.parent)
+            if rem:
+                out["reason"] = "config"
     if rem is None:
         found = find_remielle(extra=[env_rem])
         if found:
@@ -1428,9 +1610,11 @@ def resolve_paths(cfg: dict) -> dict:
         out["remielle"] = str(rem)
         game = game_root_of(rem, str(cfg_game))
         out["game_root"] = str(game)
-        client = client_in(game)
+        client = _client_for_install(rem, game)
         if client is not None:
             out["client"] = str(client)
+        elif is_kaysan_package(rem):
+            out["problems"].append("请指定 3.5.2 游戏根；首次安装请先用原包 Play.cmd 安装 kaysan.exe")
         else:
             out["problems"].append(f"游戏根 {game} 里没有 remielle.exe / ZenlessZoneZeroBeta.exe")
     elif cfg_game and Path(cfg_game).is_dir():
@@ -1440,12 +1624,17 @@ def resolve_paths(cfg: dict) -> dict:
         if sub is not None:
             out["remielle"] = str(sub)
             rem = sub
-        client = client_in(game)
+        client = _client_for_install(rem, game)
         if client is not None:
             out["client"] = str(client)
 
     # rmctl：config 有效就用，否则从 remielle 推
-    if env_rmctl and Path(env_rmctl).is_file():
+    if rem and is_kaysan_package(rem):
+        # 只认选中包自己的控制程序，不能借用另一份源码树。
+        cand = rmctl_in(rem)
+        out["rmctl"] = str(cand) if cand.is_file() else ""
+        out["package"] = "kaysanrooms"
+    elif env_rmctl and Path(env_rmctl).is_file():
         out["rmctl"] = env_rmctl
     elif out["remielle"]:
         cand = rmctl_in(Path(out["remielle"]))
@@ -1477,6 +1666,8 @@ def resolve_paths(cfg: dict) -> dict:
     if save_edition == EDITION_NEW and edition != EDITION_NEW:
         if cecilia_root is not None:
             out["remielle"] = str(cecilia_root)
+            out.pop("package", None)
+            out["client"] = str(client_in(game) or "") if game else ""
             out["rmctl"] = ""
             rem = cecilia_root
             edition = EDITION_NEW

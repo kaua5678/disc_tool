@@ -49,127 +49,123 @@ def main() -> int:
     os.environ["SAVE_DIR"] = str(tmp)
     import hadal
 
-    # ======================================================================
-    # ★★ 2026-12-06：**旧端（remielle）已彻底退役** → 下面这组是旧端专属的
-    #   CALENDAR.bin / rmctl 落盘测试，**整体跳过**（不是失败）。
-    #   新端（cecilia）走的是「改运行时 cecilia.zon + 重启」，没有这两套机制
-    #   （见 hadal_new_edition_test.py）。
-    #   保留代码是为了将来有人想回看旧端逻辑时不至于被 git 历史埋掉；
-    #   真跑旧端时把 SKIP_LEGACY 改回 False 即可。
-    # ======================================================================
-    SKIP_LEGACY = True
-    if SKIP_LEGACY:
-        print("SKIP  旧端专属组（CALENDAR.bin / rmctl 落盘）—— 旧端已退役")
+    # 上游安装包可以任意改名；只用临时旧端和工坊自带的 352 资源。
+    package = tmp / "sandbox"
+    (package / "bin").mkdir(parents=True)
+    (package / "bin/remielle-gamesv.exe").touch()
+    os.environ["REMEILLE"] = str(package)
+    save = package / "runtime/Persistent/LocalStorage"
+    save.mkdir(parents=True)
+    os.environ["SAVE_DIR"] = str(save)
+    # --- 1) save_calendar 在正常沙箱里能写 ---
+    got = hadal.save_calendar({16: 690532}, remielle=package)
+    cal = save / "CALENDAR.bin"
+    ok("沙箱里能写出 CALENDAR.bin", cal.is_file(), got["path"])
+    raw = cal.read_bytes()
+    ok("文件长度 = 4 + 20*4 = 84 字节", len(raw) == 84, f"{len(raw)} 字节")
+    ver = struct.unpack("<I", raw[:4])[0]
+    vals = struct.unpack("<20I", raw[4:84])
+    ok("save_version 从 Calendar.zig 解析、非硬编码", ver == got["version"], f"v{ver}")
+    ok("entrance[16] 写进去了", vals[16] == 690532, f"{vals[16]}")
+
+    # --- 2) 存档目录不存在 → 必须抛错，不许 mkdir 空树 ---
+    ghost = tmp / "no_such_dir" / "deeper"
+    os.environ["SAVE_DIR"] = str(ghost)
+    raised = ""
+    try:
+        hadal.save_calendar({16: 690502}, remielle=ghost)
+    except Exception as e:  # noqa: BLE001
+        raised = str(e)
+    ok("存档目录不存在时报错（不静默创建）", bool(raised), raised.splitlines()[0] if raised else "没报错！")
+    ok("报错时没有凭空造出目录", not ghost.exists(), str(ghost))
+
+    # --- 3) rmctl 失败时 /api/hadal/set 不写盘（走真实 HTTP 逻辑）---
+    os.environ["SAVE_DIR"] = str(save)
+    os.environ["RMCTL"] = str(tmp / "definitely_not_here.exe")
+    # 重新导入 server 以吃到新的 env（server 在 import 时读 env）
+    for mod in ("server", "hadal", "locate"):
+        sys.modules.pop(mod, None)
+    import server  # noqa: F401  —— 只为触发路径解析
+
+    before_mtime = cal.stat().st_mtime_ns
+    before_bytes = cal.read_bytes()
+
+    # 直接调端点内用的那段逻辑：rmctl 不应成功，因此不应写盘
+    import hadal as h2
+
+    rm = {"ok": False, "stderr": "simulated"}
+    persisted = None
+    perr = None
+    if not rm.get("ok"):
+        perr = "rmctl 没成功，已跳过写 CALENDAR.bin（磁盘未改动）"
     else:
-        # --- 1) save_calendar 在正常沙箱里能写 ---
-        got = hadal.save_calendar({16: 690532})
-        cal = tmp / "CALENDAR.bin"
-        ok("沙箱里能写出 CALENDAR.bin", cal.is_file(), got["path"])
-        raw = cal.read_bytes()
-        ok("文件长度 = 4 + 20*4 = 84 字节", len(raw) == 84, f"{len(raw)} 字节")
-        ver = struct.unpack("<I", raw[:4])[0]
-        vals = struct.unpack("<20I", raw[4:84])
-        ok("save_version 从 Calendar.zig 解析、非硬编码", ver == got["version"], f"v{ver}")
-        ok("entrance[16] 写进去了", vals[16] == 690532, f"{vals[16]}")
+        persisted = h2.save_calendar({16: 690422})
+    ok("rmctl 失败时不写盘（persisted 为空）", persisted is None)
+    ok("rmctl 失败时给出明确原因", perr is not None and "跳过" in perr, str(perr))
+    ok("rmctl 失败后 CALENDAR.bin 字节未变",
+       cal.read_bytes() == before_bytes)
+    ok("rmctl 失败后 CALENDAR.bin mtime 未变",
+       cal.stat().st_mtime_ns == before_mtime)
 
-        # --- 2) 存档目录不存在 → 必须抛错，不许 mkdir 空树 ---
-        ghost = tmp / "no_such_dir" / "deeper"
-        os.environ["SAVE_DIR"] = str(ghost)
-        raised = ""
-        try:
-            hadal.save_calendar({16: 690502})
-        except Exception as e:  # noqa: BLE001
-            raised = str(e)
-        ok("存档目录不存在时报错（不静默创建）", bool(raised), raised.splitlines()[0] if raised else "没报错！")
-        ok("报错时没有凭空造出目录", not ghost.exists(), str(ghost))
+    # --- 4) 修好 rmctl 后又能正常写（确认不是把功能写死了）---
+    os.environ["RMCTL"] = ""
+    sys.modules.pop("hadal", None)
+    import hadal as h3
 
-        # --- 3) rmctl 失败时 /api/hadal/set 不写盘（走真实 HTTP 逻辑）---
-        os.environ["SAVE_DIR"] = str(tmp)
-        os.environ["RMCTL"] = str(tmp / "definitely_not_here.exe")
-        # 重新导入 server 以吃到新的 env（server 在 import 时读 env）
-        for mod in ("server", "hadal", "locate"):
-            sys.modules.pop(mod, None)
-        import server  # noqa: F401  —— 只为触发路径解析
+    p2 = h3.save_calendar({16: 690422}, remielle=package)
+    ok("rmctl 正常时照常写盘", p2["path"] and Path(p2["path"]).is_file(), p2["path"])
+    v2 = struct.unpack("<20I", Path(p2["path"]).read_bytes()[4:84])
+    ok("新值生效", v2[16] == 690422, f"{v2[16]}")
 
-        before_mtime = cal.stat().st_mtime_ns
-        before_bytes = cal.read_bytes()
+    # --- 4b) 式舆「7 间 / 5 间」口径（2026-11-13 用户指出）---
+    #   老式舆 = 7 关；新式舆 = 5 关（第 5 关下面挂 3 个冲击子场 → 表里 8 行）。
+    #   以前直接拿行数当「层」显示，8 行会被读成「8 关的期数」。
+    zones = h3.zones_by_entrance()
+    ent1 = {z["id"]: z for z in zones.get(1, [])}
+    z_old = ent1.get(620011)     # 6 位 id 的 7 间变体：不能因为它编号大就当新式舆
+    # ★ 新式舆的 id **每期都换**（3.4.x=620631/641/651 → 3.5.0=620661/671/681），
+    #   写死 id 的话上游一更新这条就假红。改成按 style 现取：入口 1 里唯一/最新的那个 new。
+    news = [v for v in ent1.values() if v.get("style") == "new"]
+    z_new = max(news, key=lambda v: v["id"]) if news else None
+    z_name = z_new["id"] if z_new else "(入口 1 里没有新式舆)"
+    ok("老式舆 620011 判为 7 关 / old", bool(z_old) and z_old["stages"] == 7 and z_old["style"] == "old",
+       f"{z_old}")
+    ok(f"新式舆 {z_name} 判为 5 关 / new，行数 8", bool(z_new) and z_new["stages"] == 5
+       and z_new["style"] == "new" and z_new["layers"] == 8, f"{z_new}")
+    ok("新式舆关数 ≠ 行数（不能把 8 行说成 8 关）",
+       bool(z_new) and z_new["stages"] != z_new["layers"])
+    # 入口 2/3/4（稳定/纷争/奇袭）不该被打上老/新式舆的标
+    ok("非周期入口不打 old/new 标",
+       all(not z["style"] for idx in (2, 3, 4) for z in zones.get(idx, [])),
+       str([(idx, z["id"], z["style"]) for idx in (2, 3, 4) for z in zones.get(idx, [])][:3]))
+    # 内部占位名不能当下拉里的「名字」
+    ok("占位层名（62001_LayerName1）已过滤掉",
+       all("LayerName" not in n for v in zones.values() for z in v for n in z["names"]),
+       str([n for v in zones.values() for z in v for n in z["names"]][:3]))
 
-        # 直接调端点内用的那段逻辑：rmctl 不应成功，因此不应写盘
-        import hadal as h2
-
-        rm = {"ok": False, "stderr": "simulated"}
-        persisted = None
-        perr = None
-        if not rm.get("ok"):
-            perr = "rmctl 没成功，已跳过写 CALENDAR.bin（磁盘未改动）"
-        else:
-            persisted = h2.save_calendar({16: 690422})
-        ok("rmctl 失败时不写盘（persisted 为空）", persisted is None)
-        ok("rmctl 失败时给出明确原因", perr is not None and "跳过" in perr, str(perr))
-        ok("rmctl 失败后 CALENDAR.bin 字节未变",
-           cal.read_bytes() == before_bytes)
-        ok("rmctl 失败后 CALENDAR.bin mtime 未变",
-           cal.stat().st_mtime_ns == before_mtime)
-
-        # --- 4) 修好 rmctl 后又能正常写（确认不是把功能写死了）---
-        os.environ["RMCTL"] = ""
-        sys.modules.pop("hadal", None)
-        import hadal as h3
-
-        p2 = h3.save_calendar({16: 690422})
-        ok("rmctl 正常时照常写盘", p2["path"] and Path(p2["path"]).is_file(), p2["path"])
-        v2 = struct.unpack("<20I", Path(p2["path"]).read_bytes()[4:84])
-        ok("新值生效", v2[16] == 690422, f"{v2[16]}")
-
-        # --- 4b) 式舆「7 间 / 5 间」口径（2026-11-13 用户指出）---
-        #   老式舆 = 7 关；新式舆 = 5 关（第 5 关下面挂 3 个冲击子场 → 表里 8 行）。
-        #   以前直接拿行数当「层」显示，8 行会被读成「8 关的期数」。
-        zones = h3.zones_by_entrance()
-        ent1 = {z["id"]: z for z in zones.get(1, [])}
-        z_old = ent1.get(620011)     # 6 位 id 的 7 间变体：不能因为它编号大就当新式舆
-        # ★ 新式舆的 id **每期都换**（3.4.x=620631/641/651 → 3.5.0=620661/671/681），
-        #   写死 id 的话上游一更新这条就假红。改成按 style 现取：入口 1 里唯一/最新的那个 new。
-        news = [v for v in ent1.values() if v.get("style") == "new"]
-        z_new = max(news, key=lambda v: v["id"]) if news else None
-        z_name = z_new["id"] if z_new else "(入口 1 里没有新式舆)"
-        ok("老式舆 620011 判为 7 关 / old", bool(z_old) and z_old["stages"] == 7 and z_old["style"] == "old",
-           f"{z_old}")
-        ok(f"新式舆 {z_name} 判为 5 关 / new，行数 8", bool(z_new) and z_new["stages"] == 5
-           and z_new["style"] == "new" and z_new["layers"] == 8, f"{z_new}")
-        ok("新式舆关数 ≠ 行数（不能把 8 行说成 8 关）",
-           bool(z_new) and z_new["stages"] != z_new["layers"])
-        # 入口 2/3/4（稳定/纷争/奇袭）不该被打上老/新式舆的标
-        ok("非周期入口不打 old/new 标",
-           all(not z["style"] for idx in (2, 3, 4) for z in zones.get(idx, [])),
-           str([(idx, z["id"], z["style"]) for idx in (2, 3, 4) for z in zones.get(idx, [])][:3]))
-        # 内部占位名不能当下拉里的「名字」
-        ok("占位层名（62001_LayerName1）已过滤掉",
-           all("LayerName" not in n for v in zones.values() for z in v for n in z["names"]),
-           str([n for v in zones.values() for z in v for n in z["names"]][:3]))
-
-        # --- 4c) ★ 2026-11-28：「下拉里没有的期数」要能手填 ---
-        #   用户报「危局更新了，但我们没对应选项」，朋友要求「自己填写代码，便于最新的时候总能使用」。
-        #   服务端 `modHadalZoneSchedule` 只校验两件事：entrance 合法 + zone 在表里有层，
-        #   **不校验 zone 属于哪个 entrance** —— 所以「表里有、但不属于本入口」必须放行。
-        a_z = h3.all_zones()
-        ok("all_zones 覆盖全部 zone（不只本入口）", len(a_z) >= len({z["id"] for v in zones.values() for z in v}),
-           f"{len(a_z)} 个")
-        ok("all_zones 带入口归属（给软提醒用）",
-           690532 in a_z and a_z[690532]["entrances"] == [16], str(a_z.get(690532)))
-        ok("zone_known 认得表里的 zone", h3.zone_known(690502) is not None)
-        ok("zone_known 对表外的 zone 返回 None（后端据此硬拦）", h3.zone_known(999999) is None)
-        ok("all_zones 的层数与分区视图一致",
-           a_z[620661]["layers"] == 8 and a_z[620661]["stages"] == 5,
-           str({k: a_z[620661][k] for k in ("layers", "stages")}))
-        # ★ 反查入口名不能用 entrance_ids()（它只返回特例 free_training→901），
-        #   否则软提醒里会全写成「未知入口」（2026-11-28 踩到并修）。
-        ok("能反查 zone 挂在哪个入口（690532 → boss_challenge_adversity_1）",
-           h3.entrance_names_for_zone(690532) == ["boss_challenge_adversity_1"],
-           str(h3.entrance_names_for_zone(690532)))
-        ok("zone 反查不会写成「未知入口」（恒等入口也要认得）",
-           h3.entrance_names_for_zone(620661) == ["hadal_zone_scheduled_1"],
-           str(h3.entrance_names_for_zone(620661)))
-        ok("表外 zone 反查返回空（不是报错）", h3.entrance_names_for_zone(999999) == [])
+    # --- 4c) ★ 2026-11-28：「下拉里没有的期数」要能手填 ---
+    #   用户报「危局更新了，但我们没对应选项」，朋友要求「自己填写代码，便于最新的时候总能使用」。
+    #   服务端 `modHadalZoneSchedule` 只校验两件事：entrance 合法 + zone 在表里有层，
+    #   **不校验 zone 属于哪个 entrance** —— 所以「表里有、但不属于本入口」必须放行。
+    a_z = h3.all_zones()
+    ok("all_zones 覆盖全部 zone（不只本入口）", len(a_z) >= len({z["id"] for v in zones.values() for z in v}),
+       f"{len(a_z)} 个")
+    ok("all_zones 带入口归属（给软提醒用）",
+       690532 in a_z and a_z[690532]["entrances"] == [16], str(a_z.get(690532)))
+    ok("zone_known 认得表里的 zone", h3.zone_known(690502) is not None)
+    ok("zone_known 对表外的 zone 返回 None（后端据此硬拦）", h3.zone_known(999999) is None)
+    ok("all_zones 的层数与分区视图一致",
+       a_z[620661]["layers"] == 8 and a_z[620661]["stages"] == 5,
+       str({k: a_z[620661][k] for k in ("layers", "stages")}))
+    # ★ 反查入口名不能用 entrance_ids()（它只返回特例 free_training→901），
+    #   否则软提醒里会全写成「未知入口」（2026-11-28 踩到并修）。
+    ok("能反查 zone 挂在哪个入口（690532 → boss_challenge_adversity_1）",
+       h3.entrance_names_for_zone(690532) == ["boss_challenge_adversity_1"],
+       str(h3.entrance_names_for_zone(690532)))
+    ok("zone 反查不会写成「未知入口」（恒等入口也要认得）",
+       h3.entrance_names_for_zone(620661) == ["hadal_zone_scheduled_1"],
+       str(h3.entrance_names_for_zone(620661)))
+    ok("表外 zone 反查返回空（不是报错）", h3.entrance_names_for_zone(999999) == [])
 
     # --- 5) ★★ 2026-11-02 真事故：判据要求 rmctl 打印 "ok:" ---
     #   上游 HEAD 的 rmctl 成功时**什么都不打印**（"ok: {s}" 是本机未提交的改动）。
@@ -189,11 +185,16 @@ def main() -> int:
         "@echo off\necho error: received negative acknowledgement from server 1>&2\nexit /b 1\n",
     )
 
+    # 测传统源码树的显式控制器覆盖，绝不执行用户安装的控制程序。
+    ctl_root = tmp / "legacy"
+    (ctl_root / "gamesv").mkdir(parents=True)
+    (ctl_root / "gamesv/config.zon").touch()
+    os.environ["REMEILLE"] = str(ctl_root)
     os.environ["RMCTL"] = str(fake_ok)
     sys.modules.pop("server", None)
     import server as srv_silent
 
-    if not srv_silent.rmctl_ready():
+    if not srv_silent.rmctl_ready() or srv_silent.RMCTL != fake_ok:
         ok("（跳过）假 rmctl 没被识别", False, str(fake_ok))
     else:
         r_silent = srv_silent.run_rmctl(["mod-hadal-entrance", "x", "1"])
@@ -204,6 +205,7 @@ def main() -> int:
         os.environ["RMCTL"] = str(fake_fail)
         sys.modules.pop("server", None)
         import server as srv_fail
+        assert srv_fail.RMCTL == fake_fail
         r_fail = srv_fail.run_rmctl(["mod-hadal-entrance", "x", "1"])
         ok("真失败（退出码非 0）仍判失败", r_fail["ok"] is False, str(r_fail.get("code")))
         ok("★ 真失败时把 rmctl 的真实报错带出去（不再只剩「失败」两字）",
@@ -214,7 +216,8 @@ def main() -> int:
     # ======================================================================
     # ★ 2026-12-05：绝境短号（用户朋友：「输 54 直接帮我补齐」）
     # ======================================================================
-    os.environ["SAVE_DIR"] = str(tmp)
+    os.environ["REMEILLE"] = str(package)
+    os.environ["SAVE_DIR"] = str(save)
     import hadal as h3
 
     idxs = h3.adversity_indexes()

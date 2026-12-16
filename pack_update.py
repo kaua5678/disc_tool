@@ -79,6 +79,8 @@ INCLUDE_FILES = [
     #   新端读档、战绩包（/api/battle/pack/*）、重生成资源表全报 ModuleNotFoundError。
     "player_storage.py",
     "gear2_io.py",
+    # 3.5.2 服务端战斗配装侧车（endbattle_*_loadout.json）只读解析
+    "battlestats_io.py",
     # ★★ 2026-12-07：`migrate_legacy.py` 漏在白名单外了 —— server.py 的 /api/bin/upload
     #   会 `import migrate_legacy`（旧端档自动转新端）。用户装完增量包后点「导入 bin」
     #   就会 ModuleNotFoundError。**新增任何被 server 直接 import 的模块都要加进来**，
@@ -95,6 +97,7 @@ INCLUDE_FILES = [
     "online_kick_test.py",
     "skin_test.py",
     "hadal.py",
+    "kaysan_hadal_352.json",  # 无 server/ 源码的 3.5.2 运行包也需要入口及副本表
     # ★ 2026-12-06：新端危局改 .zon 的回归（新端能改危局、只改一行、defaults/ 不写）
     "hadal_new_edition_test.py",
     # ★ 2026-12-09（三）：防「走进死胡同」的回归（重启 / 起服务端 / 判活着 都不许按端分叉）

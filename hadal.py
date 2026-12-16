@@ -61,19 +61,221 @@ Entrance 枚举最大值为 19，所以是 20 个槽位；`OptionalZone` 是 `en
 """
 from __future__ import annotations
 
+import json
 import re
 import struct
 from pathlib import Path
 
+def decode_runtime_log(raw: bytes) -> tuple[str, str, float]:
+    nul_density = raw.count(bytes([0])) / max(1, len(raw))
+    if raw.startswith(bytes([239, 187, 191])):
+        encoding = "utf-8-sig"
+    elif raw.startswith(bytes([254, 255])):
+        encoding = "utf-16-be"
+    elif raw.startswith(bytes([255, 254])) or nul_density > 0.2:
+        encoding = "utf-16-le"
+    else:
+        encoding = "utf-8"
+    text = raw.decode(encoding, errors="replace").replace(chr(0), "")
+    if text.startswith(chr(0xFEFF)):
+        text = text[1:]
+    return text, encoding, nul_density
+
+def decode_hadal_battle_body(raw: bytes) -> dict:
+    """Decode StartHadalZoneBattleCsReq using client352 descriptor fields and XORs."""
+    from pb import decode_fields
+    fields = {no: value for no, wire, value in decode_fields(raw) if wire == 0}
+    required = (2, 5, 6)
+    if not all(no in fields for no in required):
+        raise ValueError("missing required client352 fields")
+    return {"zoneId": int(fields[5]) ^ 12931, "layerIndex": int(fields[2]) ^ 12927, "layerItemId": int(fields[6]) ^ 13499}
+
+
+def parse_live_hadal_log(text: str, runtime_dir: Path | None = None) -> dict:
+    reconcile_re = re.compile(r"calendar entrance (\d+): unavailable zone (\d+) -> (\d+)")
+    capture_re = re.compile(r"battle capture StartHadalZoneBattleCsReq cmd=8746 bytes=(\d+): (\S+)")
+    reconcile, captures, records = [], [], []
+    for line_no, line in enumerate(text.splitlines(), 1):
+        m = reconcile_re.search(line)
+        if m:
+            reconcile.append({"kind": "启动reconcile", "line": line_no, "entrance": int(m.group(1)), "fromZone": int(m.group(2)), "toZone": int(m.group(3))})
+        c = capture_re.search(line)
+        if c:
+            item = {"line": line_no, "bytes": int(c.group(1)), "path": c.group(2), "decoded": False}
+            if runtime_dir is not None:
+                try:
+                    body = decode_hadal_battle_body((Path(runtime_dir) / c.group(2) / "body.pb").read_bytes())
+                    if len((Path(runtime_dir) / c.group(2) / "body.pb").read_bytes()) == item["bytes"]:
+                        item.update(body, decoded=True)
+                except (OSError, ValueError, ImportError):
+                    pass
+            captures.append(item)
+    for item in captures:
+        if item.get("decoded"):
+            records.append({"kind": "开战请求", **{k: item[k] for k in ("zoneId", "layerIndex", "layerItemId")}, "line": item["line"], "capture": item["path"]})
+    return {"readable": True, "reconcile": reconcile, "captures": captures, "records": records}
+
+
+def live_hadal_log_info(runtime_dir: Path | None = None) -> dict:
+    if runtime_dir is None:
+        root = _remielle_root()
+        runtime_dir = (root / "runtime") if root else Path(__file__).resolve().parent.parent / "_scratch" / "client-352" / "our-run" / "runtime"
+    runtime_dir = Path(runtime_dir)
+    for path in sorted(runtime_dir.glob("game-*.err.log"), key=lambda p: p.stat().st_mtime, reverse=True):
+        try:
+            text, encoding, nul_density = decode_runtime_log(path.read_bytes())
+        except OSError:
+            continue
+        parsed = parse_live_hadal_log(text, runtime_dir)
+        if parsed["reconcile"] or parsed["captures"]:
+            return {**parsed, "path": str(path), "encoding": encoding, "nulDensity": nul_density, "runtimeEvidence": "启动日志reconcile可能被运行期ModHadalZoneSchedule改变；battle capture是实际请求"}
+    return {"readable": False, "records": [], "reconcile": [], "captures": [], "reason": "现役 gamesv 日志读不到入口同步/开战 zone 与 layer；不能用磁盘值代替内存值。"}
+
+
 ROOT = Path(__file__).resolve().parent
 CALENDAR_NAME = "CALENDAR.bin"
+
+# Nanoka 中文危局：按 modes[].id + stage_num 对齐 ZoneInfo 的怪物键，不能按短号映射。
+# 01–53 取计算器 data/raw/bosses/zh；54–57 取 static.nanoka.cc/zzz/3.5.2+21242081/zh/boss/{id}.json。
+# 6905411 第一关 name 是占位符，取 monster_list 中 40020 的本体名。保留异构后缀。
+BOSS_NAMES_ZH = {
+    "Awakener": "魇缚者·叶释渊",
+    "ClonedBlackWolf": "复写体·猎血清道夫",
+    "ComplexCorrupted": "未知复合侵蚀体",
+    "Cottus": "初生死路屠夫",
+    "CottusGrey": "死路屠夫",
+    "GirReborn": "基塔布鲁·滞变畸兽",
+    "GirReborn_HC": "异构·基塔布鲁·滞变畸兽",
+    "Girtablu": "基塔布鲁",
+    "Girtablu_HC": "异构·基塔布鲁",
+    "GraymaneCenturion": "猎血清道夫",
+    "HollowHeretics": "异构·以太异体·特里薇亚",
+    "HollowVenger": "以太异体·特里薇亚",
+    "IsoldetheDefiler": "「亵渎者」",
+    "Larval": "库萨里库",
+    "Larval_EX": "异构·库萨里库",
+    "MentorMevorakh": "秽息司祭",
+    "Mutant": "焚昼余火·法厄同",
+    "Mutant_HC": "异构·焚昼余火·法厄同",
+    "NamelessOne": "秽息妖鬼·名可名",
+    "NotoriousCottus": "恶名·死路屠夫",
+    "NotoriousMarionette": "恶名·冥宁芙",
+    "NotoriousPompey": "恶名·庞培",
+    "SacrificeBringer": "牲鬼·布林格",
+    "SymbioticEtherealSinner": "熔狱行赭",
+    "Transgressor": "新生之结·无名容盏",
+    "TyphonDestroyer": "自律强袭单位·「提丰·破坏者型」",
+    "TyrantPompey": "「霸主侵蚀体·庞培」",
+    "VeritasPress": "「真理号」",
+    "Vesper": "叛律孤歌·薇斯珀",
+    "Vessel": "太初梦魇·「始主」",
+    "WanderingHunter": "彷徨猎手",
+}
 
 # Entrance 枚举里「不对应真实入口」的空位（源码注释写了 12/15 是 spacer）
 SPACER_INDEXES = {12, 15}
 
+# ★★ 2026-12-13：kaysanrooms 3.5.2 运行包（our-run）只有 bin/defaults/runtime/scripts，
+#   **没有源码和 assets**。入口枚举 / Calendar 默认值 / ZoneInfoTemplateTb 全都被编进
+#   remielle-gamesv.exe，运行包里读不到 —— hadal 面板会整块空掉。
+#   这份 JSON 是从上游 server/ 源码逐项抽出来的真实 3.5.2 数据（599 行 / 200 个 zone），
+#   由打包流程随 hadal.py 一起发出去；数据来源与哈希也写在文件里。
+KAYSAN_DATA_NAME = "kaysan_hadal_352.json"
+_KAYSAN_DATA_CACHE: dict | None = None
+
+
+def _is_kaysan_root(p: Path | None) -> bool:
+    import locate
+    return p is not None and locate.is_kaysan_package(Path(p))
+
+
+def _kaysan_data() -> dict:
+    """加载 `kaysan_hadal_352.json`（静态 3.5.2 数据）。失败返回 {}。"""
+    global _KAYSAN_DATA_CACHE
+    if _KAYSAN_DATA_CACHE is not None:
+        return _KAYSAN_DATA_CACHE
+    p = ROOT / KAYSAN_DATA_NAME
+    try:
+        data = json.loads(p.read_text(encoding="utf-8-sig"))
+    except (OSError, json.JSONDecodeError, UnicodeDecodeError):
+        data = {}
+    _KAYSAN_DATA_CACHE = data if isinstance(data, dict) else {}
+    return _KAYSAN_DATA_CACHE
+
+
+
+def _kaysan_zone_rows_from_json() -> list[dict]:
+    data = _kaysan_data()
+    pool = data.get("namePool") or []
+    out: list[dict] = []
+    for item in (data.get("zones") or []):
+        try:
+            zid, eid, layer = int(item[0]), int(item[1]), int(item[2])
+            ni = int(item[3]) if len(item) > 3 else -1
+            name = str(pool[ni]) if 0 <= ni < len(pool) else ""
+        except (TypeError, ValueError, IndexError):
+            continue
+        out.append({"id": zid, "name": name, "layerIndex": layer,
+                    "entranceId": eid, "baseZoneId": 0})
+    return out
+
+
+def _parse_entrance_enum(text: str) -> dict[int, str]:
+    """从 Calendar.zig 文本里抽 Entrance 枚举（name = index）。"""
+    body = re.search(r"pub const Entrance = enum\(u32\) \{(.*?)\n    \};", text, re.S)
+    out: dict[int, str] = {}
+    if body:
+        for em in re.finditer(r"^\s*([a-z_][a-z0-9_]*)\s*=\s*(\d+),", body.group(1), re.M):
+            out[int(em.group(2))] = em.group(1)
+    return out
+
+
+def _kaysan_calendar_meta(remielle: Path | None) -> tuple[int, dict[int, str], dict[int, int], dict[str, int]] | None:
+    """kaysan 的 (save_version, {下标: 入口名}, {下标: 默认 zone}, {入口名: entrance_id})。
+
+    有源码就解析源码（上游包 / 开发树，跟随上游更新）；只有运行包就回落到静态 JSON。
+    两者都缺 → None。
+    """
+    if not _is_kaysan_root(remielle):
+        return None
+    cal = _kaysan_data().get("calendar") or {}
+    src = remielle / "server"
+    if src.is_dir():
+        p = src / "gamesv" / "src" / "logic" / "Calendar.zig"
+        try:
+            text = p.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            text = ""
+        if text:
+            m = re.search(r"const save_version: u32 = (\d+);", text)
+            if m:
+                names = _parse_entrance_enum(text)
+                defaults: dict[int, int] = {}
+                name_to_idx = {nm: i for i, nm in names.items()}
+                for dm in re.finditer(
+                    r"ez\[Entrance\.([a-z_][a-z0-9_]*)\.toIndex\(\)\]\s*=\s*@enumFromInt\((\d+)\);",
+                    text,
+                ):
+                    idx = name_to_idx.get(dm.group(1))
+                    if idx is not None:
+                        defaults[idx] = int(dm.group(2))
+                # 仅当源码与快照匹配时采用上游首次启动修正后的默认值。
+                if defaults == dict(cal.get("rawDefaults", [])) and cal.get("defaults"):
+                    defaults = dict(cal["defaults"])
+                return int(m.group(1)), names, defaults, _parse_to_entrance_id(text)
+    if not cal.get("entrances"):
+        return None
+    names = {slot: name for name, slot, eid in cal["entrances"]}
+    ids = {name: eid for name, slot, eid in cal["entrances"]}
+    return int(cal["saveVersion"]), names, dict(cal["defaults"]), ids
+
+
 
 def _legacy_root() -> Path | None:
-    """旧端（remielle-legacy）源码根：**只有它**才有 gamesv / Calendar.zig。
+    """旧端根（remielle-legacy / kaysanrooms 3.5.2 都算旧端）。
+
+    旧端才有 gamesv / Calendar.zig / rmctl / CALENDAR.bin；kaysanrooms 的**运行包**
+    不带源码，但仍按旧端处理（判据见 `_is_kaysan_root`）。
 
     ★★★ 2026-12-06 用户报的 bug：「危局面板整块是空的 / 选不了期数」。
       根因：新端（cecilia）**没有 gamesv 目录**，也就没有 Calendar.zig —— 入口枚举和
@@ -108,6 +310,10 @@ def _legacy_root() -> Path | None:
     for p in cands:
         try:
             if (p / "gamesv" / "src" / "logic" / "Calendar.zig").is_file():
+                return p
+            # ★ 2026-12-13：kaysanrooms 运行包没有源码，但它**是旧端（gamesv/rmctl/CALENDAR.bin）**，
+            #   不能因为读不到 Calendar.zig 就当成“没有旧端”。上游包则源码在 <包>/server 下。
+            if _is_kaysan_root(p):
                 return p
         except OSError:
             continue
@@ -207,6 +413,11 @@ def is_new_edition_root(remielle: Path | None) -> bool:
     """
     if remielle is None:
         return False
+    # ★★★ kaysanrooms 3.5.2 是**旧端**（gamesv + rmctl + CALENDAR.bin），只是运行包不带源码。
+    #   以前这里只看 gamesv/Calendar.zig → our-run 被判成新端 → save_calendar 直接拒绝、
+    #   entrance_names 也去读 cecilia 的 Configuration.zig（根本没有）→ 危局面板整块空。
+    if _is_kaysan_root(remielle):
+        return False
     try:
         return not (remielle / "gamesv" / "src" / "logic" / "Calendar.zig").is_file()
     except OSError:
@@ -216,16 +427,22 @@ def is_new_edition_root(remielle: Path | None) -> bool:
 def _zone_source(remielle: Path) -> tuple[str, Path]:
     """这个 remielle 目录的 zone 表在哪一代、在哪个文件。
 
-    legacy : assets/filecfg/ZoneInfoTemplateTb.zon（文本 zon）
+    legacy : assets/filecfg/ZoneInfoTemplateTb.zon（文本 zon；kaysan 上游包在 <包>/server 下）
+    kaysan-static : 运行包没有 assets → 随包的 kaysan_hadal_352.json
     remielle2（现名 cecilia）: assets/TemplateTb/ZoneInfoTemplateTb.bin（FlatBuffers）
     """
-    zon = remielle / "assets" / "filecfg" / "ZoneInfoTemplateTb.zon"
-    if zon.is_file():
-        return "legacy", zon
+    # kaysan 上游包 / 直接指到 server/：源码树用 filecfg/*.zon
+    for cand in (remielle, remielle / "server"):
+        zon = cand / "assets" / "filecfg" / "ZoneInfoTemplateTb.zon"
+        if zon.is_file():
+            return "legacy", zon
+    # kaysan 运行包（our-run，没有 assets）：用随包发布的静态 3.5.2 数据
+    if _is_kaysan_root(remielle) and _kaysan_data().get("zones"):
+        return "kaysan-static", ROOT / KAYSAN_DATA_NAME
     tbin = remielle / "assets" / "TemplateTb" / "ZoneInfoTemplateTb.bin"
     if tbin.is_file():
         return "cecilia", tbin
-    return "", zon
+    return "", remielle / "assets" / "filecfg" / "ZoneInfoTemplateTb.zon"
 
 
 def _zone_rows(remielle: Path) -> list[dict]:
@@ -257,6 +474,9 @@ def _zone_rows(remielle: Path) -> list[dict]:
                 "baseZoneId": int(bz.group(1)) if bz else 0,
             })
         return out
+    if kind == "kaysan-static":
+        # 运行包（our-run）没有 assets：用随包发布的真实 3.5.2 静态数据。
+        return _kaysan_zone_rows_from_json()
     if kind == "cecilia":
         try:
             import template_tb as tb
@@ -306,7 +526,12 @@ def _parse_calendar_zig(remielle: Path) -> tuple[int, dict[int, int]] | None:
 
     直接读源码而不是硬编码：版本升级时上游会平移这些 id（3.3.4→3.4.1 就整体挪过），
     硬编码必然过期。解析失败返回 None，由调用方降级。
+
+    ★ kaysanrooms 运行包没有源码 → 回落到随包的 `kaysan_hadal_352.json`（真实 3.5.2 数据）。
     """
+    meta = _kaysan_calendar_meta(remielle) if _is_kaysan_root(remielle) else None
+    if meta is not None:
+        return int(meta[0]), dict(meta[2])
     p = remielle / "gamesv" / "src" / "logic" / "Calendar.zig"
     try:
         text = p.read_text(encoding="utf-8", errors="replace")
@@ -349,20 +574,28 @@ def is_server_running(log_dir: Path | None = None) -> bool:
       （新端 TCP 12401+20501 / 旧端 UDP 20501+15810）。
     """
     try:
-        from launch import server_running as _sr
-        return bool(_sr())
-    except Exception:  # noqa: BLE001
+        from launch import server_running
+        return server_running(_remielle_root())
+    except (ImportError, OSError):
         return False
 
 
-def calendar_path() -> Path | None:
+def calendar_path(remielle: Path | None = None) -> Path | None:
     """CALENDAR.bin 的路径。
 
     ★ 不要直接拿 config.json 的 save_dir 拼路径：那是「在作者机器上」的绝对路径，
       copy 到别人机器上很可能指向不存在的目录，然后 save_calendar 会在那里
       mkdir 出一棵空树（甚至撞权限 → 拒绝访问）。这里一律走 locate.resolve_paths，
       它对「配的路径是否真实存在」做过校验，不存在就自动扫盘。
+
+    显式选中的 kaysan 包必须使用本包 runtime，不能被全局 SAVE_DIR 带偏。
     """
+    if remielle is not None:
+        root = Path(remielle)
+        if _is_kaysan_root(root):
+            return root / "runtime" / "Persistent" / "LocalStorage" / CALENDAR_NAME
+        # 非 kaysan 的显式根保持旧行为（继续走下面的全局 SAVE_DIR / locate 解析）。
+
     import json
     import os
 
@@ -384,7 +617,10 @@ def calendar_path() -> Path | None:
     if not save_dir:
         rem = _remielle_root()
         if rem:
-            save_dir = str(rem / "Persistent" / "LocalStorage")
+            if _is_kaysan_root(rem):
+                save_dir = str(rem / "runtime" / "Persistent" / "LocalStorage")
+            else:
+                save_dir = str(rem / "Persistent" / "LocalStorage")
     return Path(save_dir) / CALENDAR_NAME if save_dir else None
 
 
@@ -400,7 +636,8 @@ def load_current(remielle: Path | None = None) -> dict:
 
     disk: dict[int, int] = {}
     disk_ok = False
-    path = calendar_path()
+    # ★ 显式根优先（kaysan：<pkg>/runtime/Persistent/LocalStorage；不让全局 config 带偏）
+    path = calendar_path(remielle)
     if path and path.exists():
         try:
             raw = path.read_bytes()
@@ -434,13 +671,20 @@ def load_current(remielle: Path | None = None) -> dict:
 def entrance_names(remielle: Path | None = None) -> dict[int, str]:
     """入口下标 → 入口名（如 16 = boss_challenge_adversity_1）。
 
-    ★★★ 2026-12-06：新端（cecilia）没有 gamesv/Calendar.zig，以前这里直接返回 {}，
-      于是 `/api/hadal/info` 的 entries 为空、危局面板整块点不了。
-      现在：① 先进口**有 gamesv 的那份源码**（两代同装时就是旧端；两端入口下标是同一套）
-            ② 没有才用新端自己的 `src/Configuration.zig`
-            ③ 都没有才回落到传入的 remielle（老行为，兼容只放了一份源码的机器）。
+    入口枚举必须跟随显式选择的端：新端的 `free_training` 是 901，旧端是 0。
+    两端并存时先按传入/解析出的当前端取枚举，再用另一端作为缺失源码时的补充。
     """
-    base = _legacy_root() or remielle or _remielle_root()
+    selected = remielle or _remielle_root()
+    # kaysanrooms（旧端，但运行包不带源码）：源码枚举或静态 JSON 二选一。
+    if selected is not None and _is_kaysan_root(selected):
+        meta = _kaysan_calendar_meta(selected)
+        if meta is not None and meta[1]:
+            return dict(meta[1])
+    if selected is not None and is_new_edition_root(selected):
+        _, names, _defaults = _new_edition_entrances(selected)
+        if names:
+            return names
+    base = _legacy_root() or selected
     if base is not None:
         parsed = _parse_calendar_zig(base)
         if parsed:
@@ -450,11 +694,7 @@ def entrance_names(remielle: Path | None = None) -> dict[int, str]:
                 text = p.read_text(encoding="utf-8", errors="replace")
             except OSError:
                 text = ""
-            body = re.search(r"pub const Entrance = enum\(u32\) \{(.*?)\n    \};", text, re.S)
-            out: dict[int, str] = {}
-            if body:
-                for em in re.finditer(r"^\s*([a-z_][a-z0-9_]*)\s*=\s*(\d+),", body.group(1), re.M):
-                    out[int(em.group(2))] = em.group(1)
+            out = _parse_entrance_enum(text) if text else {}
             if out:
                 return out
 
@@ -554,6 +794,94 @@ def zone_known(zone_id: int, remielle: Path | None = None) -> dict | None:
     return all_zones(remielle).get(int(zone_id))
 
 
+def zones_without_entrance(remielle: Path | None = None) -> list[dict]:
+    """List template zones whose entrance id is absent from Calendar's entrance table."""
+    names = entrance_names(remielle)
+    to_id = entrance_ids(remielle)
+    entrance_ids_set = {to_id.get(name, index) for index, name in names.items()}
+    grouped: dict[tuple[int, int], int] = {}
+    for row in _zone_rows(remielle or _remielle_root()):
+        eid = int(row["entranceId"])
+        if eid not in entrance_ids_set:
+            key = (int(row["id"]), eid)
+            grouped[key] = grouped.get(key, 0) + 1
+    return [{"id": zid, "entranceId": eid, "layers": layers, "stages": layers}
+            for (zid, eid), layers in sorted(grouped.items())]
+
+
+def _zone_family(zone_id: int) -> int:
+    """Calendar.zig:33-37 的 zoneFamily：反复除 10 直到 < 100。"""
+    family = int(zone_id)
+    while family >= 100:
+        family //= 10
+    return family
+
+
+def _decimal_digits(zone_id: int) -> int:
+    """Calendar.zig:39-44 的 decimalDigits：十进制位数（0 算 1 位）。"""
+    digits = 1
+    remaining = int(zone_id)
+    while remaining >= 10:
+        remaining //= 10
+        digits += 1
+    return digits
+
+
+def reconcile_warnings(remielle: Path | None = None) -> dict[str, dict[str, int]]:
+    """Map selectable zones to the value Calendar.reconcileWithTemplates() would substitute.
+
+    ★ 2026-12-13（y160）：以前拿 defaults[index] 当所有非法候选 zone 的替换值，
+      entrance 16 的 100 个键因此全错。规则必须以 Calendar.zig:8-31 为准，
+      **逐 previous zone 重算**（不能拿「默认值」反推）：
+
+      1. 该 entrance 下存在 zone_id == previous 的模板行 → found，不预警；
+      2. 否则替换值 = 同 entrance_id + 同 zoneFamily + 同 decimalDigits
+         的表项里 max(zone_id)；
+      3. 没有候选 → replacement == 0，不预警（不是回落到 defaults）。
+    """
+    if not _is_kaysan_root(remielle):
+        return {}
+    data = _kaysan_data().get("calendar") or {}
+    if not data.get("reconcile"):
+        return {}
+    names = entrance_names(remielle)
+    ids = entrance_ids(remielle)
+    all_rows = _zone_rows(remielle)
+    by_entrance: dict[int, list[int]] = {}
+    for row in all_rows:
+        by_entrance.setdefault(int(row["entranceId"]), []).append(int(row["id"]))
+    # 候选 previous：资源表里的全部 zone（任何一期的旧存档都可能留在槽里），
+    # 外加 Calendar.init 的历史默认值（rawDefaults，可能已不在表里）。
+    candidate_zones = sorted({int(row["id"]) for row in all_rows})
+    raw_defaults = dict(data.get("rawDefaults") or [])
+    warnings: dict[str, dict[str, int]] = {}
+    for index, entrance_name in names.items():
+        if not entrance_name.startswith("boss_challenge_"):
+            continue
+        entrance_id = ids.get(entrance_name, index)
+        rows = by_entrance.get(entrance_id, [])
+        if not rows:
+            continue
+        valid = set(rows)
+        candidates = list(candidate_zones)
+        raw = int(raw_defaults.get(index, 0) or 0)
+        if raw:
+            candidates.append(raw)
+        for previous in sorted(set(candidates)):
+            if previous in valid:
+                continue  # found = true → Calendar.zig 保持原值
+            family = _zone_family(previous)
+            digits = _decimal_digits(previous)
+            replacements = [z for z in rows
+                            if _zone_family(z) == family and _decimal_digits(z) == digits]
+            if not replacements:
+                continue  # 没有候选 → replacement = 0，不产生预警
+            replacement = max(replacements)
+            if replacement:
+                warnings.setdefault(str(index), {})[str(previous)] = int(replacement)
+    return warnings
+
+
 def zones_by_entrance(remielle: Path | None = None) -> dict[int, list[dict]]:
     """按入口列出所有可选 zone。
 
@@ -602,7 +930,7 @@ def zones_by_entrance(remielle: Path | None = None) -> dict[int, list[dict]]:
                 nm2 = re.sub(r"^Monster_", "", nm2)
                 nm2 = re.sub(r"^LayerName\d+$", "", nm2)
                 if nm2:
-                    names.append(nm2)
+                    names.append(BOSS_NAMES_ZH.get(nm2, nm2))
             # ★ layers = 表里的行数；stages = 真正有几「关」（layer_index 去重）。
             #   2026-11-13 用户指出「老式舆 7 间、新式舆 5 间」：新式舆的第 5 关下面还挂 3 个
             #   冲击子场，所以行数是 8 而关数是 5。只显示「8 层」会让人误以为期数是 8 关。
@@ -868,6 +1196,10 @@ def entrance_ids(remielle: Path | None = None) -> dict[str, int]:
     remielle = remielle or _remielle_root()
     if not remielle:
         return {}
+    if _is_kaysan_root(remielle):
+        meta = _kaysan_calendar_meta(remielle)
+        if meta is not None:
+            return dict(meta[3])
     p = remielle / "gamesv" / "src" / "logic" / "Calendar.zig"
     try:
         text = p.read_text(encoding="utf-8", errors="replace")
@@ -1386,26 +1718,34 @@ def save_calendar(updates: dict[int, int], remielle: Path | None = None) -> dict
       所以这里直接**拒绝写盘并说清怎么做**，别默默写一个新端不认的 84 字节文件 ——
       那会让用户以为「已经改好、重启就生效」，实际新端重启后读的是它自己的 .zon，白改。
       （旧端仍然照原样写 CALENDAR.bin。）
+
+    ★★★ kaysanrooms 3.5.2（旧端，第三方分支）：
+      · 文件在 `<pkg>/runtime/Persistent/LocalStorage/CALENDAR.bin`（显式根优先，绝不读全局）；
+      · 格式 = u32 save_version(0) + 20 × u32（Entrance 下标 0..19）= 84 字节；
+      · `defaults` 用 JSON 里「上游首次 reconcileWithTemplates() 后」的真实值；
+      · 磁盘值原样保留、跨入口值照写（重启后的重放由 server.py 负责，工具不在这里重算/拒绝）。
     """
     if is_new_edition_root(remielle or _remielle_root()):
         raise RuntimeError(
             "新端（cecilia）没有 CALENDAR.bin 这套机制：入口 → 期数是编译期常量"
             "（src/Configuration.zig 的 EntranceId + defaults/cecilia.zon 的 .hadal.zones），"
-            "服务端不会读这个文件。要改期数请直接改 defaults/cecilia.zon 再重启服务端。"
+            "服务端不会读这个文件。要改期数请改工作目录的 cecilia.zon 再重启服务端。"
         )
-    # 入口/默认值优先取**有 gamesv 的那份源码**（新端没有 Calendar.zig，见 _legacy_root）
-    base = _legacy_root() or remielle or _remielle_root()
+    # 显式传入的端根优先；未指定时才从配置中发现旧端源码。
+    base = remielle or _remielle_root() or _legacy_root()
     parsed = _parse_calendar_zig(base) if base else None
     if not parsed:
         raise RuntimeError("读不到 remielle 的 Calendar.zig（找不到 save_version 和默认值）")
     version, defaults = parsed
 
-    path = calendar_path()
+    # ★ 显式根优先：kaysan 的 CALENDAR.bin 固定在 <pkg>/runtime/Persistent/LocalStorage，
+    # 不受全局配置影响。
+    path = calendar_path(base)
     if not path:
         raise RuntimeError("找不到存档目录（config.json 的 save_dir / locate 都没给出）")
 
     # 当前值 = 磁盘（若可读）→ 默认值
-    state = load_current(remielle)
+    state = load_current(base)
     zones = dict(state["defaults"])
     zones.update(state["disk"])
     zones.update({int(k): int(v) for k, v in updates.items()})

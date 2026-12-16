@@ -82,12 +82,7 @@ def main() -> int:
     import app as app_mod  # noqa: E402
     import launch  # noqa: E402
 
-    # ---------------- ⓪ 重启服务端：不分端、有兜底（2026-12-09（三）用户拍板） ----------------
-    #   用户原话：「咋还有旧端分支啊……你没有兜底也没有适配，为什么要走进死胡同美其名曰备选方案？」
-    #   ⇒ 这条链**不许再出现「按端选路」**。以前是
-    #        if not _is_new: return restart_server_legacy(root)   # → zig build serve-all
-    #   猜错端就整件事失败；猜对了也只是什么都没做。现在只按事实：进程名全列、exe 找/编、
-    #   端口 20501|12401 判就绪。下面四条钉死它。
+    # 三种布局分别启动。运行包不能落入旧源码 serve-all 或全局停服逻辑。
     if True:
         import inspect as _insp
         import remielle_patch as rp  # noqa: E402
@@ -95,18 +90,23 @@ def main() -> int:
 
         _names = rp._server_process_names()
         ok("★ 服务端进程名不按端挑：三个名字全要（cecilia / remielle / remielle-gamesv）",
-           _names == ["cecilia", "remielle", "remielle-gamesv"], str(_names))
+           {"cecilia", "remielle", "remielle-gamesv", "gamesv", "sdksv", "dpsv"} <= set(_names), str(_names))
         ok("★ list_server_processes 只读且不抛（列不出就是空表）",
            isinstance(rp.list_server_processes(_P(ROOT) / "_no_such_dir_"), list), "")
 
         _rs_full = _insp.getsource(rp.restart_server)
-        # 只看**函数体**（docstring 里在讲「以前那条 serve-all 分支是什么、为什么删掉」）
         _rs = _rs_full.split('"""')[-1]
-        ok("★ restart_server 里没有「旧端分支」（不许再调 serve-all / 别的重启函数）",
-           "serve-all" not in _rs and "restart_server_legacy" not in _rs
-           and "_is_new" not in _rs, "see restart_server")
-        ok("★ restart_server 不再按端挑函数（没有 detect_edition / edition 判据）",
-           "detect_edition" not in _rs and "EDITION_NEW" not in _rs, "see restart_server")
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as td_pkg:
+            pkg = Path(td_pkg)
+            (pkg / "bin").mkdir()
+            (pkg / "bin/remielle-gamesv.exe").touch()
+            with patch.object(rp, "stop_server") as stop, patch.object(rp, "restart_kaysan_package",
+                    return_value={"ok": True}) as restart_pkg:
+                result = rp.restart_server(pkg, game_root=pkg.parent)
+                ok("运行包重启走本包脚本，不调用通用停服",
+                   result.get("ok") and restart_pkg.call_count == 1 and not stop.called)
+                ok("重启传递当前游戏根", restart_pkg.call_args.kwargs.get("game_root") == pkg.parent)
         ok("★ 整个 remielle_patch 里再没有 restart_server_legacy / *_new_edition 这种分叉",
            not hasattr(rp, "restart_server_legacy")
            and not hasattr(rp, "restart_server_new_edition"), "")
@@ -138,11 +138,13 @@ def main() -> int:
         ok("★ /api/server/restart 不再按 detect_edition 二选一",
            'if str(detect_edition(root)).lower() not in ("cecilia", "remielle2")' not in _sv, "")
 
-        # server_console：起服务端也只有一条路
         import server_console as _sc
-        _bsc = _insp.getsource(_sc.build_server_cmd)
-        ok("★ server_console 里没有 serve-all 分支（cecilia 的 build.zig 根本没这个 step）",
-           "serve-all" not in _bsc.split('"""')[-1], "see build_server_cmd")
+        with tempfile.TemporaryDirectory() as td_src:
+            src = Path(td_src)
+            (src / "gamesv").mkdir()
+            (src / "build.zig").touch()
+            ok("只有旧源码树走 serve-all",
+               _sc.build_server_cmd(Path("zig.exe"), src) == ["zig.exe", "build", "serve-all"])
 
 
     # ---------------- ① 纯函数 ----------------
@@ -441,8 +443,11 @@ def main() -> int:
         import contextlib
         calls: dict[str, str] = {}
         saved = (launch.server_running, launch.run_zig_build, launch.start_server,
-                 launch.open_client)
+                 launch.open_client, launch.load_cfg)
         try:
+            # 显式选择隔离的 cecilia 安装，去掉 service_script 不再等于选择新端。
+            (fake / "cecilia-bootstrap.exe").touch()
+            launch.load_cfg = lambda: {"remielle": str(newroot), "game_root": str(fake)}
             launch.server_running = lambda *a, **k: True      # 假装服务端在跑
             launch.run_zig_build = lambda *a, **k: calls.setdefault("build", "called") and False
             launch.start_server = lambda *a, **k: calls.setdefault("server", "called") and True
@@ -480,7 +485,7 @@ def main() -> int:
                "build" in calls, f"calls={calls}")
         finally:
             (launch.server_running, launch.run_zig_build, launch.start_server,
-             launch.open_client) = saved
+             launch.open_client, launch.load_cfg) = saved
     finally:
         if proc is not None:
             stop_server(proc)

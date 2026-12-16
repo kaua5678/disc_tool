@@ -232,19 +232,14 @@ def find_game_root(remielle: Path, cfg: dict | None = None) -> Path:
 
 
 def find_client(game_root: Path, cfg: dict | None = None) -> tuple[Path | None, str]:
-    """返回 (要执行的文件, 说明)。
+    """Kaysan 整包固定走自己的启动器；其它安装保留原来的白名单。"""
+    selected = (cfg or {}).get("remielle")
+    if selected and locate.is_kaysan_package(Path(selected)):
+        exe = game_root / "kaysan.exe"
+        if exe.is_file():
+            return exe, "kaysanrooms 3.5.2 客户端"
+        return None, "未找到 kaysan.exe，请先用原包 Play.cmd 完成 3.5.2 客户端安装"
 
-    ★★ 本机有**两条互斥的启动链**（2026-12-06 用户说明，别再混用）：
-      · kaysan.exe  → 注入 zzzanalpromax.dll（战斗日志，给战绩卡用）
-      · go2k.bat / cecilia-bootstrap.exe → 注入 harp.dll（连 cecilia 私服，玩游戏必须用这条）
-      **两者不能同时用**（两个 loader 各注一份补丁，必冲突）。
-
-    自动启动只支持新端：cecilia-bootstrap.exe；找不到就明确报错。
-    旧端 remielle.exe、kaysan 与原版游戏都不再作为自动兜底。
-
-    config.json 的 client_exe 仍然可以覆盖（本机专属）。写相对游戏根或绝对路径都行；
-    文件不存在就当没配、回退自动探测（并在终端说一句）。
-    """
     forced = str((cfg or {}).get("client_exe") or "").strip()
     if forced:
         cand = Path(forced)
@@ -259,7 +254,7 @@ def find_client(game_root: Path, cfg: dict | None = None) -> tuple[Path | None, 
         else:
             print(f"[!] config.json 的 client_exe 指向 {cand}，但文件不存在 —— 回退自动探测")
 
-    # 旧端已彻底退役，自动启动只认 cecilia bootstrap。
+    # 非 Kaysan 包不自动启用 kaysan。
     # 找不到就停下：旧 remielle.exe、kaysan 和原版游戏都不能冒充可用启动链。
     cand = game_root / "cecilia-bootstrap.exe"
     if cand.is_file():
@@ -358,6 +353,8 @@ def detect_edition(remielle: Path | None = None) -> str:
         return "legacy"
     if is_new:
         return locate.EDITION_NEW
+    if locate.is_kaysan_package(Path(target)):
+        return locate.EDITION_LEGACY
 
     # ★★★ 2026-12-07（下）：朋友发来截图「[*] 服务端 : 没在跑」，可他的服务端明明开着。
     #   根因：两代同时装着时 `config.remielle` 常常还指着**旧端源码**（留着查旧档），
@@ -409,7 +406,9 @@ def server_running(remielle: Path | None = None, edition: str | None = None) -> 
         ④ launch.py 直接 return 1 —— 服务端没起、客户端也没开 = 「编完了又进不去游戏」
       所以判端 + 端口这件事只能有一份实现。
     """
-    # ★★★ 2026-12-09（三）：**这里也不再按端分支**。
+    if remielle and locate.is_kaysan_package(Path(remielle)):
+        return locate.active_kaysan_root() == Path(remielle).resolve()
+    # 其余安装沿用 TCP 就绪判断。
     #   以前：判成新端就去问 TCP 20501+12401，判成旧端就去问 UDP 20501+15810。
     #   判端一错（两代同装时 config.remielle 还指着旧端目录、或目录里放的是整合包）
     #   就会去问一组**永远不会有人监听**的端口 → 永远「没在跑」→
@@ -483,16 +482,17 @@ def run_zig_build(zig: str, remielle: Path) -> bool:
         print(f"[!] zig build 退出码 {rc}（看上面 zig 的报错）")
         return False
     print(f"[+] 编译完成，用时 {time.time() - t0:.1f}s")
-    # ★★★ 2026-12-09（三）：编译完只报一件事 —— 服务端 exe 在哪、在不在。
-    #   以前按端分支：新端印 cecilia、旧端印 rmctl（旧端专属产物，cecilia 目录永远没有，
-    #   会一直印「缺失!」把人误导成「没编译成功」）。
-    exe = None
     try:
-        exe = locate.server_exe_in(remielle)
+        if locate.edition_of(remielle) == locate.EDITION_NEW:
+            artifact = locate.server_exe_in(remielle)
+            expected = remielle / "zig-out" / "bin" / "cecilia.exe"
+        else:
+            artifact = locate.rmctl_in(remielle)
+            expected = artifact
     except Exception:  # noqa: BLE001
-        exe = None
-    print(f"    服务端: {exe or (remielle / 'zig-out' / 'bin' / 'cecilia.exe')}"
-          f"  {'OK' if exe else '缺失!'}")
+        artifact = None
+        expected = remielle / "zig-out" / "bin" / "rmctl.exe"
+    print(f"    服务端构建产物: {artifact or expected}  {'OK' if artifact and artifact.is_file() else '缺失'}")
     return True
 
 
@@ -714,6 +714,124 @@ def open_client(game_root: Path, exe: Path, extra_args: list[str] | None = None)
         return False
 
 
+# ---------------------------------------------------------------- 3.5.2 打包运行时（多 exe）
+# ★★ 2026-12-13：kaysanrooms 3.5.2 不再是「源码树 + zig build + 单 exe」那套，而是
+#   our-run 这种**打包运行时**：bin/ 下 dpsv/sdksv/gamesv 三个 exe + 一个 Python 资源镜像，
+#   由 scripts/Start-Services.ps1 一把拉起，Play.ps1 再起客户端和 Watch-Game.ps1（关游戏自动停）。
+#   选中包后由目录结构确定脚本，不能信任上一次安装留下的 service_script：
+#     · 起服务端 = 调 Start-Services.ps1（四个服务 + 就绪等待）
+#     · 起客户端 = 仍由 launch.py 带 config.json 的 client_args（用户明确不能丢）
+#     · 关游戏自动停 = 起 Watch-Game.ps1（和 Play.ps1 同一条链）
+
+
+def package_service_script(cfg: dict) -> Path | None:
+    """优先按实际选中包找；遗留的 service_script 不允许覆盖其他安装。"""
+    selected = str(cfg.get("remielle") or "").strip()
+    if selected:
+        root = Path(selected)
+        if not locate.is_kaysan_package(root):
+            return None
+        p = root / "scripts/Start-Services.ps1"
+    else:
+        p = Path(str(cfg.get("service_script") or "").strip())
+    return p if p.is_file() else None
+
+
+def start_package_services(script: Path, game_root: Path, wait_s: int = 90) -> bool:
+    """调 Start-Services.ps1 起四个服务。脚本自己会等到就绪（内部 30 秒上限）。"""
+    cmd = ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(script),
+           "-ClientPath", str(game_root)]
+    print("[*] 起 3.5.2 服务端：" + " ".join(cmd))
+    try:
+        proc = subprocess.run(cmd, cwd=str(script.parent.parent), timeout=max(120, int(wait_s) + 60))
+    except subprocess.TimeoutExpired:
+        print("[!] Start-Services.ps1 超时")
+        return False
+    except Exception as e:  # noqa: BLE001
+        print(f"[!] Start-Services.ps1 起不来：{e}")
+        return False
+    if proc.returncode != 0:
+        print(f"[!] Start-Services.ps1 退出码 {proc.returncode}")
+        return False
+    return locate.active_kaysan_root() == script.parent.parent.resolve()
+
+
+def start_game_watcher(script: Path) -> bool:
+    """起 Watch-Game.ps1（隐藏窗口）：游戏退出后自动 Stop-Services。"""
+    watch = script.with_name("Watch-Game.ps1")
+    if not watch.is_file():
+        print(f"[!] 没找到 {watch.name} —— 关游戏后服务端不会自动停")
+        return False
+    try:
+        subprocess.Popen(
+            ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(watch)],
+            cwd=str(script.parent.parent),
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            close_fds=True,
+        )
+        print("[*] 已挂 Watch-Game.ps1：关游戏后自动停服务端")
+        return True
+    except Exception as e:  # noqa: BLE001
+        print(f"[!] Watch-Game.ps1 起不来：{e}")
+        return False
+
+
+def package_main(args, cfg: dict, script: Path) -> int:
+    """3.5.2 打包运行时的 main：不 zig build，只起服务 + 带 client_args 拉客户端。"""
+    print("=" * 60)
+    print("  绝区零本地服 · 3.5.2 打包运行时（Start-Services.ps1）")
+    print("=" * 60)
+    game_root_raw = str(cfg.get("game_root") or "").strip()
+    game_root = Path(game_root_raw) if game_root_raw else Path()
+    if not game_root_raw or not game_root.is_dir():
+        print(f"[!] config.json 的 game_root 不存在：{game_root_raw or '(空)'}")
+        return 1
+    print(f"[*] 运行时  : {script.parent.parent}")
+    print(f"[*] 游戏根  : {game_root}")
+    exe, why = find_client(game_root, cfg)
+    print(f"[*] 客户端  : {exe if exe else '(未找到)'}  {why}")
+    _ca = client_args(cfg)
+    print(f"[*] 启动参数: {' '.join(_ca) if _ca else '(无)'}   （config.json 的 client_args）")
+    active = locate.active_kaysan_root()
+    _srv = active == script.parent.parent.resolve()
+    print(f"[*] 服务端  : {'在跑' if _srv else '没在跑'}")
+    if args.check:
+        print("\n(--check：到此为止，什么都没动)")
+        return 0
+    if args.build_only:
+        print("[*] 打包运行时没有编译步骤（--build-only 直接返回）")
+        return 0
+
+    if not _srv and (active or args.no_server or server_ready()):
+        print("[!] 没有确认当前包的服务归属，请检查是否有其他服务占用端口，已取消启动。")
+        return 2
+    force_client = False if args.no_client else (True if args.client else None)
+    open_game = should_open_client(cfg, force_client)
+    if open_game and not exe:
+        print(f"[!] {why}")
+        return 3
+    if not args.no_server:
+        if _srv:
+            print("[*] 服务端已在跑：跳过 Start-Services.ps1")
+        else:
+            if not start_package_services(script, game_root, args.wait):
+                return 2
+    else:
+        print("[*] --no-server：跳过服务端")
+
+    if open_game:
+        # 先挂 watcher 再拉客户端：客户端一退出就停服务，避免漏掉极短的会话
+        if not args.no_server:
+            start_game_watcher(script)
+        if not open_client(game_root, exe, client_args(cfg)):
+            return 3
+    else:
+        why2 = ("--no-client" if args.no_client else f"config.json 里的 {LAUNCH_GAME_KEY}=false")
+        print(f"[*] 跳过客户端（{why2}）")
+    print("\n[✓] 3.5.2 打包运行时就绪。")
+    return 0
+
+
 # ---------------------------------------------------------------- main
 
 def main() -> int:
@@ -738,13 +856,17 @@ def main() -> int:
         args.no_server = True
         args.no_client = True
 
-    print("=" * 60)
-    print("  绝区零本地服 · 一键启动（探测模式，不写死路径）")
-    print("=" * 60)
-
     cfg = load_cfg()
     paths = resolve_more(cfg)
-    remielle = find_remielle(cfg)
+    selected = paths.get("remielle")
+    remielle = Path(selected) if selected else None
+    if remielle and locate.is_kaysan_package(remielle):
+        cfg = dict(cfg, remielle=selected, game_root=paths.get("game_root"))
+        script = package_service_script(cfg)
+        if not script:
+            print(f"[!] kaysanrooms 缺少 {remielle / 'scripts/Start-Services.ps1'}，请补齐上游运行包")
+            return 1
+        return package_main(args, cfg, script)
     if not remielle:
         print("[!] 没探测到 remielle 目录。")
         print("    做法一：在 config.json 里写 {\"remielle\": \"D:\\\\你的\\\\remielle\"}"
@@ -782,30 +904,33 @@ def main() -> int:
     except Exception:  # noqa: BLE001
         _probe = "?"
     print(f"[*] 服务端  : {'在跑' if _srv else '没在跑'}  （{_probe}）")
-    # ★★★ 2026-12-09（三）：不再按端印两条不同的行。服务端 exe 只有一个（三种布局统一判），
-    #   旧端那个 rmctl 是补丁产物、cecilia 根本没有，印出来只会让人以为「没编译成功」。
     try:
-        _cex = locate.server_exe_in(remielle)
+        import locate as _loc_status
+        _edition = _loc_status.edition_of(remielle)
+        _cex = (_loc_status.server_exe_in(remielle) if _edition == _loc_status.EDITION_NEW
+                else _loc_status.rmctl_in(remielle))
     except Exception:  # noqa: BLE001
-        _cex = None
-    print(f"[*] 服务端  : {_cex or '(没找到 cecilia.exe)'}  {'OK' if _cex else '(还没编译)'}"
-          "  · 危局期数改 cecilia.zon 后重启服务端")
+        _edition, _cex = "legacy", None
+    _target_name = "cecilia.exe" if _edition == "cecilia" else "rmctl.exe / gamesv serve-all"
+    print(f"[*] 服务端  : {_cex or _target_name}  {'OK' if _cex and _cex.is_file() else '(需编译或启动)'}")
 
     if args.check:
         print("\n(--check：到此为止，什么都没动)")
         return 0
 
     # 1) zig
-    # ★★★ 2026-12-09（三）：**这里以前也按端分支** —— 新端取 cecilia.exe、旧端取 rmctl.exe。
-    #   rmctl 是旧端专属产物，cecilia 目录里永远不存在；判端一旦错成 legacy，
-    #   built_exe 就指着一个不存在的文件 → 「需要编译」→ 每次都 zig build（用户报过的那条）。
-    #   现在不判端：服务端 exe 就一个（三种布局统一由 locate.server_exe_in 找），
-    #   找不到才退回经典的 zig-out/bin/cecilia.exe 让 needs_rebuild 去判要不要编。
+    # 新端以服务端 exe 的 mtime 判需不需要编译；旧端没有单体服务端 exe，
+    # 用 build 安装的 rmctl.exe 作为源码构建新鲜度标记，启动本身走 serve-all。
     try:
         import locate as _loc3
-        built_exe = _loc3.server_exe_in(remielle) or (remielle / "zig-out" / "bin" / "cecilia.exe")
+        if _loc3.edition_of(remielle) == _loc3.EDITION_NEW:
+            built_exe = _loc3.server_exe_in(remielle) or (remielle / "zig-out" / "bin" / "cecilia.exe")
+        else:
+            _legacy_artifacts = (remielle / "zig-out" / "bin" / "gamesv.exe",
+                                 _loc3.rmctl_in(remielle))
+            built_exe = next((p for p in _legacy_artifacts if p.is_file()), _legacy_artifacts[0])
     except Exception:  # noqa: BLE001
-        built_exe = remielle / "zig-out" / "bin" / "cecilia.exe"
+        built_exe = remielle / "zig-out" / "bin" / "rmctl.exe"
     if not (args.no_build and built_exe.is_file()):
         zig = ensure_zig(remielle, args.yes)
         if not zig:

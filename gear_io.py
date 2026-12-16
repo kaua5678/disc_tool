@@ -510,7 +510,10 @@ def save_gear(player_uid: int, updates: list[dict]) -> dict:
 
 def write_bin(player_uid: int, data: bytes) -> dict:
     """Overwrite USD_<uid>.bin with backup."""
-    path = SAVE_DIR / f"USD_{player_uid}.bin"
+    return _write_bin_at(SAVE_DIR / f"USD_{player_uid}.bin", data)
+
+
+def _write_bin_at(path: Path, data: bytes) -> dict:
     path.parent.mkdir(parents=True, exist_ok=True)
     bak = None
     if path.exists():
@@ -981,13 +984,15 @@ def build_bin_from_gear(payload: dict) -> bytes:
     else:
         ebody = b"".join(f_msg(1, b) for b in equip_items)
 
-    # 顺序对齐原档：1 basic, 2 avatar, 3 weapon, 4 equip
-    out = (
-        f_msg(1, orig_basic)
-        + f_msg(2, b"".join(f_msg(1, b) for b in avatar_bodies))
-        + f_msg(3, wbody)
-        + f_msg(4, ebody)
-    )
+    # 顶层字段的**先后顺序也按原档**。protobuf 语义不关心顺序，但 2026-12-13 实测
+    # 3.5.2 的初始档把 6/8 排在 9 前面；以前这里固定按 5→9→6→8→10 重排，
+    # 「什么都没改」的导出也会变哈希 —— 用户拿它当备份校验时会被当成「文件被改了」。
+    bodies: dict[int, bytes] = {
+        1: f_msg(1, orig_basic),
+        2: f_msg(2, b"".join(f_msg(1, b) for b in avatar_bodies)),
+        3: f_msg(3, wbody),
+        4: f_msg(4, ebody),
+    }
 
     # 原样附加原档的其他顶层字段（buddy / hall / mctime / team / accessory）
     extra = payload.get("extraFields") or {}
@@ -998,33 +1003,48 @@ def build_bin_from_gear(payload: dict) -> bytes:
     # ★ 邦布（field 5）如果用户改过，必须用新编的 body 覆盖掉原始字节，
     #   否则"原样附加"会把改动顶掉（和 changedWeapons 同一个坑）。
     changed_buddies = payload.get("changedBuddies")
-    out += f_msg(5, build_buddies_body(payload, extra, changed=bool(changed_buddies)))
+    bodies[5] = f_msg(5, build_buddies_body(payload, extra, changed=bool(changed_buddies)))
     # ★ 出战邦布（QuickTeam，field 9）：用户改了 buddyId 才重编；否则原样复用
     changed_quick_teams = payload.get("changedQuickTeams") or payload.get("changedTeamBuddy")
-    out += f_msg(9, build_quick_teams_body(payload, extra, changed=bool(changed_quick_teams)))
+    bodies[9] = f_msg(9, build_quick_teams_body(payload, extra, changed=bool(changed_quick_teams)))
     for key in sorted(extra, key=lambda k: int(k)):
         fnum = int(key)
-        if fnum == 1:
-            continue  # basic 已在上面写入
-        if fnum == 5:
-            continue  # buddy 已单独处理
-        if fnum == 9:
-            continue  # quick_team 已单独处理
+        if fnum in (1, 5, 9):
+            continue  # basic / buddy / quick_team 已单独处理
         for ent in extra[key]:
             wire = ent.get("wire")
             raw_val = ent.get("b64")
             if wire == 2 and raw_val is not None:
                 v = base64.b64decode(raw_val)
-                out += tag(fnum, 2) + enc_varint(len(v)) + v
+                bodies[fnum] = bodies.get(fnum, b"") + tag(fnum, 2) + enc_varint(len(v)) + v
             elif wire == 0:
-                out += tag(fnum, 0) + enc_varint(int(ent.get("b64") if raw_val is None else raw_val))
+                bodies[fnum] = bodies.get(fnum, b"") + tag(fnum, 0) + enc_varint(int(ent.get("b64") if raw_val is None else raw_val))
             elif wire == 1 and raw_val is not None:
                 v = base64.b64decode(raw_val)
-                out += tag(fnum, 1) + v
+                bodies[fnum] = bodies.get(fnum, b"") + tag(fnum, 1) + v
             elif wire == 5 and raw_val is not None:
                 v = base64.b64decode(raw_val)
-                out += tag(fnum, 5) + v
-    return out
+                bodies[fnum] = bodies.get(fnum, b"") + tag(fnum, 5) + v
+
+    order: list[int] = []
+    orig_raw_for_order = payload.get("origRaw")
+    if orig_raw_for_order:
+        try:
+            order = [int(k) for k in parse_message(base64.b64decode(orig_raw_for_order)).keys()]
+        except Exception:  # noqa: BLE001
+            order = []
+    if not order:
+        order = [1, 2, 3, 4, 5, 9]
+    emitted: set[int] = set()
+    parts: list[bytes] = []
+    for fnum in order:
+        if fnum in bodies and fnum not in emitted:
+            parts.append(bodies[fnum])
+            emitted.add(fnum)
+    for fnum in sorted(bodies):
+        if fnum not in emitted:
+            parts.append(bodies[fnum])
+    return b"".join(parts)
 
 
 def parse_buddies(raw: bytes) -> list[dict]:
@@ -1414,24 +1434,18 @@ def unified_load_gear(player_uid: int = 666, raw: bytes | None = None,
     return load_gear(player_uid, raw=raw)
 
 
-def unified_write_bin(player_uid: int, data: bytes, fmt: str | None = None) -> dict:
+def unified_write_bin(player_uid: int, data: bytes, fmt: str | None = None, *,
+                      save_dir: Path | None = None) -> dict:
     """把档写回磁盘。**文件名跟着这份档的格式走**（新端 <uid>.bin / 旧端 USD_<uid>.bin）。
 
     ★ 不跟着全局 SAVE_FORMAT 走：服务端没装好时全局可能是 legacy，
       但写出去的必须还是服务端认的那个文件名（写错名字 = 服务端读不到）。
     """
     f = _resolve_fmt(data, fmt)
+    directory = SAVE_DIR if save_dir is None else save_dir
     if is_new_edition_value(f):
-        path = SAVE_DIR / f"{int(player_uid)}.bin"
-        path.parent.mkdir(parents=True, exist_ok=True)
-        bak = None
-        if path.exists():
-            bak = _backup_file(path, path.read_bytes())
-        path.write_bytes(data)
-        return {"ok": True, "path": str(path),
-                "backup": str(bak) if bak else None, "bytes": len(data),
-                "mtime": path.stat().st_mtime, "format": f}
-    return write_bin(player_uid, data)
+        return {**_write_bin_at(directory / f"{int(player_uid)}.bin", data), "format": f}
+    return _write_bin_at(directory / f"USD_{int(player_uid)}.bin", data)
 
 
 def unified_build_bin_from_gear(payload: dict, fmt: str | None = None) -> bytes:

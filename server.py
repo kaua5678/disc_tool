@@ -138,7 +138,7 @@ def apply_paths(cfg: dict | None = None) -> dict:
     # 在内部按 env > config 的优先级处理过，这里不要再覆盖一次（那样会绕过它的「存在性校验」）。
 
     REMEILLE_RAW = str(paths.get("remielle") or "")
-    RMCTL_RAW = os.environ.get("RMCTL") or str(paths.get("rmctl") or "")
+    RMCTL_RAW = str(paths.get("rmctl") or "") if paths.get("package") else (os.environ.get("RMCTL") or str(paths.get("rmctl") or ""))
     SAVE_DIR_RAW = str(paths.get("save_dir") or "")
     GAME_ROOT_RAW = str(paths.get("game_root") or "")
     CLIENT_RAW = str(paths.get("client") or "")
@@ -243,7 +243,7 @@ def _refresh_rmctl() -> bool:
         return True
     if not REMEILLE_RAW:
         return False
-    cand = Path(REMEILLE_RAW) / "zig-out" / "bin" / "rmctl.exe"
+    cand = _locate.rmctl_in(REMEILLE)
     if not cand.is_file():
         return False
     RMCTL_RAW = str(cand)
@@ -292,6 +292,7 @@ LOG_GLOB = _cfg.get("server_log_glob", "server_2*.err")
 STALE_LOG_SECONDS = int(_cfg.get("server_log_stale_seconds", 3600))
 # 存档写操作全部串行化：并发写同一 USD_*.bin 会损坏
 SAVE_LOCK = threading.Lock()
+CONTROL_LOCK = threading.Lock()  # 切包、重启、危局提交不能交叉执行
 # 更新检查的短缓存（GitHub 直连慢，2 分钟内重复点不重复等）
 _UPDATE_CACHE: dict = {"at": 0.0, "data": None}
 HOST = "127.0.0.1"
@@ -373,6 +374,56 @@ def _save_files_brief(limit: int = 6) -> list[dict]:
     return out[:limit]
 
 
+def _local_saves() -> list[dict]:
+    """只枚举已知安装布局。路径是选档标识，绝不直接使用请求提供的文件名。"""
+    roots = {REMEILLE_RAW, GAME_ROOT_RAW, PATH_EXTRA.get("cecilia"),
+             _cfg.get("remielle"), _cfg.get("cecilia"), _cfg.get("game_root")}
+    for candidate in _locate.load_cache():
+        roots.add(candidate.get("remielle"))
+    bases = {Path(p) for p in roots if p}
+    if SAVE_DIR_RAW:
+        bases.add(SAVE_DIR.parent.parent)
+    installs = {base / sub for base in bases for sub in ("", "cecilia", "remielle", "server")}
+    dirs = {}
+
+    def add(directory, fmt):
+        try:
+            if directory.is_dir():
+                dirs.setdefault(directory.resolve(), fmt)
+        except OSError:
+            pass
+
+    if SAVE_DIR_RAW:
+        add(SAVE_DIR, SAVE_FORMAT)
+    for root in installs:
+        for sub in ("Persistent/LocalStorage", "runtime/Persistent/LocalStorage"):
+            add(root / sub, _locate.EDITION_LEGACY)
+        for sub in ("", "zig-out/bin", "out/bin", "bin"):
+            for storage in _locate.NEW_STORAGE_DIR_NAMES:
+                add(root / sub / storage / "players", _locate.EDITION_NEW)
+
+    rows = []
+    for directory, fmt in dirs.items():
+        prefix = "" if _locate.is_new_edition_value(fmt) else "USD_"
+        for p in directory.glob("*.bin"):
+            m = re.fullmatch(prefix + r"([1-9][0-9]*)[.]bin", p.name, re.I)
+            if not m or not p.is_file() or p.is_symlink():
+                continue
+            try:
+                st = p.stat()
+            except OSError:
+                continue
+            rows.append(dict(path=str(p), name=p.name, uid=int(m[1]), format=fmt,
+                             mtime=st.st_mtime, size=st.st_size,
+                             current=bool(SAVE_DIR_RAW and directory == SAVE_DIR.resolve()),
+                             readOnly=_looks_like_backup_dir(directory)))
+    return sorted(rows, key=lambda r: (not r["current"], -r["mtime"], r["path"]))
+
+
+def _selected_save(source, uid):
+    return next((r for r in _local_saves() if r["path"] == source and r["uid"] == uid), None)
+
+
 def _paths_payload() -> dict:
     """当前生效的路径 + 来源 + 配置里写的值，给「路径设置」弹窗用。"""
     cfg = read_cfg_file()
@@ -390,6 +441,7 @@ def _paths_payload() -> dict:
         "cecilia": str(PATH_EXTRA.get("cecilia") or ""),
         "rmctlOk": rmctl_ready(),
         "saveDirOk": save_dir_ready(),
+        "package": "kaysanrooms" if _using_kaysan() else "",
         "remielleOk": bool(REMEILLE_RAW) and REMEILLE.is_dir(),
         "clientOk": bool(CLIENT_RAW) and Path(CLIENT_RAW).is_file(),
         "saveFiles": _save_files_brief(),
@@ -448,6 +500,8 @@ def _all_logs() -> list[Path]:
     扫 LOG_DIRS 里的每个目录（老位置 zzz_upgrade + 新位置游戏根），因为不同启动方式
     会把日志写到不同地方——只认一处就会出现「历史战绩/最新状态看不见」。
     """
+    if _using_kaysan():
+        return sorted((REMEILLE / "runtime").glob("game-*.err.log"), key=lambda p: p.name)
     found: dict[str, Path] = {}
     for d in LOG_DIRS:
         try:
@@ -494,7 +548,7 @@ def _with_shorts(rows: list[dict]) -> list[dict]:
     return out
 
 
-def _entry_indexes(index: int, name: str) -> list[int]:
+def _entry_indexes(index: int, name: str, root: Path | None = None) -> list[int]:
     """这个入口的「同类入口」下标（普通危局 → 全部 trial_*；绝境 → **只有客户端读的那一格**）。
 
     ★ 普通危局（2026-12-06 用户实测「普通的我改了没用」）：
@@ -516,21 +570,40 @@ def _entry_indexes(index: int, name: str) -> list[int]:
 
     try:
         if name.startswith(_h.ADVERSITY_PREFIX):
-            adv = sorted(_h.adversity_indexes())
+            adv = sorted(_h.adversity_indexes(root))
             return adv[:1] if adv else [index]
         if name.startswith(_h.TRIAL_PREFIX):
-            return _h.trial_indexes()
+            return _h.trial_indexes(root)
     except Exception:  # noqa: BLE001
         pass
     return [index]
+
+def _using_kaysan() -> bool:
+    return bool(REMEILLE_RAW and _locate and _locate.is_kaysan_package(REMEILLE))
+
+
+def _kaysan_control_error() -> str:
+    """rmctl 固定发往本机 15810，不能对另一份包发命令后再写本包日历。"""
+    if not _using_kaysan():
+        return ""
+    if SAVE_DIR.resolve() != _locate.save_dir_in(REMEILLE).resolve():
+        return "当前存档不属于所选运行包，请重新选择服务端目录，清空存档覆盖路径。"
+    if _locate.active_kaysan_root() != REMEILLE.resolve():
+        return "选中的 kaysanrooms 未运行或无法确认控制端口归属，请启动该包或重新扫描并选择运行中的服务端。"
+    return ""
+
 
 def run_rmctl(args: list[str]) -> dict:
     # ★ 必须用 rmctl_ready()（is_file），不能用 RMCTL.exists()：
     #   探测失败时 RMCTL_RAW 为空、RMCTL 是 Path(".")，exists() 会返回 True，
     #   然后 subprocess 去执行一个目录 → PermissionError [WinError 5] 拒绝访问。
     if not rmctl_ready():
-        return {"ok": False, "stdout": "", "stderr": RMCTL_HINT,
-                "error": RMCTL_HINT, "rmctlMissing": True}
+        hint = "缺少 bin/rmctl.exe，请先用原包 Build.cmd 构建或补齐运行包" if _using_kaysan() else RMCTL_HINT
+        return {"ok": False, "stdout": "", "stderr": hint,
+                "error": hint, "rmctlMissing": True}
+    problem = _kaysan_control_error()
+    if problem:
+        return {"ok": False, "stdout": "", "stderr": problem, "error": problem}
     cmd = [str(RMCTL), *args]
     try:
         p = subprocess.run(
@@ -573,6 +646,48 @@ def run_rmctl(args: list[str]) -> dict:
         clean = re.sub(r"\x1b\[[0-9;]*[A-Za-z]", "", out).strip()
         res["error"] = clean[-500:] or f"rmctl 退出码 {rc}（没有输出）"
     return res
+
+
+def _restart_selected(root: Path, wait_s: float) -> dict:
+    """352 启动会把跨入口期数替换掉，工坊重启完成后按磁盘快照恢复这些槽位。"""
+    import hadal
+    import remielle_patch as rp
+
+    active = _locate.active_kaysan_root()
+    if active and active != root.resolve():
+        return {"ok": False, "detail": f"另一个运行包正在提供服务：{active}。请先切到对应目录，未停止任何服务。"}
+    replay = {}
+    if _locate.is_kaysan_package(root):
+        if SAVE_DIR.resolve() != _locate.save_dir_in(root).resolve():
+            return {"ok": False, "detail": "存档与服务端不属于同一个包，未停止服务。"}
+        disk = hadal.load_current(root)["disk"]
+        if disk:
+            names = hadal.entrance_names(root)
+            zones = hadal.all_zones(root)
+            for idx, zid in disk.items():
+                name = names.get(idx, "")
+                if (name.startswith("boss_challenge_") and zid in zones
+                        and idx not in zones[zid]["entrances"]):
+                    replay[name] = zid
+        if replay and not rmctl_ready():
+            return {"ok": False, "detail": "缺少 bin/rmctl.exe，重启后无法恢复跨入口危局，未停止服务。"}
+
+    result = rp.restart_server(root, wait_s=wait_s,
+                               game_root=Path(GAME_ROOT_RAW) if GAME_ROOT_RAW else None)
+    _SR_CACHE["at"] = 0
+    if result.get("ok") and replay:
+        for name, zid in replay.items():
+            # 上游在 ACK 前保存日历，无需再次写盘。
+            if root != REMEILLE or not _using_kaysan():
+                result.update(detail="服务端已重启，但选中目录已变化，已取消恢复危局。", ok=False)
+                break
+            ack = run_rmctl(["mod-hadal-entrance", name, str(zid)])
+            if not ack.get("ok"):
+                result.update(ok=False, detail=f"服务端已重启，但恢复危局 {zid} 失败：{ack.get('error')}")
+                break
+        else:
+            result["detail"] = f"服务端已重启，已恢复 {len(replay)} 个跨入口危局设置。"
+    return result
 
 
 def server_log_tail(n: int = 20) -> str:
@@ -965,16 +1080,9 @@ def scan_battle_files(limit: int = 200) -> dict:
 
 
 def _remielle_server_running() -> bool:
-    """gamesv（游戏服务端）在不在跑 —— 决定只补客户端，还是连服务端一起起。"""
-    try:
-        import remielle_patch as rp
-
-        return bool(rp.server_running())
-    except Exception:  # noqa: BLE001
-        return False
-
-def _remielle_server_running() -> bool:
-    """gamesv（游戏服务端）在不在跑 —— 决定只补客户端，还是连服务端一起起。"""
+    """Kaysan 需确认占用控制端口的正是选中的那份服务。"""
+    if _using_kaysan():
+        return _locate.active_kaysan_root() == REMEILLE.resolve()
     try:
         import remielle_patch as rp
 
@@ -1259,9 +1367,9 @@ def _client_run_target() -> dict:
 
         root = Path(GAME_ROOT_RAW) if GAME_ROOT_RAW else Path()
         if not GAME_ROOT_RAW and REMEILLE_RAW:
-            root = Path(REMIELLE_RAW).parent
+            root = REMEILLE.parent
         cfg = read_cfg_file()
-        exe, why = _launch.find_client(root, cfg)
+        exe, why = _launch.find_client(root, dict(cfg, remielle=REMEILLE_RAW))
         if exe:
             out["clientRunPath"] = str(exe)
             out["clientRunWhy"] = str(why)
@@ -1460,6 +1568,10 @@ class Handler(SimpleHTTPRequestHandler):
             except Exception as e:  # noqa: BLE001
                 self._json(200, {"ok": False, "error": str(e), "patched": False})
             return
+        if path == "/api/saves/local":
+            self._json(200, {"ok": True, "saves": _local_saves()})
+            return
+
         if path == "/api/saves":
             # ★★★ 2026-12-07（用户报「我已经转化过了，为什么不直接加载默认新端」）：
             #   前端启动时要知道「这台机器上真实存在哪几个 uid 的存档」。以前它只能猜 666，
@@ -1490,6 +1602,27 @@ class Handler(SimpleHTTPRequestHandler):
             except Exception as e:  # noqa: BLE001
                 self._json(500, {"ok": False, "error": str(e), "saves": []})
             return
+
+        if path in ("/api/save/meta", "/api/gear"):
+            from urllib.parse import parse_qs
+            query = parse_qs(urlparse(self.path).query, keep_blank_values=True)
+            if "source" in query:
+                try:
+                    row = _selected_save(query["source"][0], int(query.get("uid", [0])[0]))
+                    if not row:
+                        raise ValueError("存档已移动或 UID 不匹配，请重新选档")
+                    if path == "/api/save/meta":
+                        self._json(200, {**row, "ok": True, "exists": True})
+                    else:
+                        from gear_io import unified_load_gear
+                        raw = Path(row["path"]).read_bytes()
+                        if _detect_built_format(raw) != row["format"]:
+                            raise ValueError("存档格式与目录不符或文件损坏")
+                        gear = unified_load_gear(row["uid"], raw=raw, fmt=row["format"])
+                        self._json(200, {**gear, **row, "localSave": row})
+                except Exception as e:
+                    self._json(400, {"ok": False, "error": str(e)})
+                return
 
         if path == "/api/save/meta":
             # 只读元信息（不解析 bin）：前端用来判断「磁盘上的存档有没有被别处改过」
@@ -1841,26 +1974,21 @@ class Handler(SimpleHTTPRequestHandler):
             #   前端必须把「磁盘记录」和「实际生效」区分开显示，不能把磁盘当现状。
             try:
                 import hadal
-                st = hadal.load_current()
-                names = hadal.entrance_names()
-                zones = hadal.zones_by_entrance()
-                running = hadal.is_server_running()
+                new_edition = _locate.is_new_edition_value(SAVE_FORMAT)
+                hadal_root = (Path(REMEILLE_RAW) if REMEILLE_RAW else
+                              (hadal._legacy_root() if not new_edition else None))
+                st = hadal.load_current(hadal_root)
+                names = hadal.entrance_names(hadal_root)
+                zones = hadal.zones_by_entrance(hadal_root)
+                problem = _kaysan_control_error() if not new_edition else ""
+                running = not problem if _using_kaysan() and not new_edition else hadal.is_server_running()
                 # 新端（cecilia）没有 gamesv/CALENDAR.bin：能力要如实降级（见下面 ctlSupported）
-                new_edition = hadal.is_new_edition_root(hadal._remielle_root())
-                # ★★★ 2026-12-09（三）：判成旧端时同样要验「这条路能走吗」——
-                #   旧端改期数靠 rmctl（cecilia 里不存在）。走不通就当新端处理，
-                #   否则界面会显示一套根本改不了的 CALENDAR.bin 状态。
-                if not new_edition and not rmctl_ready():
-                    try:
-                        _zi2 = hadal.new_edition_config_info(save_dir=SAVE_DIR_RAW or SAVE_DIR)
-                    except Exception:  # noqa: BLE001
-                        _zi2 = {}
-                    if _zi2.get("exists") or _zi2.get("needsCreate"):
-                        new_edition = True
+                # 存档格式是当前工作端的权威判据；不因旁边另一端的文件而切换。
                 # ★★ 2026-12-06：新端的「当前生效值」来自**运行时 cecilia.zon**
                 #   （不是 CALENDAR.bin —— 新端根本没那个文件）。
                 #   读它才知道现在指向哪一期，改完也能显示成什么样。
                 new_zones = hadal.new_edition_zones() if new_edition else {}
+                live_log_info = hadal.live_hadal_log_info(REMEILLE_RAW) if REMEILLE_RAW else hadal.live_hadal_log_info()
                 # ★★★ 2026-12-08：新端还要说清「运行时配置到底是哪一份、在不在」。
                 #   朋友的机器根目录**没有** cecilia.zon，服务端不报错、静默用编译期默认值
                 #   → 工具以前报「没找到运行时 cecilia.zon」但界面不解释，用户以为路径错了。
@@ -1881,7 +2009,7 @@ class Handler(SimpleHTTPRequestHandler):
                             "default": int(st["defaults"].get(idx, 0)),
                             "fromDisk": bool(cur),
                             # ★ 同类入口（普通/绝境各一组）—— 改的时候全部写上
-                            "indexes": _entry_indexes(idx, name),
+                            "indexes": _entry_indexes(idx, name, hadal_root),
                             "options": _with_shorts(zones.get(idx, [])),
                         })
                     else:
@@ -1892,7 +2020,7 @@ class Handler(SimpleHTTPRequestHandler):
                             "disk": st["current"].get(idx, 0),
                             "default": st["defaults"].get(idx, 0),
                             "fromDisk": idx in st["disk"],
-                            "indexes": _entry_indexes(idx, name),
+                            "indexes": _entry_indexes(idx, name, hadal_root),
                             "options": _with_shorts(zones.get(idx, [])),
                         })
                 self._json(200, {
@@ -1907,6 +2035,7 @@ class Handler(SimpleHTTPRequestHandler):
                     "rmctlPath": str(RMCTL) if RMCTL_RAW else "",
                     # 读不到内存值：服务端在跑时尤其要说清楚
                     "canReadLive": False,
+                    "liveLog": live_log_info,
                     # ★★ 2026-12-06：新端（cecilia）没有 ctl/rmctl，也**没有 CALENDAR.bin**
                     #   （入口表是编译期常量 + defaults/cecilia.zon）。这两个能力前端必须据此
                     #   关掉/改文案，别让人对着按钮干瞪眼，也别写出一个新端根本不读的文件。
@@ -1923,13 +2052,18 @@ class Handler(SimpleHTTPRequestHandler):
                     "zonInfo": zon_info,
                     # ★ 新端能改 = 「有办法改」，不是「有 rmctl」。
                     #   前端用它决定「改期数」按钮给不给点。
-                    "canSet": True,
+                    "canSet": bool(new_edition or (rmctl_ready() and running)),
+                    "controlError": problem,
+                    "canSetReason": ("zon" if new_edition else
+                                     "rmctl" if rmctl_ready() and running else "legacyUnavailable"),
                     "edition": _locate.EDITION_NEW if new_edition else "legacy",
                     # ★ 2026-12-05：绝境 4 个入口给前端**合并成一行**用（用户朋友要求
                     #   「绝境就一个入口，就留一行」「输 54 直接补齐」）。
                     #   每项都带自己的 index，提交时各回各的入口 —— 服务端不校验 zone 属于
                     #   哪个 entrance，但客户端渲染按入口取，乱写会让副本空白。
-                    "adversity": hadal.adversity_options(),
+                    "adversity": hadal.adversity_options(hadal_root),
+                    "reconcileWarnings": hadal.reconcile_warnings(hadal_root),
+                    "orphanZones": hadal.zones_without_entrance(hadal_root),
                     "entries": entries,
                 })
             except Exception as e:  # noqa: BLE001
@@ -1947,6 +2081,18 @@ class Handler(SimpleHTTPRequestHandler):
         except json.JSONDecodeError:
             self._json(400, {"ok": False, "error": "bad json"})
             return
+
+        if path in ("/api/paths/set", "/api/hadal/set", "/api/server/restart", "/api/hadal/restart"):
+            if not CONTROL_LOCK.acquire(blocking=False):
+                self._json(409, {"ok": False, "error": "正在切换目录或操作服务端，请稍后重试"})
+                return
+            try:
+                return self._post(path, payload)
+            finally:
+                CONTROL_LOCK.release()
+        return self._post(path, payload)
+
+    def _post(self, path: str, payload: dict):
 
         if path == "/api/gear":
             uid = int(payload.get("playerUid", 666))
@@ -1969,10 +2115,19 @@ class Handler(SimpleHTTPRequestHandler):
                 # ★ 2026-12-06：备份目录只读。旧档备份（_pre_351_legacy_*）是唯一的回滚点，
                 #   往里写等于把后路写没了；force 也不放行。 guard 必须先于重建：
                 #   空/无效工作集不该先抛构建错误，盖住「备份目录禁止写入」这个确定结论。
-                if write and _looks_like_backup_dir(SAVE_DIR):
+                target, target_fmt = SAVE_DIR, SAVE_FORMAT
+                selected = None
+                if write and payload.get("source") is not None:
+                    selected = _selected_save(payload["source"], int(payload.get("playerUid") or 0))
+                    if not selected or not payload.get("origRaw"):
+                        self._json(400, {"ok": False, "written": False,
+                                         "error": "选中的存档不可用或 UID 已改变，请重新选档"})
+                        return
+                    target, target_fmt = Path(selected["path"]).parent, selected["format"]
+                if write and _looks_like_backup_dir(target):
                     self._json(400, {
                         "ok": False, "written": False,
-                        "error": (f"拒绝写入备份目录：{SAVE_DIR}\n"
+                        "error": (f"拒绝写入备份目录：{target}\n"
                                   "这是旧档备份（唯一回滚点），工具只读不写。"
                                   "要改档请把「路径 → 存档目录」指到 cecilia-storage/players。"),
                     })
@@ -1981,6 +2136,9 @@ class Handler(SimpleHTTPRequestHandler):
                 #   游戏服务端没装好时全局可能是 legacy，但工作集带的是新端 v15 的
                 #   origRaw —— 必须走新端整档重建，否则导出的文件服务端根本不认。
                 #   （unified_build_bin_from_gear 内部会按 origRaw 识别格式。）
+                if selected and _detect_built_format(base64.b64decode(payload["origRaw"])) != target_fmt:
+                    self._json(400, {"ok": False, "written": False, "error": "原档格式与所选目标不符"})
+                    return
                 data = unified_build_bin_from_gear(payload)
                 check = unified_verify_bin(data)
                 # 自检没过就**不写盘**（硬闸必须在服务端生效：前端拿到 check 时，文件早就被写过了）
@@ -2001,7 +2159,10 @@ class Handler(SimpleHTTPRequestHandler):
                 #   所以：**格式和目录对不上就不写**，并说清楚该怎么弄。
                 if write:
                     _built_fmt = _detect_built_format(data)
-                    _dir_fmt = _locate.EDITION_NEW if _locate.is_new_edition_value(SAVE_FORMAT) else "legacy"
+                    _dir_fmt = _locate.EDITION_NEW if _locate.is_new_edition_value(target_fmt) else "legacy"
+                    if selected and _built_fmt != target_fmt:
+                        self._json(400, {"ok": False, "written": False, "error": "存档格式与所选目标不符"})
+                        return
                     if _built_fmt and _built_fmt != _dir_fmt:
                         self._json(400, {
                             "ok": False, "bytes": len(data), "check": check, "written": False,
@@ -2018,7 +2179,10 @@ class Handler(SimpleHTTPRequestHandler):
                 if write:
                     uid = int(payload.get("playerUid") or 666)
                     with SAVE_LOCK:
-                        out.update(unified_write_bin(uid, data))
+                        if selected and not Path(selected["path"]).is_file():
+                            self._json(400, {"ok": False, "written": False, "error": "所选存档已移走"})
+                            return
+                        out.update(unified_write_bin(uid, data, save_dir=target))
                     out["written"] = True
                     if not check.get("ok"):
                         out["forced"] = True   # 明知有坏盘位还硬写，前端要留个记录
@@ -2072,7 +2236,7 @@ class Handler(SimpleHTTPRequestHandler):
                 patch: dict = {}
                 info: dict = {}
                 if clear:
-                    patch = {"remielle": "", "game_root": "", "rmctl": "", "save_dir": ""}
+                    patch = {"remielle": "", "game_root": "", "rmctl": "", "save_dir": "", "service_script": ""}
                 elif raw_path:
                     info = _inspect_path(raw_path)
                     if not info.get("ok"):
@@ -2085,6 +2249,11 @@ class Handler(SimpleHTTPRequestHandler):
                     # 统一存 remielle + game_root：remielle 找不到时也要记住游戏根（客户端要用）
                     patch["remielle"] = info.get("remielle") or ""
                     patch["game_root"] = info.get("gameRoot") or ""
+                    patch["service_script"] = ""  # 由选中包推导，切换后不复用旧脚本
+                    if info.get("package") and not info.get("client") and GAME_ROOT_RAW and (Path(GAME_ROOT_RAW) / "kaysan.exe").is_file():
+                        patch["game_root"] = GAME_ROOT_RAW
+                    if _using_kaysan() and not info.get("package") and Path(str(_cfg.get("client_exe") or "")).name.lower() == "kaysan.exe":
+                        patch["client_exe"] = ""
                     patch["rmctl"] = ""          # 让后端按 remielle 自己推，别留旧值
                     patch["save_dir"] = ""
                     if raw_save:
@@ -2099,6 +2268,7 @@ class Handler(SimpleHTTPRequestHandler):
 
                 write_cfg_file(patch)
                 applied = apply_paths()
+                _SR_CACHE["at"] = 0
                 res = _paths_payload()
                 res["applied"] = {
                     "remielle": applied.get("remielle") or "",
@@ -2209,39 +2379,12 @@ class Handler(SimpleHTTPRequestHandler):
                 self._json(500, {"ok": False, "error": str(e)})
             return
 
-        if path == "/api/server/restart":
-            # ★ 2026-12-09：**独立的「重启服务端」入口**（不绑在危局弹窗里）。
-            #   用户要求：「把改危局修好，或者加一个稳定的重启服务端」。
-            # ★★★ 2026-12-09（三）：这里以前还有一段
-            #     `if detect_edition(root) not in ("cecilia","remielle2"): restart_server(...)
-            #      else: restart_server_new_edition(...)` ——
-            #   按「猜这是第几代」选函数，猜错就走进一条什么都做不了的分支。已删：
-            #   现在只有一个 restart_server()，它按**进程/exe/端口**这些事实干活，不判端。
+        if path in ("/api/server/restart", "/api/hadal/restart"):
             try:
-                import remielle_patch as rp
-                root = rp.remielle_root()
-                if not root:
-                    self._json(400, {"ok": False,
-                                     "error": "没找到 cecilia 目录（先用「📁 路径」指定）"})
+                if not REMEILLE_RAW:
+                    self._json(400, {"ok": False, "error": "没找到服务端目录（先用「路径」指定）"})
                     return
-                res = rp.restart_server(root, wait_s=float(payload.get("wait") or 90))
-                self._json(200 if res.get("ok") else 500, res)
-            except Exception as e:  # noqa: BLE001
-                self._json(500, {"ok": False, "error": str(e)})
-            return
-
-        if path == "/api/hadal/restart":
-            # ★★ 2026-12-06：改完新端 .zon 后**必须重启服务端**才生效
-            #   （上游 cecilia 没有 reload 命令，配置是启动时读一次就常驻内存）。
-            #   语义：踢在线角色是**必然结果**，不是可选项 —— 所以直接重启，不做权衡。
-            try:
-                import hadal
-                import remielle_patch as rp
-                root = rp.remielle_root()
-                if not root:
-                    self._json(400, {"ok": False, "error": "没找到 cecilia 目录（先用「路径」按钮指定）"})
-                    return
-                res = rp.restart_server(root, wait_s=float(payload.get("wait") or 90))
+                res = _restart_selected(REMEILLE, float(payload.get("wait") or 90))
                 self._json(200 if res.get("ok") else 500, res)
             except Exception as e:  # noqa: BLE001
                 self._json(500, {"ok": False, "error": str(e)})
@@ -2712,17 +2855,20 @@ class Handler(SimpleHTTPRequestHandler):
             # 改期数：rmctl mod-hadal-entrance（改 gamesv 内存）→ 再写 CALENDAR.bin（防重启丢）
             try:
                 import hadal
+                new_edition = _locate.is_new_edition_value(SAVE_FORMAT)
+                hadal_root = (Path(REMEILLE_RAW) if REMEILLE_RAW else
+                              (hadal._legacy_root() if not new_edition else None))
                 # ★ 2026-12-05：前端绝境行可以只送 `short`（54），由后端解析成 6905421。
                 #   解析只用 hadal.adversity_options()（短号只在那 15 个候选里唯一）。
                 short_in = str(payload.get("short") or "").strip()
                 if short_in:
-                    hit = hadal.resolve_zone_short(short_in)
+                    hit = hadal.resolve_zone_short(short_in, hadal_root)
                     if not hit:
-                        opts = hadal.adversity_options()
+                        opts = hadal.adversity_options(hadal_root)
                         # ★ 用户朋友原话「690522 690521 只有 52 是有用的」：
                         #   人很容易把普通那个（尾号 1）抄进来，这时直接告诉他该用哪个。
                         try:
-                            hint = hadal.suggest_adversity_for(int(short_in))
+                            hint = hadal.suggest_adversity_for(int(short_in), hadal_root)
                         except ValueError:
                             hint = None
                         extra = ""
@@ -2756,7 +2902,7 @@ class Handler(SimpleHTTPRequestHandler):
                     zone_id = int(payload.get("zoneId"))
                     # ★ 每个入口各写各的（客户端按 entrance 分组显示，别写全部 —— 见新端分支的注释）。
                     extra_indexes = []
-                names = hadal.entrance_names()
+                names = hadal.entrance_names(hadal_root)
                 entrance = names.get(index)
                 if not entrance:
                     self._json(400, {"ok": False, "error": f"没有 index={index} 这个入口"})
@@ -2768,7 +2914,7 @@ class Handler(SimpleHTTPRequestHandler):
                 #   于是官服新一期出来、CNBeta 资源表还没跟上时，用户选不到也填不了。
                 #   现在的口径和音擎那条一致：**表里有的 zone 就放行**，
                 #   不属于本入口的只给软提醒（warnings），绝不拦。
-                known = hadal.zone_known(zone_id)
+                known = hadal.zone_known(zone_id, hadal_root)
                 warnings: list[str] = []
                 if known is None:
                     # 表里完全没有 → 服务端必定 Nak。这条仍然硬拦：
@@ -2780,7 +2926,7 @@ class Handler(SimpleHTTPRequestHandler):
                                  f"要么改资源表重新编译 remielle，要么换一个 id。",
                     })
                     return
-                allowed = {z["id"] for z in hadal.zones_by_entrance().get(index, [])}
+                allowed = {z["id"] for z in hadal.zones_by_entrance(hadal_root).get(index, [])}
                 # ★★ 2026-12-06：绝境**跨入口**配（困难期 6905421/6905521/6905621 写进 ent16）
                 #   是**故意的、也是必须的** —— 客户端只读 ent16 那一格，且那格不校验归属。
                 #   所以绝境这种情况**不给 warning**（旧文案说「客户端不认这个 zone」是错的）。
@@ -2788,7 +2934,7 @@ class Handler(SimpleHTTPRequestHandler):
                 if allowed and zone_id not in allowed and not _is_adv:
                     # ★ 别用 entrance_ids() 反查：那个函数只返回特例（free_training→901），
                     #   其余恒等入口不在里面，会全报「未知入口」（2026-11-28 踩到）。
-                    others = hadal.entrance_names_for_zone(zone_id)
+                    others = hadal.entrance_names_for_zone(zone_id, hadal_root)
                     warnings.append(
                         f"zone {zone_id} 在表里存在（{known['layers']} 层），但不属于 {entrance}"
                         f"（它挂在 {'、'.join(others) or '未知入口'} 下）。"
@@ -2800,18 +2946,7 @@ class Handler(SimpleHTTPRequestHandler):
                 #   实测确证：cecilia 每次启动都重读 cwd 根下的 cecilia.zon（src/main.zig:184-190），
                 #   所以「改文件 + 重启服务端」就能生效，**不用重编译**。
                 #   （旧端仍然是 rmctl 改内存 + 写 CALENDAR.bin，下面 else 分支保持原样。）
-                new_edition = hadal.is_new_edition_root(hadal._remielle_root())
-                # ★★★ 2026-12-09（三）：**别让「判成旧端」变成死胡同**。
-                #   旧端那条路要 rmctl.exe（cecilia 目录里根本没有这个产物）。
-                #   所以判成旧端之后先验一下「旧端这条路真能走吗」：
-                #   走不通、而新端的运行时 .zon 明明在（或能补一份）→ 按新端走。
-                if not new_edition and not rmctl_ready():
-                    try:
-                        _zi = hadal.new_edition_config_info(save_dir=SAVE_DIR_RAW or SAVE_DIR)
-                    except Exception:  # noqa: BLE001
-                        _zi = {}
-                    if _zi.get("exists") or _zi.get("needsCreate"):
-                        new_edition = True
+                # 按当前选中的存档/服务端格式分流，不能跨端回退。
                 if new_edition:
                     try:
                         # ★★ 只改**这一个入口**（2026-12-06 订正，见 hadal.adversity_options
@@ -2855,7 +2990,14 @@ class Handler(SimpleHTTPRequestHandler):
                     perr = "rmctl 没成功，已跳过写 CALENDAR.bin（磁盘未改动）"
                 else:
                     try:
-                        persisted = hadal.save_calendar({index: zone_id})
+                        # 3.5.2 原包在 ACK 前已经刷新磁盘，不能再用默认值覆盖它。
+                        state = hadal.load_current(hadal_root) if _using_kaysan() else None
+                        if state and state["disk"].get(index) == zone_id:
+                            persisted = {"path": state["calendarPath"], "savedBy": "gamesv"}
+                        else:
+                            persisted = hadal.save_calendar({index: zone_id}, remielle=hadal_root)
+                        if state and index not in known["entrances"] and _is_adv:
+                            warnings.append("此期跨入口显示。请用工坊重启服务端；直接用原包重启可能重置这一期。")
                     except Exception as e:  # noqa: BLE001
                         perr = str(e)
 

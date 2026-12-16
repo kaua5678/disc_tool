@@ -962,16 +962,9 @@ def server_running(root: Path | None = None) -> bool:
         return False
 
 
-# ★★★ 2026-12-09（三）：**重启服务端里不再有「旧端分支」**。
-#   用户原话：「咋还有旧端分支啊……你没有兜底也没有适配，为什么要走进死胡同美其名曰备选方案？」
-#   他说得对：那条分支（`zig build serve-all`）在 cecilia 上**什么也做不了**，走进去就是死路；
-#   而且它是靠「按目录签名猜这是第几代」来选路的 —— 猜错就整件事失败，猜对也只是什么都没做。
-#   现在这条链**一个端判定都没有**：
-#     ① 杀谁：按**进程名**列全部（两代的名字都认），谁在跑就杀谁 —— 不猜、不漏；
-#     ② 起谁：刚被杀掉的那个 exe → 目录里找 → 都没有就**编译一次再找**（真兜底，不是死路）；
-#     ③ 等就绪：TCP 12401 / 20501（**两代都至少监听其中一个**，一个新端口口径都不用判）。
-#   端的概念只保留在「真的不一样」的地方（存档格式、端口口径），不再用来选「做不做」。
-_SERVER_PROCESS_NAMES = ("cecilia", "remielle", "remielle-gamesv")
+# 服务端进程名覆盖两种架构：新端单进程 cecilia/remielle；旧端由 serve-all 启动 gamesv 等进程。
+# 重启按当前选中的端启动对应服务；停止时清理两端可能遗留的服务进程。
+_SERVER_PROCESS_NAMES = ("cecilia", "remielle", "remielle-gamesv", "gamesv", "dpsv", "sdksv")
 
 
 def _server_process_names(root: Path | None = None) -> list[str]:
@@ -1198,28 +1191,636 @@ def _server_port_open() -> bool:
         return False
 
 
-def restart_server(root: Path, wait_s: float = 90.0) -> dict:
-    """**重启服务端：停 → 起 → 等就绪。一条路，不分端。**
+# ------------------------------------------------------------------ 3.5.2 打包运行时（kaysanrooms）
+#
+# ★★★ 2026-12-13：kaysanrooms 3.5.2 不是 remielle / cecilia 的「源码树 + zig build」，
+#   而是 our-run 这种**打包运行时**：
+#       bin/remielle-{dpsv,sdksv,gamesv}.exe
+#       scripts/Start-Services.ps1 / Stop-Services.ps1
+#       runtime/services.json                 ← 四个服务的归属账本
+#   服务由 Start-Services.ps1 一把拉起（dispatch / sdk / game / mirror），
+#   由 Stop-Services.ps1 按归属账本逐个停（脚本自己校验 PID + 路径 + 启动时间）。
+#   ⇒ 对 352 包**绝不能**走 stop_server() 的按进程名泛杀：那会误杀别的 checkout /
+#     另一只 cecilia，也停不掉本包未登记的进程。唯一安全路径是本包自带的两个脚本。
 
-    ★★ 语义（2026-12-06 用户明确）：**踢在线角色是必然结果，不是可选项**。
-      上游 cecilia 没有 reload 命令，配置（cecilia.zon）是启动时读一次就常驻内存
-      → 改期数**必须**重启进程。所以这里直接重启，不做「要不要踢人」的权衡。
+KAYSAN_VERSION = "CNBetaWin3.5.2"
+KAYSAN_SERVICE_NAMES = ("dispatch", "sdk", "game", "mirror")
+KAYSAN_BIN_EXES = {
+    "dispatch": "remielle-dpsv.exe",
+    "sdk": "remielle-sdksv.exe",
+    "game": "remielle-gamesv.exe",
+}
 
-    ★★★ 2026-12-09（三）：**删掉了旧端分支**。原来是
-      `if not _is_new: return restart_server_legacy(root)` —— 走进去是 `zig build serve-all`，
-      在 cecilia 上不但起不来，连错误都说不到点子上（就是「死胡同」）。
-      现在只有一条路，靠事实而不是猜测：
-        ① 杀掉所有能叫服务端的进程（`stop_server`，按名字，不分端）
-        ② 起刚被杀掉的那个 exe；没有就找；再没有就编译一次（`_ensure_server_exe`）
-        ③ cwd 用 `hadal.new_edition_run_dir()`（服务端只读工作目录下的 cecilia.zon）
-        ④ 等 TCP 12401/20501 起来
-    返回 {ok, stop, pid, runDir, log, exe, detail}
+
+def _path_is_under(child, parent) -> bool:
+    """child 是否在 parent 目录里（都 resolve 后比较，防 .. / 软链接逃逸）。"""
+    try:
+        return Path(child).resolve().is_relative_to(Path(parent).resolve())
+    except (OSError, ValueError):
+        return False
+
+
+def _same_path(a, b) -> bool:
+    """两个路径是不是同一个文件（Windows 大小写不敏感）。"""
+    try:
+        return os.path.normcase(str(Path(a).resolve())) == os.path.normcase(str(Path(b).resolve()))
+    except (OSError, ValueError):
+        return False
+
+
+def _is_kaysan_package(root: Path) -> bool:
+    """是不是 kaysanrooms 3.5.2 打包运行时（唯一口径：locate.is_kaysan_package）。"""
+    import locate
+    return locate.is_kaysan_package(Path(root))
+
+
+def _read_text_file(path: Path) -> str:
+    try:
+        return path.read_text(encoding="utf-8-sig", errors="replace")
+    except OSError:
+        return ""
+
+
+def _kaysan_expected_version(start_text: str) -> str:
+    """从 Start-Services.ps1 里读它要求的客户端版本（找不到才用常量）。"""
+    m = re.search(r"\$version\s+-cne\s+'([^']+)'", start_text)
+    if not m:
+        m = re.search(r"-cne\s+'([^']+)'", start_text)
+    return m.group(1) if m else KAYSAN_VERSION
+
+
+def _validate_kaysan_package(root: Path) -> dict:
+    """352 包重启前的静态校验：脚本、程序、依赖文件、版本口径。
+
+    返回 {ok, problems, stopScript, startScript, expectedVersion}。
+    ★ 任何一条不满足都**不碰任何进程**（宁可拒绝，也不误杀）。
     """
+    out = {"ok": False, "problems": [], "stopScript": None,
+           "startScript": None, "expectedVersion": KAYSAN_VERSION}
+    problems: list[str] = out["problems"]
+    try:
+        if not root.is_dir():
+            problems.append(f"不是目录：{root}")
+            return out
+    except OSError as e:
+        problems.append(f"读不了目录 {root}：{e}")
+        return out
+
+    scripts = root / "scripts"
+    stop = scripts / "Stop-Services.ps1"
+    start = scripts / "Start-Services.ps1"
+    for label, path in (("Stop-Services.ps1", stop), ("Start-Services.ps1", start)):
+        try:
+            exists = path.is_file()
+        except OSError:
+            exists = False
+        if not exists:
+            problems.append(f"缺少 {label}（{path}）")
+            continue
+        if not _path_is_under(path, root):
+            problems.append(f"{label} 不在本包目录内：{path}")
+            continue
+        text = _read_text_file(path)
+        if label == "Stop-Services.ps1":
+            if "services.json" not in text or "Stop-Process" not in text:
+                problems.append(f"{label} 不是本包的停止脚本（缺 services.json / Stop-Process 标记）")
+            else:
+                out["stopScript"] = path
+        else:
+            # ★ 2026-12-13 实测：参数名在脚本里写的是 $ClientPath（不是 -ClientPath 文本）。
+            if "Start-OwnedService" not in text or "ClientPath" not in text:
+                problems.append(f"{label} 不是本包的启动脚本（缺 Start-OwnedService / ClientPath 标记）")
+            else:
+                out["startScript"] = path
+                out["expectedVersion"] = _kaysan_expected_version(text)
+
+    required = (
+        ("bin/remielle-dpsv.exe", 1024),
+        ("bin/remielle-sdksv.exe", 1024),
+        ("bin/remielle-gamesv.exe", 1024),
+        ("scripts/client352_assets.py", 1),
+        ("scripts/client_base_assets.py", 1),
+        ("scripts/client351_assets.py", 1),
+        ("scripts/resource_hotfix_352.py", 1),
+        ("scripts/resource_hotfix_351.py", 1),
+        ("scripts/resource_hotfix_352.json", 1),
+        ("scripts/Initialize-DefaultSave.ps1", 1),
+        ("defaults/USD_666.bin", 1),
+    )
+    for rel, min_size in required:
+        p = root / rel
+        try:
+            if not p.is_file():
+                problems.append(f"缺少 {rel}（{p}）")
+                continue
+            size = p.stat().st_size
+        except OSError as e:
+            problems.append(f"读不了 {rel}：{e}")
+            continue
+        if size < min_size:
+            problems.append(f"{rel} 只有 {size} 字节（不像真实文件）")
+    out["ok"] = not problems
+    return out
+
+
+def _tool_config_game_root() -> str:
+    """工具 config.json 里的 game_root（3.5.2 包起服务端要 -ClientPath）。"""
+    cfg_path = Path(__file__).resolve().parent / "config.json"
+    try:
+        cfg = json.loads(cfg_path.read_text(encoding="utf-8-sig"))
+    except Exception:  # noqa: BLE001
+        return ""
+    return str(cfg.get("game_root") or "").strip()
+
+
+def _kaysan_game_root_candidates(root: Path, explicit) -> list[tuple[Path, str]]:
+    """game_root 的来源：调用方传入 > runtime/client-path.txt > config.json。"""
+    raw_explicit = str(explicit or "").strip().strip('"')
+    if raw_explicit:
+        return [(Path(raw_explicit), "调用方传入的 game_root")]
+    out: list[tuple[Path, str]] = []
+    remembered = root / "runtime" / "client-path.txt"
+    try:
+        if remembered.is_file():
+            raw = remembered.read_text(encoding="utf-8-sig", errors="replace").strip()
+            if raw:
+                out.append((Path(raw.strip('"')), "runtime/client-path.txt"))
+    except OSError:
+        pass
+    cfg_root = _tool_config_game_root()
+    if cfg_root:
+        out.append((Path(cfg_root), "工具 config.json 的 game_root"))
+    return out
+
+
+def _validate_kaysan_game_root(candidate: Path, expected_version: str) -> tuple[Path | None, str]:
+    """游戏根必须真实存在、version_info 和本包要求的版本一字不差。"""
+    try:
+        g = Path(candidate).expanduser().resolve()
+    except (OSError, ValueError) as e:
+        return None, f"游戏根路径无效（{candidate}）：{e}"
+    try:
+        if not g.is_dir():
+            return None, f"游戏根不存在或不是目录：{g}"
+    except OSError as e:
+        return None, f"读不了游戏根 {g}：{e}"
+    vi = g / "version_info"
+    if not vi.is_file():
+        return None, f"游戏根里没有 version_info：{g}"
+    version = _read_text_file(vi).strip()
+    if version != expected_version:
+        return None, (f"游戏根版本不对：{g} 的 version_info 是 {version!r}，"
+                      f"本包 Start-Services.ps1 要求 {expected_version!r}")
+    if not (g / "ZenlessZoneZeroBeta.exe").is_file():
+        return None, f"游戏根里没有 ZenlessZoneZeroBeta.exe（不像 3.5.2 客户端目录）：{g}"
+    return g, ""
+
+
+def _read_kaysan_services(root: Path) -> tuple[list[dict], list[str]]:
+    """读本包的 runtime/services.json（服务归属账本）。"""
+    state = root / "runtime" / "services.json"
+    try:
+        if not state.is_file():
+            return [], []
+        raw = state.read_text(encoding="utf-8-sig", errors="replace")
+        if not raw.strip():
+            return [], []
+        data = json.loads(raw)
+    except Exception as e:  # noqa: BLE001
+        return [], [f"读不了服务归属记录 {state}：{e}"]
+    if isinstance(data, dict):
+        data = [data]
+    if not isinstance(data, list):
+        return [], [f"服务归属记录 {state} 不是数组"]
+    entries: list[dict] = []
+    problems: list[str] = []
+    for i, d in enumerate(data):
+        if not isinstance(d, dict):
+            problems.append(f"服务归属记录第 {i + 1} 项不是对象")
+            continue
+        name = str(d.get("name") or "").strip().lower()
+        if name not in KAYSAN_SERVICE_NAMES:
+            problems.append(f"服务归属记录第 {i + 1} 项的 name={name!r} 不是本包服务"
+                            "（Stop-Services.ps1 会按它停进程，拒绝执行）")
+            continue
+        try:
+            pid = int(d.get("pid"))
+        except (TypeError, ValueError):
+            problems.append(f"服务归属记录 {name} 的 pid 无效：{d.get('pid')!r}")
+            continue
+        path = str(d.get("path") or "").strip()
+        if not path:
+            problems.append(f"服务归属记录 {name} 缺 path")
+            continue
+        started = str(d.get("started") or "").strip()
+        if not started:
+            problems.append(f"服务归属记录 {name} 缺 started（Stop-Services.ps1 无法核对进程身份）")
+            continue
+        entries.append({"name": name, "pid": pid, "path": path, "started": started,
+                        "stdout_log": str(d.get("stdout_log") or ""),
+                        "stderr_log": str(d.get("stderr_log") or "")})
+    return entries, problems
+
+
+def _validate_kaysan_ledger(root: Path, entries: list[dict]) -> list[str]:
+    """归属记录里的每条路径都必须是本包的：dispatch/sdk/game 对 bin 下 exe，
+    mirror 必须是 python。否则 Stop-Services.ps1 可能按一条伪造记录杀别的进程。"""
+    problems: list[str] = []
+    for e in entries:
+        name = e["name"]
+        path = Path(e["path"])
+        if name in KAYSAN_BIN_EXES:
+            expected = root / "bin" / KAYSAN_BIN_EXES[name]
+            if not _same_path(path, expected):
+                problems.append(f"服务归属记录里 {name} 指向 {path}，不是本包的 {expected}"
+                                " —— 拒绝按这条记录停进程")
+        else:
+            if path.suffix.lower() != ".exe" or not path.stem.lower().startswith("python"):
+                problems.append(f"服务归属记录里 mirror 的 path 不是 Python：{path}")
+    return problems
+
+
+def _kaysan_python_is_mirror(command_line: str, asset_script: str) -> bool:
+    """命令行是不是「python -B <本包 scripts/client352_assets.py> ...」（脚本位，不是普通参数）。"""
+    if not command_line:
+        return False
+    escaped = re.escape(asset_script)
+    pattern = (r'^\s*(?:"[^"]+"|[^\s"]+)\s+(?:-B\s+)*'
+               r'(?:"' + escaped + r'"|' + escaped + r')(?=\s|$)')
+    return re.match(pattern, command_line, re.IGNORECASE) is not None
+
+
+def _query_kaysan_processes(root: Path) -> list[dict]:
+    """只读：列出本包相关进程（三个 remielle-*.exe + 全部 python，用于核对归属）。
+
+    ★ 用临时 .ps1 文件跑 PowerShell，不把带引号的语句塞进 -Command（以前踩过转义坑）。
+    ★ 查询失败**抛异常**，由调用方放弃重启 —— 看不清进程就不动手。
+    """
+    script = (
+        "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8\n"
+        "$OutputEncoding = [System.Text.Encoding]::UTF8\n"
+        "$ErrorActionPreference='Stop'\n"
+        "$names = @('remielle-dpsv.exe','remielle-sdksv.exe','remielle-gamesv.exe')\n"
+        "Get-CimInstance Win32_Process | Where-Object { "
+        "($names -contains $_.Name) -or ($_.Name -like 'python*.exe') } | "
+        "Select-Object ProcessId,Name,ExecutablePath,CommandLine | ConvertTo-Json -Compress\n"
+    )
+    with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8-sig", suffix=".ps1", delete=False) as fp:
+        tmp = Path(fp.name)
+        fp.write(script)
+    try:
+        p = subprocess.run(
+            ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(tmp)],
+            capture_output=True, text=True, encoding="utf-8", errors="replace",
+            timeout=30, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+    finally:
+        try:
+            tmp.unlink()
+        except OSError:
+            pass
+    if p.returncode != 0:
+        raise RuntimeError(((p.stderr or p.stdout or "").strip()
+                            or f"PowerShell 退出码 {p.returncode}"))
+    txt = (p.stdout or "").strip()
+    if not txt:
+        return []
+    data = json.loads(txt)
+    if isinstance(data, dict):
+        data = [data]
+    out: list[dict] = []
+    asset_script = str((root / "scripts" / "client352_assets.py").resolve()).lower()
+    exe_names = {v.lower(): k for k, v in KAYSAN_BIN_EXES.items()}
+    for d in data:
+        if not isinstance(d, dict):
+            continue
+        name = str(d.get("Name") or "")
+        path = str(d.get("ExecutablePath") or "")
+        cmd = str(d.get("CommandLine") or "")
+        try:
+            pid = int(d.get("ProcessId") or 0)
+        except (TypeError, ValueError):
+            continue
+        if name.lower() in exe_names:
+            if not path:
+                raise RuntimeError(f"无法确认 {name}（PID {pid}）的目录，请检查权限")
+            if not _same_path(Path(path), root / "bin" / name):
+                continue
+            out.append({"pid": pid, "name": name, "path": path,
+                        "service": exe_names[name.lower()], "commandLine": cmd})
+        elif name.lower().startswith("python"):
+            service = "mirror" if _kaysan_python_is_mirror(cmd, asset_script) else "other"
+            out.append({"pid": pid, "name": name, "path": path,
+                        "service": service, "commandLine": cmd})
+    return out
+
+
+def _validate_kaysan_ownership(root: Path, entries: list[dict], snapshot: list[dict]) -> tuple[set[int], list[str]]:
+    """核对「账本 vs 运行时进程」。
+
+    - 本包 bin 下的 remielle-*.exe 必须在账本里（否则 Stop-Services 不会停它）；
+    - 账本里 mirror 的 PID 必须真的是本包 client352_assets.py 的 Python；
+    - 本包 Python 镜像即使没登记，Stop-Services 的兜底扫描也会按脚本路径停它，算已覆盖。
+    """
+    problems: list[str] = []
+    owned: set[int] = set()
+    by_pid = {int(p["pid"]): p for p in snapshot}
+    ledger_by_pid = {int(e["pid"]): e for e in entries}
+    for p in snapshot:
+        pid = int(p["pid"])
+        service = str(p.get("service") or "")
+        if service == "other":
+            continue
+        entry = ledger_by_pid.get(pid)
+        if service == "mirror":
+            owned.add(pid)
+            if entry is not None and entry["name"] != "mirror":
+                problems.append(f"PID {pid} 是本包资源镜像，但归属记录写的是 {entry['name']}")
+            continue
+        if entry is None:
+            problems.append(f"本包服务进程 {p.get('name')}（PID {pid}）没登记在 runtime/services.json"
+                            " —— Stop-Services.ps1 不会停它，拒绝重启（先用本包 Stop.cmd 正常关闭）")
+            continue
+        if entry["name"] != service:
+            problems.append(f"PID {pid} 是 {service}，归属记录却写成 {entry['name']}")
+            continue
+        owned.add(pid)
+    for e in entries:
+        p = by_pid.get(int(e["pid"]))
+        if p is None:
+            continue  # 记录里的进程早已不在 = 陈旧记录，Stop-Services 会跳过
+        if e["name"] == "mirror":
+            if p.get("service") != "mirror":
+                problems.append(f"归属记录里的 mirror（PID {e['pid']}，{e['path']}）"
+                                "命令行不是本包 client352_assets.py —— 拒绝按记录停它")
+        elif p.get("service") != e["name"]:
+            problems.append(f"归属记录里的 {e['name']}（PID {e['pid']}）不是本包对应进程"
+                            f"（实际 {p.get('service')}）")
+    return owned, problems
+
+
+def _ps_quote(text) -> str:
+    return "'" + str(text).replace("'", "''") + "'"
+
+
+def _ps_arg(text) -> str:
+    """PowerShell 参数：-Name 原样，路径/值用单引号包住。"""
+    s = str(text)
+    if re.fullmatch(r"-[A-Za-z][A-Za-z0-9_-]*", s):
+        return s
+    return _ps_quote(s)
+
+
+def _run_powershell_script(script: Path, arguments: list[str], cwd: Path, timeout: float):
+    """跑本包 PowerShell 脚本（测试会 patch；UTF-8 输出，中文路径不乱码）。"""
+    command = ("[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; "
+               "$OutputEncoding = [System.Text.Encoding]::UTF8; & " + _ps_quote(str(script)))
+    if arguments:
+        command += " " + " ".join(_ps_arg(a) for a in arguments)
+    return subprocess.run(
+        ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", command],
+        cwd=str(cwd), capture_output=True, text=True, encoding="utf-8", errors="replace",
+        timeout=timeout, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+    )
+
+
+def _proc_tail(proc, limit: int = 6) -> str:
+    text = ((getattr(proc, "stdout", "") or "") + "\n" + (getattr(proc, "stderr", "") or "")).strip()
+    lines = [x.strip() for x in text.splitlines() if x.strip()]
+    return " | ".join(lines[-limit:])
+
+
+def _kaysan_fail(root: Path, detail: str, stop: dict | None = None) -> dict:
+    if stop is None:
+        stop = {"ok": False, "killed": [], "exe": "", "stillRunning": [],
+                "detail": "未停止任何服务（重启前校验失败）"}
+    return {"ok": False, "stop": stop, "pid": None, "pids": {}, "runDir": str(root),
+            "log": "", "exe": "", "detail": detail}
+
+
+def _kaysan_problem_text(prefix: str, problems: list[str]) -> str:
+    return prefix + "\n- " + "\n- ".join(problems)
+
+
+def _kaysan_snapshot(root: Path) -> list[dict]:
+    try:
+        return _query_kaysan_processes(root)
+    except Exception:  # noqa: BLE001
+        return []
+
+
+def _kaysan_stop(root: Path, stop_script: Path, expected_pids: set[int]) -> dict:
+    """只调本包 Stop-Services.ps1 停服务，并复核「该停的都停了」。"""
+    try:
+        proc = _run_powershell_script(stop_script, [], root, timeout=120.0)
+    except subprocess.TimeoutExpired:
+        return {"ok": False, "killed": [], "exe": "", "stillRunning": sorted(expected_pids),
+                "detail": "Stop-Services.ps1 120 秒内没结束；已放弃重启（别让两个服务抢端口）",
+                "script": str(stop_script), "output": ""}
+    except Exception as e:  # noqa: BLE001
+        return {"ok": False, "killed": [], "exe": "", "stillRunning": sorted(expected_pids),
+                "detail": f"Stop-Services.ps1 起不来：{e}", "script": str(stop_script), "output": ""}
+    try:
+        left = {p["pid"] for p in _query_kaysan_processes(root)
+                if p.get("service") in KAYSAN_SERVICE_NAMES}
+        for _ in range(20):
+            if not (left & expected_pids):
+                break
+            time.sleep(0.4)
+            left = {p["pid"] for p in _query_kaysan_processes(root)
+                    if p.get("service") in KAYSAN_SERVICE_NAMES}
+    except Exception as e:  # noqa: BLE001
+        return {"ok": False, "killed": [], "exe": "", "stillRunning": sorted(expected_pids),
+                "detail": f"停止后无法复核进程列表：{e}", "script": str(stop_script),
+                "output": _proc_tail(proc)}
+    still = sorted(left & expected_pids)
+    if still:
+        return {"ok": False, "killed": [], "exe": "", "stillRunning": still,
+                "detail": f"Stop-Services.ps1 退出码 {proc.returncode}，但仍有进程没退出"
+                          f"（PID {','.join(map(str, still))}）—— 可能权限不够"
+                          "（用管理员身份重开工坊），或进程卡死；已放弃启动新服务端",
+                "script": str(stop_script), "output": _proc_tail(proc)}
+    killed = sorted(expected_pids)
+    return {"ok": True, "killed": killed, "exe": "", "stillRunning": [],
+            "detail": (f"已用本包 Stop-Services.ps1 停止 {len(killed)} 个服务"
+                       f"（PID {','.join(map(str, killed))}）"
+                       if killed else "本包服务本来就没在跑（Stop-Services.ps1 无记录）"),
+            "script": str(stop_script), "output": _proc_tail(proc)}
+
+
+def _verify_kaysan_started(root: Path) -> tuple[bool, str, dict, str]:
+    """Start-Services.ps1 返回 0 后再独立复核：脚本确认端口后，再核对四个服务的进程身份。"""
+    entries, problems = _read_kaysan_services(root)
+    if problems:
+        return False, "启动后读服务归属记录失败：" + "；".join(problems), {}, ""
+    by_name = {e["name"]: e for e in entries}
+    missing = [n for n in KAYSAN_SERVICE_NAMES if n not in by_name]
+    if missing:
+        return False, "归属记录缺服务：" + ",".join(missing), {}, ""
+    try:
+        snapshot = _query_kaysan_processes(root)
+    except Exception as e:  # noqa: BLE001
+        return False, f"启动后无法复核进程列表：{e}", {}, str(by_name["game"].get("stderr_log") or "")
+    by_pid = {int(p["pid"]): p for p in snapshot}
+    pids: dict[str, int] = {}
+    for name in KAYSAN_SERVICE_NAMES:
+        e = by_name[name]
+        p = by_pid.get(int(e["pid"]))
+        if p is None:
+            return False, f"Start-Services.ps1 说成功，但 {name}（PID {e['pid']}）不在进程表里", pids, ""
+        if p.get("service") != name:
+            return False, f"{name} 的进程身份不对（PID {e['pid']} 现在是 {p.get('service')}）", pids, ""
+        if name in KAYSAN_BIN_EXES and not _same_path(Path(e["path"]),
+                                                      root / "bin" / KAYSAN_BIN_EXES[name]):
+            return False, f"{name} 的 exe 路径不对：{e['path']}", pids, ""
+        pids[name] = int(e["pid"])
+    return True, "", pids, str(by_name["game"].get("stderr_log") or "")
+
+
+def restart_kaysan_package(root: Path, game_root=None, wait_s: float = 90.0) -> dict:
+    """kaysanrooms 3.5.2 打包运行时的安全重启（停 → 起 → 复核）。
+
+    只调用本包自带的 Stop-Services.ps1 / Start-Services.ps1 -ClientPath；
+    停之前逐项校验脚本、程序、游戏根、版本、服务归属：
+      · root 必须是 352 包（bin/remielle-*.exe + scripts/*.ps1）
+      · game_root 的 version_info 必须等于 Start-Services.ps1 里要求的版本
+      · runtime/services.json 里每条记录的 exe/脚本都必须属于本包
+      · 本包 bin 下未登记的 remielle-*.exe 一律拒绝重启（Stop-Services 不会停它）
+    返回结构与 restart_server 一致，另带 pids（四个服务的 PID）。
+    """
+    root = Path(root)
+    prep = _validate_kaysan_package(root)
+    if not prep["ok"]:
+        return _kaysan_fail(root, _kaysan_problem_text(
+            "352 包重启前校验失败，未停任何服务：", prep["problems"]))
+
+    candidates = _kaysan_game_root_candidates(root, game_root)
+    if not candidates:
+        return _kaysan_fail(root, "352 包重启前校验失败，未停任何服务：\n- "
+                                  "没提供 game_root，runtime/client-path.txt 和 config.json 里也没有")
+    game: Path | None = None
+    game_problems: list[str] = []
+    for cand, source in candidates:
+        g, why = _validate_kaysan_game_root(cand, prep["expectedVersion"])
+        if g is not None:
+            game = g
+            break
+        game_problems.append(f"{source}：{why}")
+    if game is None:
+        return _kaysan_fail(root, _kaysan_problem_text(
+            "352 包重启前校验失败，未停任何服务（游戏根不对）：", game_problems))
+
+    entries, problems = _read_kaysan_services(root)
+    problems += _validate_kaysan_ledger(root, entries)
+    if problems:
+        return _kaysan_fail(root, _kaysan_problem_text(
+            "352 包重启前校验失败，未停任何服务（服务归属记录不可信）：", problems))
+
+    try:
+        snapshot = _query_kaysan_processes(root)
+    except Exception as e:  # noqa: BLE001
+        return _kaysan_fail(root, "352 包重启前校验失败，未停任何服务：\n- "
+                                  f"读不到进程列表（多半是权限）：{e}")
+
+    _, own_problems = _validate_kaysan_ownership(root, entries, snapshot)
+    problems = list(own_problems)
+    if problems:
+        return _kaysan_fail(root, _kaysan_problem_text(
+            "352 包重启前校验失败，未停任何服务（服务归属不对）：", problems))
+
+    stop_pids = {int(p["pid"]) for p in snapshot if p.get("service") in KAYSAN_SERVICE_NAMES}
+    st = _kaysan_stop(root, prep["stopScript"], stop_pids)
+    if not st.get("ok"):
+        return {"ok": False, "stop": st, "pid": None, "pids": {},
+                "runDir": str(root), "log": "", "exe": "",
+                "detail": "停不掉旧服务端，已放弃（别让两个服务端抢端口）："
+                          + str(st.get("detail") or "")}
+
+    start_timeout = max(120.0, float(wait_s) + 60.0)
+    try:
+        start_proc = _run_powershell_script(
+            prep["startScript"], ["-ClientPath", str(game)], root, timeout=start_timeout)
+    except subprocess.TimeoutExpired:
+        cleanup = _kaysan_stop(root, prep["stopScript"],
+                               {p["pid"] for p in _kaysan_snapshot(root)
+                                if p.get("service") in KAYSAN_SERVICE_NAMES})
+        return {"ok": False, "stop": st, "pid": None, "pids": {},
+                "runDir": str(root), "log": "",
+                "detail": f"Start-Services.ps1 {start_timeout:.0f} 秒内没结束；"
+                          "已尝试用 Stop-Services.ps1 清理半启动的服务"
+                          + (f"；清理结果：{cleanup.get('detail')}" if cleanup else "")}
+    except Exception as e:  # noqa: BLE001
+        return {"ok": False, "stop": st, "pid": None, "pids": {},
+                "runDir": str(root), "log": "",
+                "detail": f"Start-Services.ps1 起不来：{e}"}
+
+    if start_proc.returncode != 0:
+        return {"ok": False, "stop": st, "pid": None, "pids": {},
+                "runDir": str(root), "log": "",
+                "detail": f"Start-Services.ps1 退出码 {start_proc.returncode}，服务未就绪："
+                          + _proc_tail(start_proc)}
+
+    started, why, pids, log_path = _verify_kaysan_started(root)
+    if not started:
+        return {"ok": False, "stop": st, "pid": pids.get("game"), "pids": pids,
+                "runDir": str(root), "log": log_path,
+                "detail": "Start-Services.ps1 返回成功，但复核没通过：" + why}
+
+    return {"ok": True, "stop": st, "pid": pids.get("game"), "pids": pids,
+            "runDir": str(root), "log": log_path,
+            "exe": str(root / "bin" / "remielle-gamesv.exe"),
+            "exeWhy": "本包 bin/remielle-gamesv.exe（由 Start-Services.ps1 启动）",
+            "detail": f"3.5.2 服务端已重启（dispatch/sdk/game/mirror 四个服务已就绪，"
+                      f"游戏根 {game}）"}
+
+
+def restart_server(root: Path, wait_s: float = 90.0, game_root=None) -> dict:
+    """按当前安装重启服务端：3.5.2 打包运行时走本包脚本，其余走原路径。
+
+    - kaysanrooms 3.5.2（bin/remielle-*.exe + scripts/*.ps1）：
+      只走本包自带的 Stop-Services.ps1 / Start-Services.ps1 -ClientPath，
+      停前校验脚本、程序、游戏根、版本、服务归属，**绝不按进程名泛杀**。
+    - cecilia / legacy：沿用原来的停止 + 单体 exe / serve-all 路径。
+
+    game_root 只有 3.5.2 包需要（Start-Services.ps1 -ClientPath）；不传时自动读
+    runtime/client-path.txt 或工具 config.json 的 game_root。
+    返回 {ok, stop, pid, pids, runDir, log, exe, detail}。
+    """
+    root = Path(root)
+    if _is_kaysan_package(root):
+        return restart_kaysan_package(root, game_root=game_root, wait_s=wait_s)
     st = stop_server(root)
     if not st.get("ok"):
         return {"ok": False, "stop": st, "pid": None, "runDir": None,
                 "detail": "停不掉旧服务端，已放弃（别让两个服务端抢端口）："
                           + str(st.get("detail") or "")}
+
+    try:
+        import locate as _locate
+        is_new = _locate.edition_of(Path(root)) == _locate.EDITION_NEW
+    except Exception:  # noqa: BLE001
+        is_new = False
+
+    if not is_new:
+        # xeon legacy 没有单体 serve exe；用 launch.py 的控制台封装执行 `zig build serve-all`。
+        try:
+            import launch as _launch
+            zig, _zig_src = _launch.find_zig(Path(root))
+            if not zig:
+                return {"ok": False, "stop": st, "pid": None, "runDir": str(root),
+                        "detail": "旧端启动需要匹配的 Zig，当前没有找到。"}
+            started = _launch.start_server(zig, Path(root), wait_s=int(wait_s))
+            pid_path = Path(__file__).resolve().parent / ".server_pid"
+            try:
+                pid = int(pid_path.read_text(encoding="utf-8").strip())
+            except (OSError, ValueError):
+                pid = None
+            return {"ok": bool(started), "stop": st, "pid": pid, "runDir": str(root),
+                    "log": "", "exe": "",
+                    "detail": "旧端 serve-all 服务已重启" if started else "旧端 serve-all 未能启动"}
+        except Exception as e:  # noqa: BLE001
+            return {"ok": False, "stop": st, "pid": None, "runDir": str(root),
+                    "detail": f"旧端重启失败：{e}"}
 
     exe, why_exe = _ensure_server_exe(root, prefer=str(st.get("exe") or ""))
     if exe is None:

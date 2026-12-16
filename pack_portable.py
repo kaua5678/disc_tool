@@ -44,6 +44,8 @@ RUNTIME_FILES = [
     "player_storage.py",
     "migrate_legacy.py",
     "gear2_io.py",
+    # 3.5.2 服务端战斗配装侧车（endbattle_*_loadout.json）只读解析
+    "battlestats_io.py",
     "template_tb.py",
     "battle_pack.py",
     "gen_usd.py",
@@ -63,6 +65,7 @@ RUNTIME_FILES = [
     "fix_weapon.py",
     "online_kick_test.py",
     "hadal.py",
+    "kaysan_hadal_352.json",  # 无 server/ 源码的 3.5.2 运行包也需要入口及副本表
     "battle_store.py",
     "cleanup.py",
     "fetch_weapon_names.py",
